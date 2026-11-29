@@ -2,7 +2,7 @@ import { App } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
 import { beforeAll, describe, expect, it } from "vitest";
 import { SlackStack } from "../lib/slack-stack";
-import { policiesOf } from "./policies";
+import { roleStatements } from "./policies";
 
 // Phase 59: call links. The WebSocket authorizer checks a link's token against
 // its call's row, so it may read that table, and nothing more.
@@ -20,10 +20,7 @@ beforeAll(() => {
   template = Template.fromStack(stack);
 }, 60_000);
 
-type Statement = { Action: string | string[]; Resource: unknown };
-const statementsOf = (prefix: string) =>
-  (Object.entries(policiesOf(template)).find(([id]) => id.startsWith(prefix))?.[1]?.Properties
-    ?.PolicyDocument?.Statement ?? []) as Statement[];
+const statementsOf = (prefix: string) => roleStatements(template, prefix);
 
 describe("call links (Phase 59)", () => {
   it("let the WebSocket authorizer read a call's row, and nothing else", () => {

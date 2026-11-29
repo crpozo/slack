@@ -29,3 +29,20 @@ export function policiesOf(template: Template): Resources {
   }
   return policies;
 }
+
+/** One statement of a role's permissions. */
+export type Statement = { Action: string | string[]; Resource: unknown; Condition?: unknown };
+
+/** The statements of the role whose policy id starts with `prefix` (none: an empty list). */
+export function roleStatements(template: Template, prefix: string): Statement[] {
+  const policy = Object.entries(policiesOf(template)).find(([id]) => id.startsWith(prefix))?.[1];
+  return (policy?.Properties?.PolicyDocument?.Statement ?? []) as Statement[];
+}
+
+/** The actions `statements` allow on `table` (its logical id prefix, e.g. "DataMessages"), sorted. */
+export function actionsOn(statements: Statement[], table: string): string[] {
+  return statements
+    .filter((st) => JSON.stringify(st.Resource).includes(`"${table}`))
+    .flatMap((st) => [st.Action].flat())
+    .sort((a, b) => a.localeCompare(b));
+}

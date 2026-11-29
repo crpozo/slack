@@ -3,7 +3,7 @@ import { VAULT_METADATA_ATTRIBUTES, VAULT_PIN_ATTRIBUTES } from "@mindfultech/sh
 import { Match, Template } from "aws-cdk-lib/assertions";
 import { beforeAll, describe, expect, it } from "vitest";
 import { SlackStack } from "../lib/slack-stack";
-import { policiesOf } from "./policies";
+import { policiesOf, roleStatements, type Statement } from "./policies";
 
 let template: Template;
 
@@ -18,10 +18,7 @@ beforeAll(() => {
   template = Template.fromStack(stack);
 }, 60_000);
 
-type Statement = { Action: string | string[]; Resource: unknown; Condition?: unknown };
-const statementsOf = (prefix: string) =>
-  (Object.entries(policiesOf(template)).find(([id]) => id.startsWith(prefix))?.[1]?.Properties
-    ?.PolicyDocument?.Statement ?? []) as Statement[];
+const statementsOf = (prefix: string) => roleStatements(template, prefix);
 const actionsOf = (statements: Statement[]) =>
   statements.flatMap((st) => [st.Action].flat()).sort((a, b) => a.localeCompare(b));
 const on = (statements: Statement[], resource: string) =>

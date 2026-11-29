@@ -2,7 +2,7 @@ import { App } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
 import { beforeAll, describe, expect, it } from "vitest";
 import { SlackStack } from "../lib/slack-stack";
-import { policiesOf } from "./policies";
+import { actionsOn, policiesOf, roleStatements } from "./policies";
 
 let template: Template;
 
@@ -21,17 +21,7 @@ const fn = (name: string) =>
   Object.entries(
     template.findResources("AWS::Lambda::Function", { Properties: { FunctionName: name } }),
   )[0];
-const statementsOf = (prefix: string) =>
-  (Object.entries(policiesOf(template)).find(([id]) => id.startsWith(prefix))?.[1]?.Properties
-    ?.PolicyDocument?.Statement ?? []) as Array<{
-    Action: string | string[];
-    Resource: unknown;
-  }>;
-const actionsOn = (statements: ReturnType<typeof statementsOf>, table: string) =>
-  statements
-    .filter((st) => JSON.stringify(st.Resource).includes(`"${table}`))
-    .flatMap((st) => [st.Action].flat())
-    .sort((a, b) => a.localeCompare(b));
+const statementsOf = (prefix: string) => roleStatements(template, prefix);
 
 describe("AI call notes", () => {
   it("keeps the hub's pointers in their own table: userId + the card's sort key", () => {

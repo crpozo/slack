@@ -2,7 +2,7 @@ import { App } from "aws-cdk-lib";
 import { Match, Template } from "aws-cdk-lib/assertions";
 import { beforeAll, describe, expect, it } from "vitest";
 import { SlackStack } from "../lib/slack-stack";
-import { policiesOf } from "./policies";
+import { policiesOf, roleStatements } from "./policies";
 
 let template: Template;
 
@@ -214,13 +214,7 @@ describe("task manager API", () => {
   });
 
   it("grants the tasks Lambda only what the handler calls", () => {
-    const policy = Object.entries(policiesOf(template)).find(([id]) =>
-      id.startsWith("TasksApiFnServiceRoleDefaultPolicy"),
-    )?.[1];
-    const statements = (policy?.Properties?.PolicyDocument?.Statement ?? []) as Array<{
-      Action: string | string[];
-      Resource: unknown;
-    }>;
+    const statements = roleStatements(template, "TasksApiFnServiceRoleDefaultPolicy");
     const actionsOn = (table: string) =>
       statements
         .filter((st) => JSON.stringify(st.Resource).includes(`"${table}`))
@@ -346,13 +340,7 @@ describe("guest access", () => {
 });
 
 describe("web push", () => {
-  const statementsOf = (prefix: string) => {
-    const policy = Object.entries(policiesOf(template)).find(([id]) => id.startsWith(prefix))?.[1];
-    return (policy?.Properties?.PolicyDocument?.Statement ?? []) as Array<{
-      Action: string | string[];
-      Resource: unknown;
-    }>;
-  };
+  const statementsOf = (prefix: string) => roleStatements(template, prefix);
 
   it("stores subscriptions per user and device", () => {
     expect(
