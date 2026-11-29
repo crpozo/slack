@@ -181,6 +181,23 @@ conversations stay in the app, read-only.
 
 ### Stack size
 
-The production stack is at 498 of CloudFormation's 500 resources per stack
-(`infra/test/whatsapp.test.ts` fails if it goes over). The next feature that adds Lambdas, routes
-or tables needs the stack split first (a nested stack for part of the HTTP API).
+CloudFormation allows 500 resources per stack. The production stack has 379, and
+`infra/test/whatsapp.test.ts` fails above 400, so there is warning long before a deploy fails.
+Two things keep it there (`infra/test/stack-size.test.ts`):
+
+- **One `AWS::Lambda::Permission` per function for the whole HTTP API**, not one per route
+  (`integrate` in `infra/lib/tasks-api.ts`). A new route costs one resource.
+- **A function's IAM permissions are part of its role** (`Policies` of the `AWS::IAM::Role`),
+  not an `AWS::IAM::Policy` next to it (`infra/lib/inline-policies.ts`). Grants are written as
+  before; a new function costs its role, log group and, on the HTTP API, an integration and a
+  permission.
+
+If it grows towards the bound again, what is left to take, in order of care needed:
+
+1. Fewer routes: `GET`/`POST`/`PUT`/`DELETE /prefix/{proxy+}` for a Lambda that owns a whole
+   prefix (about 25 resources). The handlers dispatch on API Gateway's `routeKey`, so they
+   would need to match the path themselves. Not `ANY`: with the JWT authorizer an `ANY` route
+   also takes the browsers' CORS preflight (`OPTIONS`), which carries no token.
+2. A nested stack, for new resources only. Moving existing ones changes their logical ids,
+   which CloudFormation treats as delete and create: the tables (fixed names, kept on delete),
+   functions and log groups (fixed names) would fail with "already exists".

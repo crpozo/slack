@@ -2,6 +2,7 @@ import { App } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
 import { beforeAll, describe, expect, it } from "vitest";
 import { SlackStack } from "../lib/slack-stack";
+import { policiesOf } from "./policies";
 
 let template: Template;
 
@@ -21,9 +22,8 @@ const fn = (name: string) =>
     template.findResources("AWS::Lambda::Function", { Properties: { FunctionName: name } }),
   )[0];
 const statementsOf = (prefix: string) =>
-  (Object.entries(template.findResources("AWS::IAM::Policy")).find(([id]) =>
-    id.startsWith(prefix),
-  )?.[1]?.Properties?.PolicyDocument?.Statement ?? []) as Array<{
+  (Object.entries(policiesOf(template)).find(([id]) => id.startsWith(prefix))?.[1]?.Properties
+    ?.PolicyDocument?.Statement ?? []) as Array<{
     Action: string | string[];
     Resource: unknown;
   }>;
@@ -238,7 +238,7 @@ describe("AI call notes", () => {
     expect(JSON.stringify(st)).not.toMatch(/s3:|DataMessages|DataUsers/);
 
     // No other function can read the key, but the voice messages' (Phase 58).
-    const readers = Object.entries(template.findResources("AWS::IAM::Policy")).filter(([, p]) =>
+    const readers = Object.entries(policiesOf(template)).filter(([, p]) =>
       JSON.stringify(p).includes("openai-api-key"),
     );
     expect(readers.map(([id]) => id).sort()).toEqual([
@@ -275,7 +275,7 @@ describe("voice message transcripts (Phase 58)", () => {
       "OPENAI_API_KEY_PARAMETER",
       "STAGE",
     ]);
-    const policy = Object.entries(template.findResources("AWS::IAM::Policy")).find(([pid]) =>
+    const policy = Object.entries(policiesOf(template)).find(([pid]) =>
       pid.startsWith("TasksApiMessageTranscribeFnServiceRoleDefaultPolicy"),
     )![1];
     const statements = (

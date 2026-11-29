@@ -2,6 +2,7 @@ import { App } from "aws-cdk-lib";
 import { Match, Template } from "aws-cdk-lib/assertions";
 import { beforeAll, describe, expect, it } from "vitest";
 import { SlackStack } from "../lib/slack-stack";
+import { policiesOf } from "./policies";
 
 let template: Template;
 
@@ -213,7 +214,7 @@ describe("task manager API", () => {
   });
 
   it("grants the tasks Lambda only what the handler calls", () => {
-    const policy = Object.entries(template.findResources("AWS::IAM::Policy")).find(([id]) =>
+    const policy = Object.entries(policiesOf(template)).find(([id]) =>
       id.startsWith("TasksApiFnServiceRoleDefaultPolicy"),
     )?.[1];
     const statements = (policy?.Properties?.PolicyDocument?.Statement ?? []) as Array<{
@@ -292,7 +293,7 @@ describe("guest access", () => {
   });
 
   it("lets only the tasks Lambda invite people, and only in this pool", () => {
-    const withCognito = Object.entries(template.findResources("AWS::IAM::Policy")).filter(([, p]) =>
+    const withCognito = Object.entries(policiesOf(template)).filter(([, p]) =>
       JSON.stringify(p).includes("cognito-idp:"),
     );
     // The calendar Lambda only lists the admins group (see calendar.test.ts);
@@ -346,9 +347,7 @@ describe("guest access", () => {
 
 describe("web push", () => {
   const statementsOf = (prefix: string) => {
-    const policy = Object.entries(template.findResources("AWS::IAM::Policy")).find(([id]) =>
-      id.startsWith(prefix),
-    )?.[1];
+    const policy = Object.entries(policiesOf(template)).find(([id]) => id.startsWith(prefix))?.[1];
     return (policy?.Properties?.PolicyDocument?.Statement ?? []) as Array<{
       Action: string | string[];
       Resource: unknown;
@@ -436,7 +435,7 @@ describe("task archiving", () => {
   });
 
   it("archives tasks (scan, flag) and finishes interrupted board deletions, nothing else", () => {
-    const policies = template.findResources("AWS::IAM::Policy");
+    const policies = policiesOf(template);
     const policy = Object.entries(policies).find(([id]) =>
       id.startsWith("TasksApiArchiveFnServiceRoleDefaultPolicy"),
     )?.[1] as {

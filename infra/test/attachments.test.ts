@@ -2,6 +2,7 @@ import { App } from "aws-cdk-lib";
 import { Match, Template } from "aws-cdk-lib/assertions";
 import { beforeAll, describe, expect, it } from "vitest";
 import { SlackStack } from "../lib/slack-stack";
+import { policiesOf } from "./policies";
 
 let template: Template;
 
@@ -17,9 +18,7 @@ beforeAll(() => {
 }, 60_000);
 
 const s3ActionsOf = (prefix: string) => {
-  const policy = Object.entries(template.findResources("AWS::IAM::Policy")).find(([id]) =>
-    id.startsWith(prefix),
-  )?.[1];
+  const policy = Object.entries(policiesOf(template)).find(([id]) => id.startsWith(prefix))?.[1];
   const statements = (policy?.Properties?.PolicyDocument?.Statement ?? []) as Array<{
     Action: string | string[];
   }>;

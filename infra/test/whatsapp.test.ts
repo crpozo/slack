@@ -3,6 +3,7 @@ import { App } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
 import { beforeAll, describe, expect, it } from "vitest";
 import { SlackStack } from "../lib/slack-stack";
+import { policiesOf } from "./policies";
 
 let template: Template;
 
@@ -26,7 +27,7 @@ const functionNamed = (name: string) =>
 function statementsOf(name: string): Statement[] {
   const roleId =
     /"(\w+ServiceRole\w*)"/.exec(JSON.stringify(functionNamed(name).Properties.Role))?.[1] ?? "?";
-  return Object.values(template.findResources("AWS::IAM::Policy"))
+  return Object.values(policiesOf(template))
     .filter((p) => JSON.stringify(p.Properties.Roles).includes(roleId))
     .flatMap((p) => p.Properties.PolicyDocument.Statement as Statement[]);
 }
@@ -47,8 +48,18 @@ const PARAMETERS = [
   "/slack/dev/whatsapp-waba-id",
 ];
 
+/**
+ * The production stack was at 498 of CloudFormation's 500 resources per stack.
+ * Since then a function's permission to be invoked by the HTTP API is one for
+ * the whole API (not one per route) and its IAM permissions are part of its
+ * role (not a resource next to it): 379. The bound is 400, not 500: reaching
+ * it means a hundred resources are left, time to look at what grew (see
+ * "Stack size" in docs/meta.md) long before a deploy fails.
+ */
+const RESOURCE_BUDGET = 400;
+
 describe("CloudFormation's limit of 500 resources per stack", () => {
-  it("leaves the production stack under it, with its real configuration", () => {
+  it("leaves the production stack well under it, with its real configuration", () => {
     const context = (
       JSON.parse(readFileSync(new URL("../cdk.json", import.meta.url), "utf8")) as {
         context: Record<string, unknown>;
@@ -59,9 +70,8 @@ describe("CloudFormation's limit of 500 resources per stack", () => {
       env: { account: "123456789012", region: "us-east-1" },
       stage: "prod",
     });
-    // `Template.fromStack` throws past 500; the number says how much room is left.
     const resources = Object.keys(Template.fromStack(stack).toJSON().Resources).length;
-    expect(resources).toBeLessThanOrEqual(500);
+    expect(resources).toBeLessThanOrEqual(RESOURCE_BUDGET);
   }, 60_000);
 });
 
@@ -151,7 +161,7 @@ describe("the WhatsApp bridge (Phase 83)", () => {
   });
 
   it("reads Secrets Manager from exactly three functions, each its own secrets", () => {
-    const readers = Object.values(template.findResources("AWS::IAM::Policy")).filter((p) =>
+    const readers = Object.values(policiesOf(template)).filter((p) =>
       (p.Properties.PolicyDocument.Statement as Statement[]).some((s) =>
         actionsOf(s).some((a) => a.startsWith("secretsmanager:")),
       ),

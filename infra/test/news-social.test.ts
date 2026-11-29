@@ -2,6 +2,7 @@ import { App } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
 import { beforeAll, describe, expect, it } from "vitest";
 import { SlackStack } from "../lib/slack-stack";
+import { policiesOf } from "./policies";
 
 let template: Template;
 
@@ -22,7 +23,7 @@ function statementsOf(name: string): Array<{ Action: string | string[]; Resource
     template.findResources("AWS::Lambda::Function", { Properties: { FunctionName: name } }),
   )[0]!;
   const roleId = /"(\w+ServiceRole\w*)"/.exec(JSON.stringify(fn.Properties.Role))?.[1] ?? "?";
-  return Object.values(template.findResources("AWS::IAM::Policy"))
+  return Object.values(policiesOf(template))
     .filter((p) => JSON.stringify(p.Properties.Roles).includes(roleId))
     .flatMap((p) => p.Properties.PolicyDocument.Statement);
 }

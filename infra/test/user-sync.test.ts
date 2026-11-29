@@ -3,6 +3,7 @@ import { Match, Template } from "aws-cdk-lib/assertions";
 import { beforeAll, describe, expect, it } from "vitest";
 import { SlackStack } from "../lib/slack-stack";
 import { RECONCILE_INPUT } from "../lib/user-sync";
+import { policiesOf } from "./policies";
 
 const synth = (context: Record<string, unknown> = {}) => {
   const app = new App({
@@ -54,7 +55,7 @@ describe("Cognito → users sync", () => {
   });
 
   it("lets user-cleanup delete and scan users and list the pool, and the channel Lambda list it", () => {
-    const policies = Object.values(template.findResources("AWS::IAM::Policy"));
+    const policies = Object.values(policiesOf(template));
     const statementsOf = (role: RegExp) =>
       policies
         .filter((p) => JSON.stringify(p.Properties.Roles).match(role))
@@ -80,7 +81,7 @@ describe("Cognito → users sync", () => {
   });
 
   it("lets the channel Lambda delete the profile of an account Cognito no longer has", () => {
-    const policies = Object.values(template.findResources("AWS::IAM::Policy"));
+    const policies = Object.values(policiesOf(template));
     const channel = policies
       .filter((p) => JSON.stringify(p.Properties.Roles).match(/channelFn/))
       .flatMap(
