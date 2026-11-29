@@ -69,6 +69,8 @@ export class Data extends Construct {
    * backend/src/lib/newsInsights.ts.
    */
   readonly newsInsights: Table;
+  /** Phase 82: the social sources of AI News (Instagram accounts) and their posts. */
+  readonly newsSocial: Table;
   /**
    * AI Skills (Phase 44): the catalog of Claude Code skills, `skillId` + `sk`
    * (`meta`, one `file#<path>` per companion file). See backend/src/lib/skills.ts.
@@ -271,6 +273,16 @@ export class Data extends Construct {
       tableName: `slack-${props.stage}-news-insights`,
       partitionKey: { name: "feed", type: AttributeType.STRING },
       sortKey: { name: "day", type: AttributeType.STRING },
+    });
+
+    // Phase 82: AI News' social sources (pk "SOURCE") and their posts
+    // (pk "POST#<source>", newest last); posts expire two months after last seen.
+    this.newsSocial = new Table(this, "NewsSocial", {
+      ...common,
+      tableName: `slack-${props.stage}-news-social`,
+      partitionKey: { name: "pk", type: AttributeType.STRING },
+      sortKey: { name: "sk", type: AttributeType.STRING },
+      timeToLiveAttribute: "expiresAt",
     });
 
     // Phase 56: AI Tech Radar. One small table for both entities: blips

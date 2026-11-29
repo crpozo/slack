@@ -51,3 +51,13 @@ export const githubActionsTokenParameterName = (stage: Stage) =>
  * lives in the code. Nobody sees the section until it exists.
  */
 export const insightsOwnersParameterName = (stage: Stage) => `/slack/${stage}/insights-owners`;
+
+/**
+ * Phase 82: Meta. The Graph API version every call uses, our own Instagram
+ * account (Business Discovery is asked through it) and the name of the
+ * Secrets Manager secret with the system user's token (a plain string). The
+ * token is shared by both stages; its value is never in a template.
+ */
+export const META_GRAPH_VERSION = "v23.0";
+export const META_IG_USER_ID = "17841460003423969";
+export const META_TOKEN_SECRET_NAME = "mindfultech/whatsapp/token";

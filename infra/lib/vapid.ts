@@ -24,3 +24,23 @@ export function grantReadParameter(fn: IFunction, name: string): void {
 export function grantReadVapid(fn: IFunction, stage: Stage): void {
   grantReadParameter(fn, vapidParameterName(stage));
 }
+
+/**
+ * Lets `fn` read the Secrets Manager secret `name` (this account, this
+ * region), and no other. The ARN ends in a random suffix that changes if the
+ * secret is ever recreated, hence the `-*`; the code reads it by name, through
+ * Parameter Store's reference to Secrets Manager, which needs `GetParameter`
+ * on that one reference besides `GetSecretValue` on the secret.
+ */
+export function grantReadSecret(fn: IFunction, name: string): void {
+  const secretArn = Stack.of(fn).formatArn({
+    service: "secretsmanager",
+    resource: "secret",
+    resourceName: `${name}-*`,
+    arnFormat: ArnFormat.COLON_RESOURCE_NAME,
+  });
+  fn.addToRolePolicy(
+    new PolicyStatement({ actions: ["secretsmanager:GetSecretValue"], resources: [secretArn] }),
+  );
+  grantReadParameter(fn, `/aws/reference/secretsmanager/${name}`);
+}

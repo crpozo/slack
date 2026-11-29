@@ -29,12 +29,15 @@ import {
   githubActionsTokenParameterName,
   insightsOwnersParameterName,
   githubTokenParameterName,
+  META_GRAPH_VERSION,
+  META_IG_USER_ID,
+  META_TOKEN_SECRET_NAME,
   openaiKeyParameterName,
   removalPolicyFor,
   vapidParameterName,
   type Stage,
 } from "./stage";
-import { grantReadParameter, grantReadVapid } from "./vapid";
+import { grantReadParameter, grantReadSecret, grantReadVapid } from "./vapid";
 
 const HANDLERS_DIR = fileURLToPath(new URL("../../backend/src/handlers/", import.meta.url));
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
@@ -131,6 +134,13 @@ export const NEWS_INSIGHTS_ROUTES: Array<{ method: HttpMethod; path: string }> =
  * @mindfultech/shared, which the view shows.
  */
 export const NEWS_INSIGHTS_SCHEDULE = { hour: "11", minute: "0" };
+
+/** AI News' social sources (Phase 82): read from our table, written by a scheduled worker. */
+export const NEWS_SOCIAL_ROUTES: Array<{ method: HttpMethod; path: string }> = [
+  { method: HttpMethod.GET, path: "/news/social" },
+];
+/** How often the worker asks Meta: one call per source when nothing is new. */
+export const NEWS_SOCIAL_EVERY = Duration.minutes(20);
 
 /**
  * The notes model: Claude Haiku 5.5 on Amazon Bedrock, as the US cross-region
@@ -337,6 +347,10 @@ export class TasksApi extends Construct {
   readonly newsInsightsHandler: NodejsFunction;
   /** `news-insights-worker`: writes the day's analysis (the morning schedule, or on request). */
   readonly newsInsightsWorker: NodejsFunction;
+  /** `news-social-worker`: reads the social sources from Meta, on a schedule (Phase 82). */
+  readonly newsSocialWorker: NodejsFunction;
+  /** `news-social`: the social sources and their posts, from the table (Phase 82). */
+  readonly newsSocialHandler: NodejsFunction;
   /** `skills`: the AI Skills catalog (Phase 44). */
   readonly skillsHandler: NodejsFunction;
   /** `vault`: the team's passwords (Phase 45), the only code that can use the Vault key. */
@@ -506,6 +520,29 @@ export class TasksApi extends Construct {
       // Phase 50: a question may read the feeds and then ask the model (API Gateway allows 30 s).
       Duration.seconds(29),
     );
+    // Phase 82: AI News' social sources. The worker asks Meta (Instagram
+    // Business Discovery) on a schedule and writes the posts; the endpoint
+    // only reads the table, so opening the tab never calls Meta.
+    this.newsSocialWorker = lambda(
+      "NewsSocialWorkerFn",
+      "news-social-worker",
+      {
+        NEWS_SOCIAL_TABLE: data.newsSocial.tableName,
+        META_GRAPH_VERSION,
+        META_IG_USER_ID,
+        META_TOKEN_SECRET_NAME,
+      },
+      Duration.seconds(60),
+    );
+    this.newsSocialHandler = lambda("NewsSocialFn", "news-social", {
+      NEWS_SOCIAL_TABLE: data.newsSocial.tableName,
+    });
+    new Rule(this, "NewsSocialSchedule", {
+      ruleName: `slack-${stage}-news-social`,
+      description: "Reads AI News' social sources (Instagram) into the table",
+      schedule: Schedule.rate(NEWS_SOCIAL_EVERY),
+      targets: [new LambdaFunction(this.newsSocialWorker, { retryAttempts: 0 })],
+    });
     new Rule(this, "NewsInsightsSchedule", {
       ruleName: `slack-${stage}-news-insights`,
       description: "Writes the morning's AI Insights on the AI news",
@@ -742,6 +779,13 @@ export class TasksApi extends Construct {
     for (const { method, path } of NEWS_INSIGHTS_ROUTES) {
       this.httpApi.addRoutes({ path, methods: [method], integration: newsInsightsIntegration });
     }
+    const newsSocialIntegration = new HttpLambdaIntegration(
+      "NewsSocialIntegration",
+      this.newsSocialHandler,
+    );
+    for (const { method, path } of NEWS_SOCIAL_ROUTES) {
+      this.httpApi.addRoutes({ path, methods: [method], integration: newsSocialIntegration });
+    }
     const skillsIntegration = new HttpLambdaIntegration("SkillsIntegration", this.skillsHandler);
     for (const { method, path } of SKILLS_ROUTES) {
       this.httpApi.addRoutes({ path, methods: [method], integration: skillsIntegration });
@@ -972,6 +1016,17 @@ export class TasksApi extends Construct {
       "dynamodb:UpdateItem",
       "dynamodb:Query",
     );
+    // Phase 82: the social worker reads and writes its table and reads Meta's
+    // token (that one secret); the endpoint only queries the table.
+    data.newsSocial.grant(
+      this.newsSocialWorker,
+      "dynamodb:Query",
+      "dynamodb:PutItem",
+      "dynamodb:UpdateItem",
+      "dynamodb:BatchWriteItem",
+    );
+    grantReadSecret(this.newsSocialWorker, META_TOKEN_SECRET_NAME);
+    data.newsSocial.grant(this.newsSocialHandler, "dynamodb:Query");
     // The worker streams its answer (Phase 49): that's its own Bedrock action.
     this.newsInsightsWorker.addToRolePolicy(notesModelPolicy(true));
     // "Pregunta a la IA" (Phase 50): the endpoint asks the model itself (one short answer).
