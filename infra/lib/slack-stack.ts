@@ -1,4 +1,4 @@
-import { CfnOutput, Stack, type StackProps } from "aws-cdk-lib";
+import { Aspects, CfnOutput, Stack, type StackProps } from "aws-cdk-lib";
 import { Certificate } from "aws-cdk-lib/aws-certificatemanager";
 import { ARecord, HostedZone, RecordTarget } from "aws-cdk-lib/aws-route53";
 import { ApiGatewayv2DomainProperties, CloudFrontTarget } from "aws-cdk-lib/aws-route53-targets";
@@ -8,6 +8,7 @@ import { Auth } from "./auth";
 import { GitHubDeployRole } from "./ci";
 import { Cost } from "./cost";
 import { Data } from "./data";
+import { InlineFunctionPolicies } from "./inline-policies";
 import { customDomainsEnabled, LOCAL_DEV_ORIGINS, resolveDomainConfig } from "./domain";
 import type { Stage } from "./stage";
 import { Storage } from "./storage";
@@ -23,6 +24,8 @@ export class SlackStack extends Stack {
   constructor(scope: Construct, id: string, props: SlackStackProps) {
     super(scope, id, props);
     const { stage } = props;
+    // Each function's permissions inside its role: one resource less per function.
+    Aspects.of(this).add(new InlineFunctionPolicies());
 
     const auth = new Auth(this, "Auth", { stage });
     const data = new Data(this, "Data", { stage });

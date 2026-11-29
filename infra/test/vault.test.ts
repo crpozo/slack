@@ -3,6 +3,7 @@ import { VAULT_METADATA_ATTRIBUTES, VAULT_PIN_ATTRIBUTES } from "@mindfultech/sh
 import { Match, Template } from "aws-cdk-lib/assertions";
 import { beforeAll, describe, expect, it } from "vitest";
 import { SlackStack } from "../lib/slack-stack";
+import { policiesOf, roleStatements, type Statement } from "./policies";
 
 let template: Template;
 
@@ -17,11 +18,7 @@ beforeAll(() => {
   template = Template.fromStack(stack);
 }, 60_000);
 
-type Statement = { Action: string | string[]; Resource: unknown; Condition?: unknown };
-const statementsOf = (prefix: string) =>
-  (Object.entries(template.findResources("AWS::IAM::Policy")).find(([id]) =>
-    id.startsWith(prefix),
-  )?.[1]?.Properties?.PolicyDocument?.Statement ?? []) as Statement[];
+const statementsOf = (prefix: string) => roleStatements(template, prefix);
 const actionsOf = (statements: Statement[]) =>
   statements.flatMap((st) => [st.Action].flat()).sort((a, b) => a.localeCompare(b));
 const on = (statements: Statement[], resource: string) =>
@@ -105,7 +102,7 @@ describe("Vault (Phase 45)", () => {
       StringEquals: { "kms:EncryptionContext:purpose": ["vault", "vault-pin"] },
     });
     // No other function's policy mentions the key.
-    const others = Object.entries(template.findResources("AWS::IAM::Policy")).filter(
+    const others = Object.entries(policiesOf(template)).filter(
       ([id, p]) => !id.startsWith("TasksApiVaultFn") && JSON.stringify(p).includes("DataVaultKey"),
     );
     expect(others.map(([id]) => id)).toEqual([]);

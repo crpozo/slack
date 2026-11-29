@@ -3,6 +3,7 @@ import { Template } from "aws-cdk-lib/assertions";
 import { beforeAll, describe, expect, it } from "vitest";
 import { SlackStack } from "../lib/slack-stack";
 import { ADMIN_ROUTES } from "../lib/tasks-api";
+import { policiesOf } from "./policies";
 
 // Phase 62: the team panel's Lambda, its routes and exactly what it may do.
 let template: Template;
@@ -19,7 +20,7 @@ beforeAll(() => {
 
 type Statement = { Action: string | string[]; Resource: unknown };
 const statements = () =>
-  (Object.entries(template.findResources("AWS::IAM::Policy")).find(([id]) =>
+  (Object.entries(policiesOf(template)).find(([id]) =>
     id.startsWith("TasksApiAdminUsersFnServiceRoleDefaultPolicy"),
   )?.[1]?.Properties?.PolicyDocument?.Statement ?? []) as Statement[];
 

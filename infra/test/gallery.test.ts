@@ -3,6 +3,7 @@ import { Template } from "aws-cdk-lib/assertions";
 import { beforeAll, describe, expect, it } from "vitest";
 import { SlackStack } from "../lib/slack-stack";
 import { MESSAGES_ROUTES } from "../lib/tasks-api";
+import { roleStatements } from "./policies";
 
 // Phase 61: the image gallery's sparse index on the messages table, and its route.
 let template: Template;
@@ -17,11 +18,7 @@ beforeAll(() => {
   template = Template.fromStack(stack);
 }, 60_000);
 
-type Statement = { Action: string | string[]; Resource: unknown };
-const statementsOf = (prefix: string) =>
-  (Object.entries(template.findResources("AWS::IAM::Policy")).find(([id]) =>
-    id.startsWith(prefix),
-  )?.[1]?.Properties?.PolicyDocument?.Statement ?? []) as Statement[];
+const statementsOf = (prefix: string) => roleStatements(template, prefix);
 
 describe("the image gallery (Phase 61)", () => {
   it("indexes messages with images only: channelId + imageAt, projecting what the viewer shows", () => {

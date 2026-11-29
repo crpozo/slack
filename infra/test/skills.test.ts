@@ -2,6 +2,7 @@ import { App } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
 import { beforeAll, describe, expect, it } from "vitest";
 import { SlackStack } from "../lib/slack-stack";
+import { actionsOn, roleStatements } from "./policies";
 
 let template: Template;
 
@@ -16,18 +17,7 @@ beforeAll(() => {
   template = Template.fromStack(stack);
 }, 60_000);
 
-const statementsOf = (prefix: string) =>
-  (Object.entries(template.findResources("AWS::IAM::Policy")).find(([id]) =>
-    id.startsWith(prefix),
-  )?.[1]?.Properties?.PolicyDocument?.Statement ?? []) as Array<{
-    Action: string | string[];
-    Resource: unknown;
-  }>;
-const actionsOn = (statements: ReturnType<typeof statementsOf>, table: string) =>
-  statements
-    .filter((st) => JSON.stringify(st.Resource).includes(`"${table}`))
-    .flatMap((st) => [st.Action].flat())
-    .sort((a, b) => a.localeCompare(b));
+const statementsOf = (prefix: string) => roleStatements(template, prefix);
 
 describe("AI Skills (Phase 44)", () => {
   it("keeps the catalog in its own table: skillId + meta / file#<path>", () => {

@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { githubSubjects } from "../lib/ci";
 import { isEmail } from "../lib/cost";
 import { SlackStack } from "../lib/slack-stack";
+import { policiesOf } from "./policies";
 
 const CERT = "arn:aws:acm:us-east-1:123456789012:certificate/abc-123";
 
@@ -331,7 +332,7 @@ describe("phase 5.1 resources", () => {
     const t = template();
     /** Actions of `fn`'s role on the table whose logical id starts with `table`. */
     const actionsOn = (fn: string, table: string): string[] => {
-      const policy = Object.entries(t.findResources("AWS::IAM::Policy")).find(([id]) =>
+      const policy = Object.entries(policiesOf(t)).find(([id]) =>
         id.startsWith(`Api${fn}FnServiceRoleDefaultPolicy`),
       )?.[1];
       const statements = (policy?.Properties?.PolicyDocument?.Statement ?? []) as Array<{
@@ -428,7 +429,7 @@ describe("phase 5.1 resources", () => {
         Runtime: "nodejs22.x",
       }),
     ).toHaveLength(1);
-    const policies = Object.entries(t.findResources("AWS::IAM::Policy")).filter(([id]) =>
+    const policies = Object.entries(policiesOf(t)).filter(([id]) =>
       id.startsWith("ApipingFnServiceRoleDefaultPolicy"),
     );
     expect(policies).toHaveLength(1);
@@ -457,9 +458,8 @@ describe("phase 5.1 resources", () => {
     ).toHaveLength(1);
 
     const statementsOf = (prefix: string) =>
-      (Object.entries(t.findResources("AWS::IAM::Policy")).find(([id]) =>
-        id.startsWith(prefix),
-      )?.[1]?.Properties?.PolicyDocument?.Statement ?? []) as Array<{
+      (Object.entries(policiesOf(t)).find(([id]) => id.startsWith(prefix))?.[1]?.Properties
+        ?.PolicyDocument?.Statement ?? []) as Array<{
         Action: string | string[];
         Resource: unknown;
       }>;

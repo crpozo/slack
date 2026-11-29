@@ -2,6 +2,7 @@ import { App } from "aws-cdk-lib";
 import { Match, Template } from "aws-cdk-lib/assertions";
 import { beforeAll, describe, expect, it } from "vitest";
 import { SlackStack } from "../lib/slack-stack";
+import { actionsOn, roleStatements } from "./policies";
 
 let template: Template;
 
@@ -20,18 +21,7 @@ const fn = (name: string) =>
   Object.entries(
     template.findResources("AWS::Lambda::Function", { Properties: { FunctionName: name } }),
   )[0];
-const statementsOf = (prefix: string) =>
-  (Object.entries(template.findResources("AWS::IAM::Policy")).find(([id]) =>
-    id.startsWith(prefix),
-  )?.[1]?.Properties?.PolicyDocument?.Statement ?? []) as Array<{
-    Action: string | string[];
-    Resource: unknown;
-  }>;
-const actionsOn = (statements: ReturnType<typeof statementsOf>, table: string) =>
-  statements
-    .filter((st) => JSON.stringify(st.Resource).includes(`"${table}`))
-    .flatMap((st) => [st.Action].flat())
-    .sort((a, b) => a.localeCompare(b));
+const statementsOf = (prefix: string) => roleStatements(template, prefix);
 
 describe("message search (Phase 42)", () => {
   it("streams the messages table (old and new images) and keeps the index in its own table", () => {

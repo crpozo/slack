@@ -2,6 +2,7 @@ import { App } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
 import { beforeAll, describe, expect, it } from "vitest";
 import { SlackStack } from "../lib/slack-stack";
+import { policiesOf } from "./policies";
 
 let template: Template;
 
@@ -46,7 +47,7 @@ describe("AI News (Phase 35b)", () => {
     const roleRef = JSON.stringify(fn.Properties.Role);
     expect(roleRef).toMatch(/NewsFnServiceRole/);
     // Every inline policy attached to its role (there should be none).
-    const policies = Object.values(template.findResources("AWS::IAM::Policy")).filter((p) =>
+    const policies = Object.values(policiesOf(template)).filter((p) =>
       JSON.stringify(p.Properties.Roles).includes(
         roleRef.match(/"(\w+ServiceRole\w*)"/)?.[1] ?? "?",
       ),

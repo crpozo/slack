@@ -4,6 +4,7 @@ import { userPoolIdParameterName } from "@mindfultech/shared";
 import { beforeAll, describe, expect, it } from "vitest";
 import { LAMBDA_MEMORY_MB } from "../lib/lambda";
 import { SlackStack } from "../lib/slack-stack";
+import { policiesOf } from "./policies";
 
 // Phase 68: what Discovery (another repo, same User Pool) needs from this stack.
 
@@ -77,7 +78,7 @@ describe.each(STAGES)("Discovery integration (%s)", (stage) => {
       /service-role\/AWSLambdaBasicExecutionRole/,
     );
     expect(role?.Properties.Policies).toBeUndefined();
-    const inline = Object.values(template().findResources("AWS::IAM::Policy")).filter((p) =>
+    const inline = Object.values(policiesOf(template())).filter((p) =>
       JSON.stringify(p.Properties.Roles).includes(roleId),
     );
     expect(inline).toEqual([]);

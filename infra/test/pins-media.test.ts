@@ -2,6 +2,7 @@ import { App } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
 import { beforeAll, describe, expect, it } from "vitest";
 import { SlackStack } from "../lib/slack-stack";
+import { roleStatements, type Statement } from "./policies";
 
 // Phase 38: the files/links/pins index table, the `pin` WebSocket route and who may touch what.
 let template: Template;
@@ -16,11 +17,7 @@ beforeAll(() => {
   template = Template.fromStack(stack);
 }, 60_000);
 
-type Statement = { Action: string | string[]; Resource: unknown };
-const statementsOf = (prefix: string) =>
-  (Object.entries(template.findResources("AWS::IAM::Policy")).find(([id]) =>
-    id.startsWith(prefix),
-  )?.[1]?.Properties?.PolicyDocument?.Statement ?? []) as Statement[];
+const statementsOf = (prefix: string) => roleStatements(template, prefix);
 /** Actions on `table` (its logical id prefix, e.g. "DataChannelMedia"). */
 const actionsOn = (statements: Statement[], table: string) =>
   [

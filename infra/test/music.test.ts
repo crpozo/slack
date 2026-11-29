@@ -3,6 +3,7 @@ import { Template } from "aws-cdk-lib/assertions";
 import { beforeAll, describe, expect, it } from "vitest";
 import { SlackStack } from "../lib/slack-stack";
 import { MUSIC_ROUTES } from "../lib/tasks-api";
+import { policiesOf } from "./policies";
 
 let template: Template;
 
@@ -39,7 +40,7 @@ describe("Música (Phase 78)", () => {
   });
 
   it("reaches only its rooms, the caller's name and the connections it tells", () => {
-    const statements = (Object.entries(template.findResources("AWS::IAM::Policy")).find(([id]) =>
+    const statements = (Object.entries(policiesOf(template)).find(([id]) =>
       id.startsWith("TasksApiMusicFnServiceRole"),
     )?.[1]?.Properties?.PolicyDocument?.Statement ?? []) as Array<{
       Action: string | string[];

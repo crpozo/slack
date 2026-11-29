@@ -2,6 +2,7 @@ import { App } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
 import { beforeAll, describe, expect, it } from "vitest";
 import { SlackStack } from "../lib/slack-stack";
+import { actionsOn, roleStatements, type Statement } from "./policies";
 
 let template: Template;
 
@@ -16,16 +17,7 @@ beforeAll(() => {
   template = Template.fromStack(stack);
 }, 60_000);
 
-type Statement = { Action: string | string[]; Resource: unknown; Condition?: unknown };
-const statementsOf = (prefix: string) =>
-  (Object.entries(template.findResources("AWS::IAM::Policy")).find(([id]) =>
-    id.startsWith(prefix),
-  )?.[1]?.Properties?.PolicyDocument?.Statement ?? []) as Statement[];
-const actionsOn = (statements: Statement[], table: string) =>
-  statements
-    .filter((st) => JSON.stringify(st.Resource).includes(`"${table}`))
-    .flatMap((st) => [st.Action].flat())
-    .sort((a, b) => a.localeCompare(b));
+const statementsOf = (prefix: string) => roleStatements(template, prefix);
 const s3Statements = (statements: Statement[]) =>
   statements.filter((st) => [st.Action].flat().some((a) => a.startsWith("s3:")));
 

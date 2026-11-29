@@ -12,8 +12,8 @@ import { HttpJwtAuthorizer } from "aws-cdk-lib/aws-apigatewayv2-authorizers";
 import { HttpLambdaIntegration } from "aws-cdk-lib/aws-apigatewayv2-integrations";
 import { Rule, Schedule } from "aws-cdk-lib/aws-events";
 import { LambdaFunction } from "aws-cdk-lib/aws-events-targets";
-import { PolicyStatement } from "aws-cdk-lib/aws-iam";
-import { StartingPosition } from "aws-cdk-lib/aws-lambda";
+import { PolicyStatement, ServicePrincipal } from "aws-cdk-lib/aws-iam";
+import { type IFunction, StartingPosition } from "aws-cdk-lib/aws-lambda";
 import { DynamoEventSource } from "aws-cdk-lib/aws-lambda-event-sources";
 import { NodejsFunction } from "aws-cdk-lib/aws-lambda-nodejs";
 import { LogGroup, RetentionDays } from "aws-cdk-lib/aws-logs";
@@ -324,6 +324,18 @@ function grantDeleteFiles(fn: NodejsFunction, bucket: IBucket, { list = false } 
 }
 
 /**
+ * A Lambda integration that adds no `AWS::Lambda::Permission` of its own.
+ * `HttpLambdaIntegration` creates one per route, which made every route cost
+ * two CloudFormation resources; `TasksApi` grants each function one permission
+ * for the whole API instead (see `integrate` in its constructor).
+ */
+class ApiWideLambdaIntegration extends HttpLambdaIntegration {
+  protected override completeBind(): void {
+    // Deliberately nothing: the permission is the function's, not the route's.
+  }
+}
+
+/**
  * Task Manager: an HTTP API (API Gateway v2) separate from the WebSocket API.
  * Cognito id tokens are verified by API Gateway's JWT authorizer, so no
  * authorizer Lambda runs; one `tasks` Lambda serves every route.
@@ -572,8 +584,8 @@ export class TasksApi extends Construct {
       Duration.seconds(30),
     );
     // Started asynchronously: Lambda's own default runs a failed delivery twice
-    // more (what was posted isn't posted again). No invoke config of its own:
-    // the stack is close to CloudFormation's 500 resources.
+    // more (what was posted isn't posted again), which is what's wanted: no invoke
+    // config of its own.
     this.whatsappWebhook = lambda("WhatsAppWebhookFn", "whatsapp-webhook", {
       WHATSAPP_WORKER_FUNCTION: this.whatsappWorker.functionName,
       META_APP_SECRET_NAME,
@@ -759,40 +771,50 @@ export class TasksApi extends Construct {
         maxAge: Duration.hours(1),
       },
     });
-    const integration = new HttpLambdaIntegration("TasksIntegration", this.handler);
+    // One permission per function, for any route of this API: which requests
+    // reach which function is decided by the routes below (and their JWT
+    // authorizer), all defined here. A permission per route was 96 resources
+    // of a stack that CloudFormation limits to 500.
+    const invokedByThisApi = Stack.of(this).formatArn({
+      service: "execute-api",
+      resource: this.httpApi.apiId,
+      resourceName: "*/*/*", // any stage, method and path
+    });
+    const integrate = (id: string, fn: IFunction) => {
+      fn.addPermission("HttpApiInvoke", {
+        principal: new ServicePrincipal("apigateway.amazonaws.com"),
+        sourceArn: invokedByThisApi,
+      });
+      return new ApiWideLambdaIntegration(id, fn);
+    };
+    const integration = integrate("TasksIntegration", this.handler);
     for (const { method, path } of TASKS_ROUTES) {
       this.httpApi.addRoutes({ path, methods: [method], integration });
     }
-    const messagesIntegration = new HttpLambdaIntegration(
-      "MessagesIntegration",
-      this.messagesHandler,
-    );
+    const messagesIntegration = integrate("MessagesIntegration", this.messagesHandler);
     for (const { method, path } of MESSAGES_ROUTES) {
       this.httpApi.addRoutes({ path, methods: [method], integration: messagesIntegration });
     }
-    const searchIntegration = new HttpLambdaIntegration("SearchIntegration", this.searchHandler);
+    const searchIntegration = integrate("SearchIntegration", this.searchHandler);
     for (const { method, path } of SEARCH_ROUTES) {
       this.httpApi.addRoutes({ path, methods: [method], integration: searchIntegration });
     }
-    const pushIntegration = new HttpLambdaIntegration("PushIntegration", this.pushHandler);
+    const pushIntegration = integrate("PushIntegration", this.pushHandler);
     for (const { method, path } of PUSH_ROUTES) {
       this.httpApi.addRoutes({ path, methods: [method], integration: pushIntegration });
     }
-    const callNotesIntegration = new HttpLambdaIntegration(
-      "CallNotesIntegration",
-      this.callNotesHandler,
-    );
+    const callNotesIntegration = integrate("CallNotesIntegration", this.callNotesHandler);
     for (const { method, path } of CALL_NOTES_ROUTES) {
       this.httpApi.addRoutes({ path, methods: [method], integration: callNotesIntegration });
     }
-    const callTranscribeIntegration = new HttpLambdaIntegration(
+    const callTranscribeIntegration = integrate(
       "CallTranscribeIntegration",
       this.callTranscribeHandler,
     );
     for (const { method, path } of CALL_TRANSCRIBE_ROUTES) {
       this.httpApi.addRoutes({ path, methods: [method], integration: callTranscribeIntegration });
     }
-    const messageTranscribeIntegration = new HttpLambdaIntegration(
+    const messageTranscribeIntegration = integrate(
       "MessageTranscribeIntegration",
       this.messageTranscribeHandler,
     );
@@ -803,69 +825,53 @@ export class TasksApi extends Construct {
         integration: messageTranscribeIntegration,
       });
     }
-    const calendarIntegration = new HttpLambdaIntegration(
-      "CalendarIntegration",
-      this.calendarHandler,
-    );
+    const calendarIntegration = integrate("CalendarIntegration", this.calendarHandler);
     for (const { method, path } of CALENDAR_ROUTES) {
       this.httpApi.addRoutes({ path, methods: [method], integration: calendarIntegration });
     }
-    const newsIntegration = new HttpLambdaIntegration("NewsIntegration", this.newsHandler);
+    const newsIntegration = integrate("NewsIntegration", this.newsHandler);
     for (const { method, path } of NEWS_ROUTES) {
       this.httpApi.addRoutes({ path, methods: [method], integration: newsIntegration });
     }
-    const newsInsightsIntegration = new HttpLambdaIntegration(
-      "NewsInsightsIntegration",
-      this.newsInsightsHandler,
-    );
+    const newsInsightsIntegration = integrate("NewsInsightsIntegration", this.newsInsightsHandler);
     for (const { method, path } of NEWS_INSIGHTS_ROUTES) {
       this.httpApi.addRoutes({ path, methods: [method], integration: newsInsightsIntegration });
     }
-    const newsSocialIntegration = new HttpLambdaIntegration(
-      "NewsSocialIntegration",
-      this.newsSocialHandler,
-    );
+    const newsSocialIntegration = integrate("NewsSocialIntegration", this.newsSocialHandler);
     for (const { method, path } of NEWS_SOCIAL_ROUTES) {
       this.httpApi.addRoutes({ path, methods: [method], integration: newsSocialIntegration });
     }
-    const skillsIntegration = new HttpLambdaIntegration("SkillsIntegration", this.skillsHandler);
+    const skillsIntegration = integrate("SkillsIntegration", this.skillsHandler);
     for (const { method, path } of SKILLS_ROUTES) {
       this.httpApi.addRoutes({ path, methods: [method], integration: skillsIntegration });
     }
-    const platformInsightsIntegration = new HttpLambdaIntegration(
+    const platformInsightsIntegration = integrate(
       "PlatformInsightsIntegration",
       this.platformInsightsHandler,
     );
     for (const { method, path } of PLATFORM_INSIGHTS_ROUTES) {
       this.httpApi.addRoutes({ path, methods: [method], integration: platformInsightsIntegration });
     }
-    const adminIntegration = new HttpLambdaIntegration(
-      "AdminUsersIntegration",
-      this.adminUsersHandler,
-    );
+    const adminIntegration = integrate("AdminUsersIntegration", this.adminUsersHandler);
     for (const { method, path } of ADMIN_ROUTES) {
       this.httpApi.addRoutes({ path, methods: [method], integration: adminIntegration });
     }
-    const vaultIntegration = new HttpLambdaIntegration("VaultIntegration", this.vaultHandler);
+    const vaultIntegration = integrate("VaultIntegration", this.vaultHandler);
     for (const { method, path } of VAULT_ROUTES) {
       this.httpApi.addRoutes({ path, methods: [method], integration: vaultIntegration });
     }
-    const musicIntegration = new HttpLambdaIntegration("MusicIntegration", this.musicHandler);
+    const musicIntegration = integrate("MusicIntegration", this.musicHandler);
     for (const { method, path } of MUSIC_ROUTES) {
       this.httpApi.addRoutes({ path, methods: [method], integration: musicIntegration });
     }
-    const salesIntegration = new HttpLambdaIntegration("SalesIntegration", this.salesHandler);
+    const salesIntegration = integrate("SalesIntegration", this.salesHandler);
     for (const { method, path } of SALES_ROUTES) {
       this.httpApi.addRoutes({ path, methods: [method], integration: salesIntegration });
     }
     // Phase 83: Meta has no sign-in of ours: these two routes are open, and the
     // handler lets through only what Meta signed (or, for GET, our verify token).
-    const whatsappIntegration = new HttpLambdaIntegration(
-      "WhatsAppWebhookIntegration",
-      this.whatsappWebhook,
-    );
-    // One route for both methods (the handler answers 405 to any other): each
-    // route is two resources, and the stack is close to CloudFormation's 500.
+    const whatsappIntegration = integrate("WhatsAppWebhookIntegration", this.whatsappWebhook);
+    // One route for both methods (the handler answers 405 to any other).
     this.httpApi.addRoutes({
       path: WHATSAPP_WEBHOOK_PATH,
       methods: [HttpMethod.ANY],

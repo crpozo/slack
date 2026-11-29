@@ -2,6 +2,7 @@ import { App } from "aws-cdk-lib";
 import { Match, Template } from "aws-cdk-lib/assertions";
 import { beforeAll, describe, expect, it } from "vitest";
 import { SlackStack } from "../lib/slack-stack";
+import { roleStatements } from "./policies";
 
 let template: Template;
 
@@ -95,13 +96,7 @@ describe("company calendar", () => {
   });
 
   it("grants the calendar Lambda only what its handler calls", () => {
-    const policy = Object.entries(template.findResources("AWS::IAM::Policy")).find(([id]) =>
-      id.startsWith("TasksApiCalendarFnServiceRoleDefaultPolicy"),
-    )?.[1];
-    const statements = (policy?.Properties?.PolicyDocument?.Statement ?? []) as Array<{
-      Action: string | string[];
-      Resource: unknown;
-    }>;
+    const statements = roleStatements(template, "TasksApiCalendarFnServiceRoleDefaultPolicy");
     const actionsOn = (table: string) =>
       statements
         .filter((st) => JSON.stringify(st.Resource).includes(`"${table}`))
