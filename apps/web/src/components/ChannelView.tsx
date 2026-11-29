@@ -4,6 +4,8 @@ import {
   canManageMembers,
   GENERAL_CHANNEL_ID,
   isDmChannel,
+  whatsappContactName,
+  whatsappWindowOpen,
   type Channel,
   type Role,
   type UserProfile,
@@ -40,7 +42,8 @@ import { ThreadPanel } from "./ThreadPanel";
 import { ChannelBoardPane } from "./ChannelBoardPane";
 import { PaneResizer, usePaneSplit } from "./PaneResizer";
 import { useBoardPane } from "../store/boardPane";
-import { DESKTOP_QUERY, useMediaQuery } from "../lib/hooks";
+import { DESKTOP_QUERY, useMediaQuery, useNow } from "../lib/hooks";
+import { WhatsAppNotice } from "./WhatsAppNotice";
 import { MessageList } from "./MessageList";
 import { HoursButton, TimeLogModal } from "./TimeLog";
 import { useTimeLog } from "../store/timeLog";
@@ -532,6 +535,16 @@ export function ChannelView({
   const access = channelAccess(channelId, channel, me, channelsLoaded, users);
   const label = channelLabel(channelId, channel, me.userId, (id) => nameOf(id));
   const title = access.dm ? label : `#${label}`;
+  // Phase 83: free text to WhatsApp only within 24 hours of their last message
+  // (checked again every minute, so the composer closes by itself).
+  const now = useNow();
+  const whatsappOpen = whatsappWindowOpen(channel?.whatsapp, now);
+  let composerPlaceholder = channel ? `Message ${title}` : "Opening conversation…";
+  if (channel?.whatsapp) {
+    composerPlaceholder = whatsappOpen
+      ? `Reply on WhatsApp to ${whatsappContactName(channel.whatsapp)}`
+      : "Replies are closed until they write again";
+  }
   // Phones (Phase 37): Slack's mobile header and the "very beginning" intro.
   const phone = !desktop && !!onBack;
 
@@ -691,13 +704,16 @@ export function ChannelView({
               />
               <TypingIndicator channelId={channelId} />
               {access.external && channel && !archived && <ExternalNotice channel={channel} />}
+              {channel?.whatsapp && !archived && (
+                <WhatsAppNotice channel={channel} open={whatsappOpen} />
+              )}
               <Composer
                 key={channelId}
                 ref={composer}
                 channelId={channelId}
-                disabled={!channel}
+                disabled={!channel || (!!channel.whatsapp && !whatsappOpen)}
                 readOnly={archived}
-                placeholder={channel ? `Message ${title}` : "Opening conversation…"}
+                placeholder={composerPlaceholder}
               />
             </div>
             {threadParent && onCloseThread && desktop && (

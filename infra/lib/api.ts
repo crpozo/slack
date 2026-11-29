@@ -13,8 +13,18 @@ import { Construct } from "constructs";
 import type { Auth } from "./auth";
 import type { Data } from "./data";
 import { LAMBDA_ARCHITECTURE, LAMBDA_BUNDLING, LAMBDA_MEMORY_MB, LAMBDA_RUNTIME } from "./lambda";
-import { removalPolicyFor, vapidParameterName, type Stage } from "./stage";
-import { grantReadVapid } from "./vapid";
+import {
+  META_GRAPH_VERSION,
+  META_TOKEN_SECRET_NAME,
+  removalPolicyFor,
+  vapidParameterName,
+  whatsappEnabledParameterName,
+  whatsappMembersParameterName,
+  whatsappPhoneNumberIdParameterName,
+  whatsappWabaIdParameterName,
+  type Stage,
+} from "./stage";
+import { grantReadParameter, grantReadSecret, grantReadVapid } from "./vapid";
 
 const HANDLERS_DIR = fileURLToPath(new URL("../../backend/src/handlers/", import.meta.url));
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
@@ -121,6 +131,14 @@ export class Api extends Construct {
       message: fn("message", {
         PUSH_SUBSCRIPTIONS_TABLE: data.pushSubscriptions.tableName,
         VAPID_PARAMETER: vapidParameterName(stage),
+        // Phase 83: an answer in a WhatsApp conversation goes out through Meta.
+        WHATSAPP_TABLE: data.whatsapp.tableName,
+        WHATSAPP_PHONE_NUMBER_ID_PARAMETER: whatsappPhoneNumberIdParameterName(stage),
+        WHATSAPP_WABA_ID_PARAMETER: whatsappWabaIdParameterName(stage),
+        WHATSAPP_MEMBERS_PARAMETER: whatsappMembersParameterName(stage),
+        WHATSAPP_ENABLED_PARAMETER: whatsappEnabledParameterName(stage),
+        META_TOKEN_SECRET_NAME,
+        META_GRAPH_VERSION,
       }),
       history: fn("history"),
       // Opening a DM checks the other person's Cognito account still exists.
@@ -229,6 +247,18 @@ export class Api extends Construct {
     users.grant(handlers.message, "dynamodb:GetItem", "dynamodb:Scan");
     data.pushSubscriptions.grant(handlers.message, "dynamodb:Query", "dynamodb:DeleteItem");
     grantReadVapid(handlers.message, stage);
+    // Phase 83: which number to send from and whether the bridge is on (four
+    // parameters), Meta's token (that one secret) and the sent message's row.
+    for (const name of [
+      whatsappPhoneNumberIdParameterName(stage),
+      whatsappWabaIdParameterName(stage),
+      whatsappMembersParameterName(stage),
+      whatsappEnabledParameterName(stage),
+    ]) {
+      grantReadParameter(handlers.message, name);
+    }
+    grantReadSecret(handlers.message, META_TOKEN_SECRET_NAME);
+    data.whatsapp.grant(handlers.message, "dynamodb:PutItem");
     messages.grant(handlers.history, "dynamodb:Query");
     channels.grant(
       handlers.channel,

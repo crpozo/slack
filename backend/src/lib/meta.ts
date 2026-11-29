@@ -87,23 +87,23 @@ export interface GraphResult<T> {
   usage?: GraphUsage;
 }
 
-/**
- * `GET` on the Graph API. Throws `MetaError` for anything but a 2xx with
- * JSON: Meta's own error (its code says whether it's a rate limit), a timeout
- * or an unreadable answer.
- */
-export async function graphGet<T>(
-  path: string,
-  params: Record<string, string>,
+/** One call to the Graph API; `MetaError` for anything but a 2xx with JSON and no `error`. */
+async function graphCall<T>(
+  url: string,
+  init: RequestInit,
   token: string,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: typeof fetch,
 ): Promise<GraphResult<T>> {
-  const url = `${graphUrl(path)}?${new URLSearchParams(params).toString()}`;
   const clean = (text: string) => text.split(token).join("[token]").slice(0, 300);
   let response: Response;
   try {
     response = await fetchImpl(url, {
-      headers: { authorization: `Bearer ${token}`, accept: "application/json" },
+      ...init,
+      headers: {
+        ...(init.headers as Record<string, string> | undefined),
+        authorization: `Bearer ${token}`,
+        accept: "application/json",
+      },
       signal: AbortSignal.timeout(GRAPH_TIMEOUT_MS),
     });
   } catch (err) {
@@ -133,4 +133,38 @@ export async function graphGet<T>(
     );
   }
   return { data: body as T, usage };
+}
+
+/**
+ * `GET` on the Graph API. Throws `MetaError` for anything but a 2xx with
+ * JSON: Meta's own error (its code says whether it's a rate limit), a timeout
+ * or an unreadable answer.
+ */
+export function graphGet<T>(
+  path: string,
+  params: Record<string, string>,
+  token: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<GraphResult<T>> {
+  return graphCall<T>(
+    `${graphUrl(path)}?${new URLSearchParams(params).toString()}`,
+    {},
+    token,
+    fetchImpl,
+  );
+}
+
+/** `POST` of a JSON body on the Graph API; errors as `graphGet`'s. */
+export function graphPost<T>(
+  path: string,
+  body: unknown,
+  token: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<GraphResult<T>> {
+  return graphCall<T>(
+    graphUrl(path),
+    { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) },
+    token,
+    fetchImpl,
+  );
 }

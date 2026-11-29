@@ -151,6 +151,10 @@ export class SlackStack extends Stack {
     new CfnOutput(this, "UserPoolClientId", { value: auth.userPoolClient.userPoolClientId });
     new CfnOutput(this, "WebSocketUrl", { value: api.url });
     new CfnOutput(this, "TasksApiUrl", { value: tasksApi.url });
+    new CfnOutput(this, "WhatsAppWebhookUrl", {
+      value: tasksApi.whatsappWebhookUrl,
+      description: "Callback URL to register in Meta (App, WhatsApp, Configuration)",
+    });
     new CfnOutput(this, "UserCleanupFunction", {
       value: userSync.handler.functionName,
       description: "Deletes a user's profile when their Cognito account is deleted",

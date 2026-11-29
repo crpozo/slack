@@ -9,6 +9,8 @@ import {
   type ReadMark,
   type ReplySnapshot,
   type UserProfile,
+  formatWaNumber,
+  isWhatsAppAuthor,
 } from "@mindfultech/shared";
 import type { Snapshot } from "../lib/cache";
 import { useCallback } from "react";
@@ -803,6 +805,8 @@ export function selectUnread(state: ChatState, channelId: string): number {
  * email (from the directory or the message that mentions them).
  */
 export function selectName(state: ChatState, userId: string, fallbackEmail?: string): string {
+  // Phase 83: someone writing from WhatsApp has no account: their number is their name here.
+  if (isWhatsAppAuthor(userId)) return formatWaNumber(userId);
   return state.users[userId]?.displayName ?? displayName(fallbackEmail ?? state.directory[userId]);
 }
 

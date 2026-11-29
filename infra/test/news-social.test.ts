@@ -76,13 +76,6 @@ describe("AI News' social sources (Phase 82)", () => {
     expect(JSON.stringify(parameters[0]!.Resource)).toContain(
       ":parameter/aws/reference/secretsmanager/mindfultech/whatsapp/token",
     );
-    // No other function of the stack may read a Secrets Manager secret.
-    const all = Object.values(template.findResources("AWS::IAM::Policy")).flatMap(
-      (p) => p.Properties.PolicyDocument.Statement as Array<{ Action: string | string[] }>,
-    );
-    expect(
-      all.filter((s) => actionsOf(s).some((a) => a.startsWith("secretsmanager:"))),
-    ).toHaveLength(1);
   });
 
   it("serves GET /news/social behind the JWT authorizer, from a Lambda that only reads the table", () => {

@@ -6,6 +6,7 @@ import type { Board, Task, TaskStatus } from "./tasks";
 import type { CalendarPushEvent } from "./calendar";
 import type { Recurrence } from "./recurrence";
 import type { VaultCard } from "./vault";
+import type { WhatsAppContact, WhatsAppMessageInfo } from "./whatsapp";
 import type { MusicUpdatedEvent } from "./music";
 import type { TimeLogUpdatedEvent } from "./timelog";
 
@@ -262,6 +263,12 @@ export interface Channel {
    */
   projectStatus?: ProjectStatus;
   /**
+   * A WhatsApp conversation (Phase 83): the person on the other side, and our
+   * number it runs on. Written by the server only; what's sent in it goes to
+   * their WhatsApp.
+   */
+  whatsapp?: WhatsAppContact;
+  /**
    * Read watermarks: per user, the newest message `sk` they have seen (and
    * when). One row per channel, however many messages: a message is read by
    * someone iff their watermark is >= its `sk` (sort keys order by time).
@@ -426,6 +433,11 @@ export interface Message {
    * Written by the server only, never editable by hand.
    */
   vault?: VaultCard;
+  /**
+   * Phase 83: it came from, or was sent to, WhatsApp. Written by the server
+   * only, never accepted from the `message` action.
+   */
+  whatsapp?: WhatsAppMessageInfo;
   /** DynamoDB TTL (epoch **seconds**): set by the server on secret messages only. */
   expiresAt?: number;
   /**
@@ -1225,6 +1237,14 @@ export type ErrorCode =
   | "FILE_NOT_FOUND"
   | "BOARD_NOT_FOUND"
   | "CALL_FULL"
+  /** Phase 83: more than 24 hours since they wrote: only a template may be sent. */
+  | "WHATSAPP_WINDOW_CLOSED"
+  /** Meta's test number only delivers to its verified recipients (error 131030). */
+  | "WHATSAPP_RECIPIENT_NOT_ALLOWED"
+  /** The bridge is off, not configured, or this conversation is on another number. */
+  | "WHATSAPP_UNAVAILABLE"
+  /** WhatsApp refused or couldn't take the message. */
+  | "WHATSAPP_SEND_FAILED"
   | "INTERNAL_ERROR";
 
 export interface MessageNewEvent {

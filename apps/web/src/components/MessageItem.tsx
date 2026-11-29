@@ -578,7 +578,12 @@ export const MessageItem = memo(function MessageItem({
   );
   const time = formatTime(message.createdAt);
   // One string, not the whole directory: a refresh re-renders this row only if its name changed.
-  const name = useChat((s) => selectName(s, message.userId, message.userEmail));
+  const directoryName = useChat((s) => selectName(s, message.userId, message.userEmail));
+  // Phase 83: the person on WhatsApp is known by their profile name there.
+  const name =
+    message.whatsapp?.direction === "in"
+      ? message.whatsapp.name?.trim() || directoryName
+      : directoryName;
   // Phase 55: the team always sees who's from outside MindfulTech (a guest doesn't need it).
   const fromOutside = useChat(
     (s) => s.me?.role !== "guest" && s.users[message.userId]?.role === "guest",

@@ -10,11 +10,16 @@ import {
   SECRET_PREVIEW,
   SECRET_TTL_MS,
   threadSkPrefix,
+  WHATSAPP_MAX_TEXT,
+  whatsappWindowOpen,
+  type Channel,
+  type ErrorCode,
   type Message,
   type MessageAction,
   type MessageNewEvent,
   type MessageThreadUpdatedEvent,
   type ReplySnapshot,
+  type WhatsAppMessageInfo,
 } from "@mindfultech/shared";
 import { ulid } from "ulid";
 import { activeUserIds, deliver, listConnections } from "../lib/broadcast";
@@ -27,6 +32,14 @@ import { findSentMessage, storedMessage } from "../lib/messages";
 import { notifyOffline } from "../lib/notify";
 import { badRequest, ok, reply, replyError } from "../lib/response";
 import { signAttachments } from "../lib/s3";
+import { MetaError, metaToken } from "../lib/meta";
+import {
+  RECIPIENT_NOT_ALLOWED,
+  recordSent,
+  REENGAGEMENT_REQUIRED,
+  sendWhatsAppText,
+  whatsappConfig,
+} from "../lib/whatsapp";
 
 /**
  * Snapshot of the message `replyTo` points at, which must exist in the same
@@ -216,6 +229,90 @@ async function storeReplyOnce(
   };
 }
 
+type WhatsAppSend =
+  | { ok: true; whatsapp: WhatsAppMessageInfo }
+  | { ok: false; code: ErrorCode; message: string; metaCode?: number };
+
+/**
+ * Sends a message written in a WhatsApp conversation to the person's
+ * WhatsApp, from the number configured NOW. Refused before calling Meta when
+ * the bridge is off, the conversation belongs to another (earlier) number,
+ * it isn't plain text, or their last message is more than 24 hours old:
+ * WhatsApp only takes templates then (the next phase).
+ */
+async function sendToWhatsApp(
+  channel: Channel,
+  action: MessageAction,
+  now: number,
+): Promise<WhatsAppSend> {
+  const contact = channel.whatsapp!;
+  const refuse = (code: ErrorCode, message: string, metaCode?: number): WhatsAppSend => ({
+    ok: false,
+    code,
+    message,
+    metaCode,
+  });
+  if ((action.attachments ?? []).length > 0 || action.isSecret || action.thread) {
+    return refuse("BAD_REQUEST", "Only plain text can be sent to WhatsApp for now");
+  }
+  if (action.text.length > WHATSAPP_MAX_TEXT) {
+    return refuse("BAD_REQUEST", `WhatsApp messages hold up to ${WHATSAPP_MAX_TEXT} characters`);
+  }
+  const config = await whatsappConfig();
+  if (!config.enabled || !config.phoneNumberId) {
+    return refuse("WHATSAPP_UNAVAILABLE", "The WhatsApp bridge is turned off");
+  }
+  if (contact.phoneNumberId !== config.phoneNumberId) {
+    return refuse(
+      "WHATSAPP_UNAVAILABLE",
+      "This conversation was on a WhatsApp number we no longer use",
+    );
+  }
+  if (!whatsappWindowOpen(contact, now)) {
+    return refuse(
+      "WHATSAPP_WINDOW_CLOSED",
+      "More than 24 hours since their last message: only a template can be sent",
+    );
+  }
+  const token = await metaToken.get();
+  if (!token) return refuse("WHATSAPP_UNAVAILABLE", "WhatsApp isn't configured");
+  try {
+    const wamid = await sendWhatsAppText({
+      fromPhoneNumberId: config.phoneNumberId,
+      to: contact.waId,
+      text: action.text,
+      token,
+    });
+    return {
+      ok: true,
+      whatsapp: {
+        direction: "out",
+        wamid,
+        phoneNumberId: config.phoneNumberId,
+        waId: contact.waId,
+      },
+    };
+  } catch (err) {
+    const meta = err instanceof MetaError ? err : null;
+    if (meta?.code === RECIPIENT_NOT_ALLOWED) {
+      return refuse(
+        "WHATSAPP_RECIPIENT_NOT_ALLOWED",
+        "This number isn't a verified recipient of the test number",
+        meta.code,
+      );
+    }
+    if (meta?.code === REENGAGEMENT_REQUIRED) {
+      return refuse(
+        "WHATSAPP_WINDOW_CLOSED",
+        "More than 24 hours since their last message: only a template can be sent",
+        meta.code,
+      );
+    }
+    log.error("whatsapp send failed", { channelId: channel.channelId, ...errorFields(err) });
+    return refuse("WHATSAPP_SEND_FAILED", "WhatsApp didn't take the message", meta?.code);
+  }
+}
+
 /**
  * `message`: persists a message, fans it out as `message.new` to the channel's
  * audience, and sends a Web Push to recipients (the DM peer, every other
@@ -263,6 +360,17 @@ export const handler = wsHandler(async (event, caller) => {
   }
 
   const now = Date.now();
+  // Phase 83: in a WhatsApp conversation the message goes to their WhatsApp
+  // first; only what WhatsApp took is stored and shown.
+  let whatsapp: WhatsAppMessageInfo | undefined;
+  if (channel.whatsapp) {
+    const sent = await sendToWhatsApp(channel, parsed.data, now);
+    if (!sent.ok) {
+      log.warn("whatsapp send refused", { channelId, code: sent.code, metaCode: sent.metaCode });
+      return replyError(caller.connectionId, sent.code, sent.message, clientId);
+    }
+    whatsapp = sent.whatsapp;
+  }
   const message: Message = {
     messageId: ulid(now),
     channelId,
@@ -279,6 +387,7 @@ export const handler = wsHandler(async (event, caller) => {
     clientId,
     // TTL in seconds: DynamoDB deletes the row (and the secret with it) 24 hours from now.
     ...(isSecret && { isSecret: true, expiresAt: Math.floor((now + SECRET_TTL_MS) / 1000) }),
+    ...(whatsapp && { whatsapp }),
   };
   let parentCounters: MessageThreadUpdatedEvent | null = null;
   if (thread) {
@@ -287,6 +396,12 @@ export const handler = wsHandler(async (event, caller) => {
     parentCounters = counters;
   } else {
     await storeMessage(message);
+  }
+  if (whatsapp) {
+    // For its delivery reports; the message is sent and stored either way.
+    await recordSent(whatsapp.wamid, message, now).catch((err: unknown) =>
+      log.warn("whatsapp message id not recorded", errorFields(err)),
+    );
   }
   log.info("message stored", {
     channelId,

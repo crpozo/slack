@@ -61,3 +61,21 @@ export const insightsOwnersParameterName = (stage: Stage) => `/slack/${stage}/in
 export const META_GRAPH_VERSION = "v23.0";
 export const META_IG_USER_ID = "17841460003423969";
 export const META_TOKEN_SECRET_NAME = "mindfultech/whatsapp/token";
+
+/**
+ * Phase 83: the WhatsApp bridge. Which number we are, who sees the
+ * conversations and whether the bridge is on are parameters, read at run
+ * time (cached five minutes): changing the number is changing them, with no
+ * deploy. Created by hand (see docs/meta.md), never by the stack, so a
+ * deploy can't put an old value back.
+ */
+export const whatsappPhoneNumberIdParameterName = (stage: Stage) =>
+  `/slack/${stage}/whatsapp-phone-number-id`;
+export const whatsappWabaIdParameterName = (stage: Stage) => `/slack/${stage}/whatsapp-waba-id`;
+export const whatsappMembersParameterName = (stage: Stage) => `/slack/${stage}/whatsapp-members`;
+export const whatsappEnabledParameterName = (stage: Stage) => `/slack/${stage}/whatsapp-enabled`;
+/** Meta's app secret (signs webhook deliveries) and the webhook's verify token: Secrets Manager. */
+export const META_APP_SECRET_NAME = "mindfultech/meta/app-secret";
+export const META_WEBHOOK_VERIFY_TOKEN_NAME = "mindfultech/meta/webhook-verify-token";
+/** The public route Meta calls. */
+export const WHATSAPP_WEBHOOK_PATH = "/webhooks/whatsapp";

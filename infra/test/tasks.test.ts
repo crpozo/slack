@@ -88,6 +88,7 @@ describe("task manager API", () => {
       }),
     ).map((r) => r.Properties as { RouteKey: string; AuthorizationType?: string });
     expect(routes.map((r) => r.RouteKey).sort((a, b) => a.localeCompare(b))).toEqual([
+      "ANY /webhooks/whatsapp",
       "DELETE /admin/users/{userId}",
       "DELETE /boards/{id}",
       "DELETE /calendar/events/{id}",
@@ -184,7 +185,12 @@ describe("task manager API", () => {
       "PUT /tasks/{taskId}",
       "PUT /vault/secrets/{secretId}",
     ]);
-    expect(routes.every((r) => r.AuthorizationType === "JWT")).toBe(true);
+    // Phase 83: Meta's webhook is the one exception (it has no sign-in of ours).
+    expect(
+      routes
+        .filter((r) => !r.RouteKey.endsWith(" /webhooks/whatsapp"))
+        .every((r) => r.AuthorizationType === "JWT"),
+    ).toBe(true);
   });
 
   it("allows only the app's origins, local dev and the CloudFront domain", () => {
@@ -379,15 +385,20 @@ describe("web push", () => {
     }
   });
 
-  it("lets push and message read only this stage's VAPID parameter", () => {
-    for (const prefix of ["TasksApiPushFnServiceRoleDefaultPolicy", "ApimessageFnServiceRole"]) {
-      const ssm = statementsOf(prefix).filter((st) =>
-        [st.Action].flat().some((a) => a.startsWith("ssm:")),
-      );
-      expect(ssm).toHaveLength(1);
-      expect(ssm[0]?.Action).toBe("ssm:GetParameter");
-      expect(JSON.stringify(ssm[0]?.Resource)).toContain(":parameter/slack/dev/vapid");
-    }
+  it("lets push and message read this stage's VAPID parameter (message: its WhatsApp ones too)", () => {
+    const ssmOf = (prefix: string) =>
+      statementsOf(prefix).filter((st) => [st.Action].flat().some((a) => a.startsWith("ssm:")));
+    const push = ssmOf("TasksApiPushFnServiceRoleDefaultPolicy");
+    expect(push).toHaveLength(1);
+    expect(push[0]?.Action).toBe("ssm:GetParameter");
+    expect(JSON.stringify(push[0]?.Resource)).toContain(":parameter/slack/dev/vapid");
+    // Phase 83: the message handler also reads the WhatsApp bridge's parameters and
+    // Meta's token (infra/test/whatsapp.test.ts names each one); nothing with a wildcard.
+    const message = ssmOf("ApimessageFnServiceRole");
+    expect(message.every((st) => st.Action === "ssm:GetParameter")).toBe(true);
+    const resources = message.map((st) => JSON.stringify(st.Resource));
+    expect(resources.some((r) => r.includes(":parameter/slack/dev/vapid"))).toBe(true);
+    expect(resources.every((r) => !r.includes("*"))).toBe(true);
   });
 
   it("gives the push Lambda only its own table", () => {

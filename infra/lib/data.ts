@@ -71,6 +71,8 @@ export class Data extends Construct {
   readonly newsInsights: Table;
   /** Phase 82: the social sources of AI News (Instagram accounts) and their posts. */
   readonly newsSocial: Table;
+  /** Phase 83: the WhatsApp bridge's idempotency and sent-message rows. */
+  readonly whatsapp: Table;
   /**
    * AI Skills (Phase 44): the catalog of Claude Code skills, `skillId` + `sk`
    * (`meta`, one `file#<path>` per companion file). See backend/src/lib/skills.ts.
@@ -282,6 +284,16 @@ export class Data extends Construct {
       tableName: `slack-${props.stage}-news-social`,
       partitionKey: { name: "pk", type: AttributeType.STRING },
       sortKey: { name: "sk", type: AttributeType.STRING },
+      timeToLiveAttribute: "expiresAt",
+    });
+
+    // Phase 83: the WhatsApp bridge's own rows: each delivered message's id
+    // (`msg#…`, so a retried delivery isn't posted twice) and each sent one's
+    // (`out#…`, where its delivery reports go). All expire by themselves.
+    this.whatsapp = new Table(this, "WhatsApp", {
+      ...common,
+      tableName: `slack-${props.stage}-whatsapp`,
+      partitionKey: { name: "id", type: AttributeType.STRING },
       timeToLiveAttribute: "expiresAt",
     });
 

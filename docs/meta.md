@@ -15,9 +15,11 @@ The stack passes these to the Lambdas as environment variables; changing one is 
 
 ## Secrets
 
-| Secret (Secrets Manager, us-east-1) | Used by               | Since |
-| ----------------------------------- | --------------------- | ----- |
-| `mindfultech/whatsapp/token`        | `news-social-worker`  | PR 1  |
+| Secret (Secrets Manager, us-east-1)     | Used by                         | Since |
+| --------------------------------------- | ------------------------------- | ----- |
+| `mindfultech/whatsapp/token`            | `news-social-worker`, `message` | PR 1  |
+| `mindfultech/meta/app-secret`           | `whatsapp-webhook`              | PR 2  |
+| `mindfultech/meta/webhook-verify-token` | `whatsapp-webhook`              | PR 2  |
 
 Each is a plain string, read at run time by name and cached five minutes per Lambda container
 (`backend/src/lib/secret.ts`, `secretsManagerSecret`). The read goes through Parameter Store's
@@ -80,3 +82,105 @@ with the log line "social news not configured" means the token couldn't be read:
 permissions above.
 
 In the app: AI News, tab **Evolving AI**.
+
+## WhatsApp bridge
+
+A person who writes to our WhatsApp number becomes a private channel, marked as WhatsApp; what
+the team answers there goes back to their WhatsApp.
+
+- **Inbound:** Meta calls `GET`/`POST /webhooks/whatsapp` (the API's only route without sign-in).
+  `whatsapp-webhook` checks the verify token (`GET`) or the `X-Hub-Signature-256` signature
+  (`POST`), answers at once and starts `whatsapp-worker`, which posts each message once (by
+  WhatsApp's message id) into the contact's channel.
+- **One channel per pair of numbers:** its id is `wa_<our phone_number_id>_<their number>`, and
+  every message keeps the `phone_number_id` it arrived on or was sent from. Changing our number
+  starts new conversations; the earlier ones stay readable and can no longer be answered.
+- **A delivery for another `phone_number_id`** than the configured one is logged
+  ("whatsapp message discarded", reason "another number") and dropped.
+- **Outbound:** a message written in the channel is sent with `POST /<phone_number_id>/messages`
+  from the number configured now, and stored only if WhatsApp took it. Plain text only.
+- **24 hours:** free text is refused, by the server and in the app, once 24 hours have passed
+  since their last message. Templates come in the next phase.
+- **Meta's test number** only delivers to its verified recipients: error 131030 is shown in the
+  app as "this number isn't on the test number's list of allowed recipients".
+- Delivery reports (`statuses`) are received and, for now, only logged when they fail.
+
+### Parameters (Parameter Store, per stage)
+
+Read at run time and cached five minutes: a change takes effect within five minutes, with no
+deploy. The stack never creates or overwrites them.
+
+| Parameter                                | Value                                                    |
+| ---------------------------------------- | -------------------------------------------------------- |
+| `/slack/<stage>/whatsapp-enabled`         | `true` turns the bridge on; anything else is off         |
+| `/slack/<stage>/whatsapp-phone-number-id` | Our number's id on Meta                                  |
+| `/slack/<stage>/whatsapp-waba-id`         | The WhatsApp Business Account id (templates, next phase) |
+| `/slack/<stage>/whatsapp-members`         | Emails or user ids, comma-separated; `none` for nobody   |
+
+Parameter Store can't hold an empty value, so "no members" is the word `none`. With `none` (or
+people who don't have an account), the admins see the conversations. The list is applied to a
+conversation each time its contact writes, replacing who was in it.
+
+Create them (dev shown; repeat with `prod`):
+
+```bash
+aws ssm put-parameter --region us-east-1 --type String --name /slack/dev/whatsapp-phone-number-id --value 1426359027232021
+```
+
+```bash
+aws ssm put-parameter --region us-east-1 --type String --name /slack/dev/whatsapp-waba-id --value 998887046627903
+```
+
+```bash
+aws ssm put-parameter --region us-east-1 --type String --name /slack/dev/whatsapp-members --value none
+```
+
+```bash
+aws ssm put-parameter --region us-east-1 --type String --name /slack/dev/whatsapp-enabled --value true
+```
+
+To change one later, add `--overwrite`. To turn the bridge off: `--value false --overwrite` on
+`whatsapp-enabled`.
+
+### The webhook's address
+
+`<TasksApiUrl>/webhooks/whatsapp`, printed by the deploy as the stack output `WhatsAppWebhookUrl`:
+
+```bash
+aws cloudformation describe-stacks --region us-east-1 --stack-name SlackDev --query "Stacks[0].Outputs[?OutputKey=='WhatsAppWebhookUrl'].OutputValue" --output text
+```
+
+In Meta: App, WhatsApp, Configuration. Callback URL: that address. Verify token: the value of the
+secret `mindfultech/meta/webhook-verify-token`. Then subscribe the field `messages`.
+
+A quick check that the route is up (it must answer 403, not 404):
+
+```bash
+curl -i "$(aws cloudformation describe-stacks --region us-east-1 --stack-name SlackDev --query "Stacks[0].Outputs[?OutputKey=='WhatsAppWebhookUrl'].OutputValue" --output text)?hub.mode=subscribe&hub.verify_token=wrong&hub.challenge=1"
+```
+
+### Switching to the real number (configuration only)
+
+No code and no deploy. In this order:
+
+1. In Meta, add and verify the real number in the WhatsApp Business Account, and note its
+   `phone_number_id` and the account's id (WABA).
+2. Make sure the system user behind `mindfultech/whatsapp/token` has access to that account
+   (`whatsapp_business_messaging`, `whatsapp_business_management`). If a new token is issued,
+   put it in the same secret; it is picked up within five minutes.
+3. Subscribe the app to that account's webhooks (`POST /<WABA_ID>/subscribed_apps` with the
+   token, or from the app's WhatsApp configuration), field `messages`. The callback URL and
+   verify token stay the same.
+4. Update the parameters with `--overwrite`: `whatsapp-phone-number-id`, then `whatsapp-waba-id`.
+5. Put the people who answer in `whatsapp-members`.
+6. Wait five minutes, write to the real number from a phone and check that the conversation
+   appears and that a reply arrives.
+
+From then on, deliveries for the test number are discarded, and the test number's
+conversations stay in the app, read-only.
+
+### Stack size
+
+The production stack is at 498 of CloudFormation's 500 resources per stack
+(`infra/test/whatsapp.test.ts` fails if it goes over). The next feature that adds Lambdas, routes
+or tables needs the stack split first (a nested stack for part of the HTTP API).

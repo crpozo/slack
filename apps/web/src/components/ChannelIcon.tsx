@@ -1,4 +1,5 @@
 import type { Channel } from "@mindfultech/shared";
+import { MessageCircle as WhatsAppIcon } from "lucide-react";
 import type { SVGProps } from "react";
 import {
   BrowserIcon,
@@ -58,9 +59,13 @@ export function ChannelIcon({
   channel,
   className = "text-ink-secondary",
 }: Readonly<{
-  channel: Pick<Channel, "type"> & Partial<Pick<Channel, "name" | "isProject">>;
+  channel: Pick<Channel, "type"> & Partial<Pick<Channel, "name" | "isProject" | "whatsapp">>;
   className?: string;
 }>) {
+  // Phase 83: a WhatsApp conversation says so, whatever its name.
+  if (channel.whatsapp) {
+    return <WhatsAppIcon className={className} size="1em" aria-label="WhatsApp conversation" />;
+  }
   const Glyph = channelGlyph(channel);
   return channel.type === "private" ? (
     <Glyph className={className} aria-label="Private channel" />
