@@ -9,7 +9,7 @@ import {
   type NewsTrend,
   type NewsWatchItem,
 } from "@mindfultech/shared";
-import { useCallback, useEffect, useState, type MouseEvent, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useState, type MouseEvent, type ReactNode } from "react";
 import { isDesktopApp } from "../lib/desktop";
 import { openExternal } from "../lib/external";
 import { fullDate } from "../lib/news";
@@ -46,6 +46,11 @@ export interface NewsDashboardProps {
   /** Phase 62: every source and whether it answered. */
   sources?: NewsSourceStatus[];
   moreStories?: NewsStory[];
+  /**
+   * Phase 82: pages of their own after the analysis's (an Instagram account's
+   * posts). Each brings its `<section id role="tabpanel">`.
+   */
+  extraSections?: Array<{ id: string; label: string; content: ReactNode }>;
   now: number;
   refreshing: boolean;
   onRefresh: () => void;
@@ -86,6 +91,7 @@ export function NewsDashboard({
   takeaways,
   watchlist = [],
   moreStories = [],
+  extraSections = [],
   sources = [],
   updatedAt,
   now,
@@ -110,6 +116,7 @@ export function NewsDashboard({
     { id: "news-deep", label: "A fondo", show: !!deepDive },
     { id: "news-watch", label: "Seguir de cerca", show: watchlist.length > 0 },
     { id: "news-more", label: "Más historias", show: moreStories.length > 0 },
+    ...extraSections.map(({ id, label }) => ({ id, label, show: true })),
     { id: "news-sources", label: "Fuentes", show: sources.length > 0 },
   ].filter((section) => section.show);
   const [picked, setPicked] = useState("");
@@ -443,6 +450,10 @@ export function NewsDashboard({
         </section>
       )}
 
+      {extraSections.map((section) =>
+        section.id === active ? <Fragment key={section.id}>{section.content}</Fragment> : null,
+      )}
+
       {sources.length > 0 && active === "news-sources" && <SourcesPanel sources={sources} />}
 
       <p className="border-t border-line pt-5 text-center font-mono text-[11px] leading-relaxed tracking-wide text-ink-secondary">
@@ -596,14 +607,14 @@ function AudioSummary({ audio }: Readonly<{ audio: NewsAudio }>) {
   );
 }
 
-const KICKER = "font-mono text-[11px] font-medium uppercase tracking-[0.14em] text-primary";
+export const KICKER = "font-mono text-[11px] font-medium uppercase tracking-[0.14em] text-primary";
 /** Phase 55: a soft panel instead of rules above every item (fewer lines on the page). */
-const CARD = "rounded-2xl bg-white/[0.04] p-5";
-const META = "font-mono text-[11px] uppercase tracking-[0.12em] text-ink-secondary";
+export const CARD = "rounded-2xl bg-white/[0.04] p-5";
+export const META = "font-mono text-[11px] uppercase tracking-[0.12em] text-ink-secondary";
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
-function SectionHeader({
+export function SectionHeader({
   id,
   kicker,
   title,

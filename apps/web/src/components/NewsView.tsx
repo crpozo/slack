@@ -1,20 +1,32 @@
 import {
   claudeAlertFromArticles,
+  DEFAULT_NEWS_SOCIAL_SOURCES,
   NEWS_INSIGHTS_LOCAL_TIME,
+  newsSocialKey,
   pickClaudeAlert,
   type ClaudeModelAlert,
+  type NewsSocialSource,
 } from "@mindfultech/shared";
 import { useEffect, useMemo, useState } from "react";
 import { useNow } from "../lib/hooks";
 import { analysisProgress, dashboardDateLabel, dashboardStories } from "../lib/newsDashboard";
 import { tasksApiConfigured } from "../lib/tasksApi";
 import { useNews } from "../store/news";
+import { useNewsSocial } from "../store/newsSocial";
 import { INSIGHTS_EXPECTED_MS, useNewsInsights } from "../store/newsInsights";
 import { MenuIcon, RefreshIcon } from "./icons";
 import { NewsChat, NewsChatLauncher } from "./NewsChat";
 import { SparklesIcon } from "./icons";
 import { NewsDashboard } from "./NewsDashboard";
+import { NewsSocialSection, socialSectionId } from "./NewsSocial";
 import { UnreadAlertsDot } from "./NotificationBell";
+
+/** Phase 82: the social sources shown (empty, with a kind note) when ours can't be loaded. */
+const FALLBACK_SOCIAL_SOURCES: NewsSocialSource[] = DEFAULT_NEWS_SOCIAL_SOURCES.map((source) => ({
+  ...source,
+  key: newsSocialKey(source),
+  status: "pending",
+}));
 
 /** Phase 56: the Claude alert hidden on this device (`status:model`). */
 const CLAUDE_ALERT_KEY = "news.claudeAlert.dismissed";
@@ -44,6 +56,8 @@ export function NewsView({ onOpenSidebar }: Readonly<{ onOpenSidebar?: () => voi
   const { status, data, error, load } = useNews();
   const insightsState = useNewsInsights();
   const loadInsights = insightsState.load;
+  const social = useNewsSocial();
+  const loadSocial = social.load;
   const now = useNow();
   const configured = tasksApiConfigured();
   // Phase 50b: the chat beside the news (wide screens) opens on demand; remembered here.
@@ -62,10 +76,28 @@ export function NewsView({ onOpenSidebar }: Readonly<{ onOpenSidebar?: () => voi
     if (configured) {
       void load();
       void loadInsights();
+      void loadSocial();
       // An analysis asked for before a reload is still being written: wait for it again.
       void useNewsInsights.getState().resume();
     }
-  }, [configured, load, loadInsights]);
+  }, [configured, load, loadInsights, loadSocial]);
+  // Phase 82: one page per social source (an Instagram account's posts).
+  // If they couldn't be loaded at all, the usual ones keep their page, saying so.
+  const socialSections = useMemo(() => {
+    const failed = social.status === "error" && !social.data;
+    const sources = failed ? FALLBACK_SOCIAL_SOURCES : (social.data?.sources ?? []);
+    return sources.map((source) => ({
+      id: socialSectionId(source),
+      label: source.displayName,
+      content: (
+        <NewsSocialSection
+          source={source}
+          posts={(social.data?.posts ?? []).filter((post) => post.sourceKey === source.key)}
+          loadFailed={failed}
+        />
+      ),
+    }));
+  }, [social.data, social.status]);
 
   const articles = useMemo(() => data?.articles ?? [], [data]);
   const { insights } = insightsState;
@@ -142,6 +174,7 @@ export function NewsView({ onOpenSidebar }: Readonly<{ onOpenSidebar?: () => voi
                 takeaways={insights?.takeaways ?? []}
                 watchlist={insights?.watchlist ?? []}
                 moreStories={more}
+                extraSections={socialSections}
                 sources={data?.sources}
                 updatedAt={insights?.generatedAt}
                 now={now}
@@ -165,6 +198,7 @@ export function NewsView({ onOpenSidebar }: Readonly<{ onOpenSidebar?: () => voi
                 }
                 onRefresh={() => {
                   void load(true);
+                  void loadSocial(true);
                   void insightsState.generate();
                 }}
                 banner={

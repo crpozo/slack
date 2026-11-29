@@ -74,6 +74,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 
 ### Added
 
+- **AI News: Evolving AI.** A new tab with the Instagram posts of @evolving.ai: each one's
+  picture (a reel's cover), caption (with "ver más"), date, the account's credit and a link to
+  the post on Instagram, where reels play. Nothing of theirs is hosted here. A job reads
+  Instagram every 20 minutes into our own table (opening the tab never calls Meta), backs off
+  when Meta says "too many calls", and the tab stays kindly empty if the account can't be read.
+  The accounts are rows of a table (`news-social`): another one is a new row, not a deploy.
 - **Project status on channels:** a channel is **Active**, **Standby** or **Completed**. In the
   sidebar a Standby channel is faded (icon and name; full again on hover, while you're in it
   or when it has something unread) and a Completed one has a green dot after its name, wherever

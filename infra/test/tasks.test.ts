@@ -115,6 +115,7 @@ describe("task manager API", () => {
       "GET /music",
       "GET /news",
       "GET /news/insights",
+      "GET /news/social",
       "GET /notes",
       "GET /notes/{callId}",
       "GET /notes/topics",

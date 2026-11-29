@@ -8,6 +8,7 @@ export * from "./recurrence";
 export * from "./callNotes";
 export * from "./actionItems";
 export * from "./news";
+export * from "./newsSocial";
 export * from "./media";
 export * from "./search";
 export * from "./skills";

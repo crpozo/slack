@@ -4,6 +4,7 @@ import type {
   NewsInsightsResponse,
   NewsRefreshResponse,
   NewsResponse,
+  NewsSocialResponse,
 } from "@mindfultech/shared";
 import { request } from "./tasksApi";
 
@@ -39,3 +40,16 @@ export const newsChatApi = {
 };
 
 export type NewsChatApi = typeof newsChatApi;
+
+/** AI News' social sources and their posts (Phase 82), read from our own table. */
+export const newsSocialApi = {
+  list: (refresh = false) =>
+    request<NewsSocialResponse>(
+      "GET",
+      "/news/social",
+      undefined,
+      refresh ? { cache: "no-store" } : undefined,
+    ),
+};
+
+export type NewsSocialApi = typeof newsSocialApi;
