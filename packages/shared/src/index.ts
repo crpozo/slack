@@ -9,6 +9,7 @@ export * from "./callNotes";
 export * from "./actionItems";
 export * from "./news";
 export * from "./newsSocial";
+export * from "./whatsapp";
 export * from "./media";
 export * from "./search";
 export * from "./skills";

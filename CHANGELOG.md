@@ -74,6 +74,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 
 ### Added
 
+- **WhatsApp in the app.** Someone who writes to our WhatsApp number appears as a private
+  channel of their own, marked as WhatsApp; a reply written there goes to their WhatsApp. Text
+  only for now. WhatsApp allows free replies for 24 hours after their last message: after that
+  the composer closes and says why (templates come next). With Meta's test number, a reply to a
+  number that isn't one of its verified recipients says so. Which number we use, who sees the
+  conversations and whether the bridge is on are parameters: changing them needs no deploy, and
+  conversations from an earlier number stay, read-only.
 - **AI News: Evolving AI.** A new tab with the Instagram posts of @evolving.ai: each one's
   picture (a reel's cover), caption (with "ver más"), date, the account's credit and a link to
   the post on Instagram, where reels play. Nothing of theirs is hosted here. A job reads

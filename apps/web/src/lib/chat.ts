@@ -54,6 +54,13 @@ const ERROR_TEXT: Record<ErrorCode, string> = {
   USER_NOT_FOUND: "That person doesn't exist or has never signed in.",
   MESSAGE_NOT_FOUND: "That message no longer exists.",
   RATE_LIMITED: "Slow down a little and try again in a moment.",
+  WHATSAPP_WINDOW_CLOSED:
+    "Not sent: more than 24 hours since their last WhatsApp message. Only an approved template can be sent now.",
+  WHATSAPP_RECIPIENT_NOT_ALLOWED:
+    "Not sent: this number isn't on the test number's list of allowed recipients. Add it in Meta (WhatsApp, API Setup) or switch to the real number.",
+  WHATSAPP_UNAVAILABLE:
+    "Not sent: WhatsApp is turned off, or this conversation belongs to a number we no longer use.",
+  WHATSAPP_SEND_FAILED: "Not sent: WhatsApp didn't take the message. Try again in a moment.",
   INTERNAL_ERROR: "Something went wrong on the server. Please try again.",
 };
 
@@ -356,6 +363,9 @@ class ChatController {
 
       client.on("error", ({ code, message, requestId }) => {
         const text = ERROR_TEXT[code] ?? message ?? "Unknown error.";
+        // Phase 83: an error tied to a message being sent (WhatsApp refused it):
+        // that message is marked as not sent now, not after the send's timeout.
+        if (requestId && this.sendTimers.has(requestId)) this.failSend(requestId);
         const presign = requestId ? this.presigns.get(requestId) : undefined;
         const dm = requestId ? this.pendingDmByRequest(requestId) : undefined;
         if (dm) {
@@ -702,6 +712,17 @@ class ChatController {
       }, SEND_TIMEOUT_MS);
       this.sendTimers.set(clientId, { timer, settle });
     });
+  }
+
+  /** The server refused the message sent as `clientId`: shown as failed, in whichever conversation. */
+  private failSend(clientId: string): void {
+    const s = useChat.getState();
+    for (const [channelId, messages] of Object.entries(s.messagesByChannel)) {
+      if (messages.some((m) => m.clientId === clientId && m.status)) {
+        s.setPendingStatus(channelId, clientId, "failed");
+      }
+    }
+    this.settleSend(clientId, false);
   }
 
   /** Ends a send's wait: confirmed by the server, or given up on. */

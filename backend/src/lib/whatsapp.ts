@@ -1,0 +1,419 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
+import { ConditionalCheckFailedException } from "@aws-sdk/client-dynamodb";
+import {
+  DeleteCommand,
+  GetCommand,
+  paginateScan,
+  PutCommand,
+  UpdateCommand,
+} from "@aws-sdk/lib-dynamodb";
+import {
+  compareIds,
+  formatWaNumber,
+  whatsappChannelId,
+  whatsappContactName,
+  type Channel,
+} from "@mindfultech/shared";
+import { ddb, tables } from "./ddb";
+import { requireEnv } from "./env";
+import { graphPost, MetaError } from "./meta";
+import { optionalSecret, secretsManagerSecret } from "./secret";
+
+// ---------------------------------------------------------------------------
+// WhatsApp bridge (Phase 83): WhatsApp Cloud API on one side, a private
+// channel per contact on the other.
+//
+// Everything that says WHICH number we are is configuration, read at run
+// time and cached five minutes: Parameter Store for the number's id, the
+// account's id, who sees the conversations and the on/off switch; Secrets
+// Manager for the token, the app secret and the webhook's verify token.
+// Changing the number is changing those parameters: no code, no deploy.
+// ---------------------------------------------------------------------------
+
+/** `/slack/<stage>/whatsapp-phone-number-id`: OUR number's id on Meta. */
+const phoneNumberId = optionalSecret(
+  "WHATSAPP_PHONE_NUMBER_ID",
+  "WHATSAPP_PHONE_NUMBER_ID_PARAMETER",
+);
+/** `/slack/<stage>/whatsapp-waba-id`: the WhatsApp Business Account (templates, later). */
+const wabaId = optionalSecret("WHATSAPP_WABA_ID", "WHATSAPP_WABA_ID_PARAMETER");
+/** `/slack/<stage>/whatsapp-members`: emails or user ids, separated by commas or spaces. */
+const members = optionalSecret("WHATSAPP_MEMBERS", "WHATSAPP_MEMBERS_PARAMETER");
+/** `/slack/<stage>/whatsapp-enabled`: "true" turns the bridge on; anything else is off. */
+const enabled = optionalSecret("WHATSAPP_ENABLED", "WHATSAPP_ENABLED_PARAMETER");
+
+/** Meta's app secret: signs every webhook delivery (`X-Hub-Signature-256`). */
+export const metaAppSecret = secretsManagerSecret("META_APP_SECRET", "META_APP_SECRET_NAME");
+/** The token Meta sends back when the webhook is registered. */
+export const webhookVerifyToken = secretsManagerSecret(
+  "META_WEBHOOK_VERIFY_TOKEN",
+  "META_WEBHOOK_VERIFY_TOKEN_NAME",
+);
+
+export interface WhatsAppConfig {
+  /** On, and with a number to run on. */
+  enabled: boolean;
+  phoneNumberId: string | null;
+  wabaId: string | null;
+  /** Lowercased emails or user ids. Empty: the admins. */
+  members: string[];
+}
+
+/** Parameter Store keeps no empty values: a placeholder stands for "none". */
+const NONE = new Set(["", "-", "none", "null", "[]"]);
+const valueOf = (raw: string | null) =>
+  raw && !NONE.has(raw.trim().toLowerCase()) ? raw.trim() : null;
+
+export async function whatsappConfig(): Promise<WhatsAppConfig> {
+  const [on, number, waba, who] = await Promise.all([
+    enabled.get(),
+    phoneNumberId.get(),
+    wabaId.get(),
+    members.get(),
+  ]);
+  const id = valueOf(number);
+  return {
+    enabled: on?.trim().toLowerCase() === "true" && id !== null,
+    phoneNumberId: id,
+    wabaId: valueOf(waba),
+    members: (valueOf(who) ?? "")
+      .split(/[\s,;]+/)
+      .map((entry) => entry.trim().toLowerCase())
+      .filter(Boolean),
+  };
+}
+
+/** Tests only: forget every cached parameter and secret. */
+export function resetWhatsAppConfig(): void {
+  for (const secret of [
+    phoneNumberId,
+    wabaId,
+    members,
+    enabled,
+    metaAppSecret,
+    webhookVerifyToken,
+  ]) {
+    secret.reset();
+  }
+}
+
+// --- The webhook --------------------------------------------------------------
+
+/** Same length, same bytes, compared in constant time. */
+function safeEqual(a: string, b: string): boolean {
+  const left = Buffer.from(a);
+  const right = Buffer.from(b);
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
+/**
+ * Whether `signature` (the `X-Hub-Signature-256` header, `sha256=<hex>`) is
+ * the HMAC-SHA256 of the request's raw bytes under our app secret. Anything
+ * else didn't come from Meta.
+ */
+export function validSignature(
+  rawBody: Buffer,
+  signature: string | undefined,
+  appSecret: string,
+): boolean {
+  if (!signature?.startsWith("sha256=")) return false;
+  const expected = createHmac("sha256", appSecret).update(rawBody).digest("hex");
+  return safeEqual(signature.slice("sha256=".length).toLowerCase(), expected);
+}
+
+/** Meta's `GET` when the webhook is registered: the challenge to echo, or `null` to refuse. */
+export function verifyChallenge(
+  query: Record<string, string | undefined>,
+  verifyToken: string,
+): string | null {
+  const token = query["hub.verify_token"];
+  const challenge = query["hub.challenge"];
+  if (query["hub.mode"] !== "subscribe" || !token || !challenge) return null;
+  return safeEqual(token, verifyToken) ? challenge : null;
+}
+
+/** One message someone sent us, as the worker needs it. */
+export interface InboundMessage {
+  wamid: string;
+  /** Our number's id it arrived on. */
+  phoneNumberId: string;
+  /** Who wrote. */
+  waId: string;
+  name?: string;
+  /** Epoch ms (WhatsApp's own clock). */
+  at: number;
+  type: string;
+  /** A text message's text. */
+  text?: string;
+}
+
+/** A delivery report of something we sent (shown from the next phase on). */
+export interface StatusUpdate {
+  wamid: string;
+  phoneNumberId: string;
+  status: string;
+  errorCode?: number;
+}
+
+const str = (value: unknown) => (typeof value === "string" && value ? value : undefined);
+const list = (value: unknown) => (Array.isArray(value) ? (value as Record<string, unknown>[]) : []);
+
+/**
+ * The messages and delivery reports of a webhook delivery, whatever else it
+ * carries. A delivery can batch several numbers, contacts and messages.
+ */
+export function parseWebhook(body: unknown): {
+  messages: InboundMessage[];
+  statuses: StatusUpdate[];
+} {
+  const messages: InboundMessage[] = [];
+  const statuses: StatusUpdate[] = [];
+  const root = body as { object?: unknown; entry?: unknown } | null;
+  if (root?.object !== "whatsapp_business_account") return { messages, statuses };
+  for (const entry of list(root.entry)) {
+    for (const change of list(entry.changes)) {
+      if (change.field !== "messages") continue;
+      const value = (change.value ?? {}) as Record<string, unknown>;
+      const number = str((value.metadata as Record<string, unknown> | undefined)?.phone_number_id);
+      if (!number) continue;
+      const names = new Map<string, string>();
+      for (const contact of list(value.contacts)) {
+        const name = str((contact.profile as Record<string, unknown> | undefined)?.name);
+        const id = str(contact.wa_id);
+        if (id && name) names.set(id, name);
+      }
+      for (const message of list(value.messages)) {
+        const wamid = str(message.id);
+        const from = str(message.from);
+        if (!wamid || !from || !/^\d{5,20}$/.test(from)) continue;
+        const seconds = Number(message.timestamp);
+        const type = str(message.type) ?? "unknown";
+        const text = str((message.text as Record<string, unknown> | undefined)?.body);
+        messages.push({
+          wamid,
+          phoneNumberId: number,
+          waId: from,
+          ...(names.has(from) && { name: names.get(from) }),
+          at: Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : Date.now(),
+          type,
+          ...(type === "text" && text !== undefined && { text }),
+        });
+      }
+      for (const status of list(value.statuses)) {
+        const wamid = str(status.id);
+        const state = str(status.status);
+        if (!wamid || !state) continue;
+        const code = Number(list(status.errors)[0]?.code);
+        statuses.push({
+          wamid,
+          phoneNumberId: number,
+          status: state,
+          ...(Number.isFinite(code) && { errorCode: code }),
+        });
+      }
+    }
+  }
+  return { messages, statuses };
+}
+
+// --- Idempotency ---------------------------------------------------------------
+
+const table = () => requireEnv("WHATSAPP_TABLE");
+/** Meta retries a delivery for days; a week covers it. */
+export const CLAIM_TTL_SECONDS = 7 * 24 * 60 * 60;
+
+/**
+ * Takes a WhatsApp message id for processing. `false`: it was taken before
+ * (Meta delivered it again, or two deliveries raced), so it must not be
+ * posted twice.
+ */
+export async function claimMessage(wamid: string, now: number): Promise<boolean> {
+  try {
+    await ddb.send(
+      new PutCommand({
+        TableName: table(),
+        Item: {
+          id: `msg#${wamid}`,
+          claimedAt: now,
+          expiresAt: Math.floor(now / 1000) + CLAIM_TTL_SECONDS,
+        },
+        ConditionExpression: "attribute_not_exists(id)",
+      }),
+    );
+    return true;
+  } catch (err) {
+    if (err instanceof ConditionalCheckFailedException) return false;
+    throw err;
+  }
+}
+
+/** Lets a message be taken again: its processing failed, and the retry must not skip it. */
+export async function releaseMessage(wamid: string): Promise<void> {
+  await ddb.send(new DeleteCommand({ TableName: table(), Key: { id: `msg#${wamid}` } }));
+}
+
+/**
+ * Remembers which of our messages a WhatsApp id is (sent from here), so its
+ * delivery reports find it. Kept a month.
+ */
+export async function recordSent(
+  wamid: string,
+  message: { channelId: string; sk: string },
+  now: number,
+): Promise<void> {
+  await ddb.send(
+    new PutCommand({
+      TableName: table(),
+      Item: {
+        id: `out#${wamid}`,
+        channelId: message.channelId,
+        sk: message.sk,
+        expiresAt: Math.floor(now / 1000) + 30 * 24 * 60 * 60,
+      },
+    }),
+  );
+}
+
+// --- A contact's channel ---------------------------------------------------------
+
+/**
+ * Who sees the WhatsApp conversations: the configured people (emails or user
+ * ids) who have an account, never a guest. With nobody configured, or none
+ * of them found, the admins: a conversation is never left with no one in it.
+ */
+export async function resolveMembers(configured: string[]): Promise<string[]> {
+  const wanted = new Set(configured);
+  const chosen: string[] = [];
+  const admins: string[] = [];
+  const pages = paginateScan(
+    { client: ddb },
+    {
+      TableName: tables.users,
+      ProjectionExpression: "userId, email, #role",
+      ExpressionAttributeNames: { "#role": "role" },
+    },
+  );
+  for await (const page of pages) {
+    for (const item of page.Items ?? []) {
+      const userId = String(item.userId);
+      const email = typeof item.email === "string" ? item.email.toLowerCase() : "";
+      if (item.role === "guest") continue;
+      if (item.role === "admin") admins.push(userId);
+      if (wanted.has(userId.toLowerCase()) || (email && wanted.has(email))) chosen.push(userId);
+    }
+  }
+  return [...new Set(chosen.length > 0 ? chosen : admins)].sort(compareIds);
+}
+
+/** "Ana Pérez · +593991234567", or the number alone. */
+export const whatsappChannelName = (waId: string, name?: string) =>
+  name?.trim() ? `${name.trim().slice(0, 40)} · ${formatWaNumber(waId)}` : formatWaNumber(waId);
+
+/**
+ * The channel of the conversation between our number and theirs, created the
+ * first time they write. Its id is made of both numbers, so the same pair is
+ * always the same channel and another of our numbers is another one. Each
+ * message also brings it up to date: their profile name, when they last
+ * wrote (the 24-hour window) and who sees it (the configured members now).
+ * @returns the channel as it stands, and whether this call created it.
+ */
+export async function ensureContactChannel(
+  message: Pick<InboundMessage, "phoneNumberId" | "waId" | "name" | "at">,
+  memberIds: string[],
+): Promise<{ channel: Channel; created: boolean }> {
+  const channelId = whatsappChannelId(message.phoneNumberId, message.waId);
+  const { Item } = await ddb.send(
+    new GetCommand({ TableName: tables.channels, Key: { channelId } }),
+  );
+  if (!Item) {
+    const channel: Channel = {
+      channelId,
+      name: whatsappChannelName(message.waId, message.name),
+      slug: `whatsapp-${message.phoneNumberId}-${message.waId}`,
+      type: "private",
+      createdBy: "whatsapp",
+      createdAt: Date.now(),
+      archived: false,
+      members: memberIds,
+      whatsapp: {
+        waId: message.waId,
+        phoneNumberId: message.phoneNumberId,
+        ...(message.name && { name: message.name }),
+        lastInboundAt: message.at,
+      },
+    };
+    try {
+      await ddb.send(
+        new PutCommand({
+          TableName: tables.channels,
+          Item: channel,
+          ConditionExpression: "attribute_not_exists(channelId)",
+        }),
+      );
+      return { channel, created: true };
+    } catch (err) {
+      // Two of their messages at once: the other one made it; bring it up to date below.
+      if (!(err instanceof ConditionalCheckFailedException)) throw err;
+    }
+  } else if ((Item as Channel).whatsapp?.waId !== message.waId) {
+    // The id is ours alone; a row under it that isn't this contact's is never written to.
+    throw new Error(`channel ${channelId} isn't a WhatsApp conversation`);
+  }
+  const current = Item as Channel | undefined;
+  const lastInboundAt = Math.max(message.at, current?.whatsapp?.lastInboundAt ?? 0);
+  const name = message.name ?? current?.whatsapp?.name;
+  const { Attributes } = await ddb.send(
+    new UpdateCommand({
+      TableName: tables.channels,
+      Key: { channelId },
+      UpdateExpression: "SET whatsapp = :whatsapp, members = :members",
+      ConditionExpression: "attribute_exists(channelId)",
+      ExpressionAttributeValues: {
+        ":whatsapp": {
+          waId: message.waId,
+          phoneNumberId: message.phoneNumberId,
+          ...(name && { name }),
+          lastInboundAt,
+        },
+        // An archived or emptied list never locks everyone out: the configured people, again.
+        ":members": memberIds,
+      },
+      ReturnValues: "ALL_NEW",
+    }),
+  );
+  return { channel: Attributes as Channel, created: false };
+}
+
+// --- Sending --------------------------------------------------------------------
+
+/** Meta's code for "this number isn't one of the test number's verified recipients". */
+export const RECIPIENT_NOT_ALLOWED = 131030;
+/** Meta's code for "more than 24 hours since they wrote": its own check of the window. */
+export const REENGAGEMENT_REQUIRED = 131047;
+
+/**
+ * Sends a text to `to` from OUR number `fromPhoneNumberId`.
+ * @returns WhatsApp's id of the message. Throws `MetaError` (its `code` says why).
+ */
+export async function sendWhatsAppText(
+  opts: { fromPhoneNumberId: string; to: string; text: string; token: string },
+  fetchImpl: typeof fetch = fetch,
+): Promise<string> {
+  const { data } = await graphPost<{ messages?: Array<{ id?: string }> }>(
+    `${opts.fromPhoneNumberId}/messages`,
+    {
+      messaging_product: "whatsapp",
+      recipient_type: "individual",
+      to: opts.to,
+      type: "text",
+      text: { preview_url: false, body: opts.text },
+    },
+    opts.token,
+    fetchImpl,
+  );
+  const wamid = data.messages?.[0]?.id;
+  if (!wamid) throw new MetaError("WhatsApp accepted the message without an id", 0, 200, false);
+  return wamid;
+}
+
+export { whatsappContactName };

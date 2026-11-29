@@ -4,6 +4,7 @@ import {
   CfnApi,
   CorsHttpMethod,
   HttpApi,
+  HttpNoneAuthorizer,
   HttpMethod,
   type IHttpRouteAuthorizer,
 } from "aws-cdk-lib/aws-apigatewayv2";
@@ -29,9 +30,16 @@ import {
   githubActionsTokenParameterName,
   insightsOwnersParameterName,
   githubTokenParameterName,
+  META_APP_SECRET_NAME,
   META_GRAPH_VERSION,
   META_IG_USER_ID,
   META_TOKEN_SECRET_NAME,
+  META_WEBHOOK_VERIFY_TOKEN_NAME,
+  WHATSAPP_WEBHOOK_PATH,
+  whatsappEnabledParameterName,
+  whatsappMembersParameterName,
+  whatsappPhoneNumberIdParameterName,
+  whatsappWabaIdParameterName,
   openaiKeyParameterName,
   removalPolicyFor,
   vapidParameterName,
@@ -351,6 +359,12 @@ export class TasksApi extends Construct {
   readonly newsSocialWorker: NodejsFunction;
   /** `news-social`: the social sources and their posts, from the table (Phase 82). */
   readonly newsSocialHandler: NodejsFunction;
+  /** `whatsapp-webhook`: Meta's deliveries, public, signature-checked (Phase 83). */
+  readonly whatsappWebhook: NodejsFunction;
+  /** `whatsapp-worker`: posts what arrived on WhatsApp into its channel (Phase 83). */
+  readonly whatsappWorker: NodejsFunction;
+  /** The address to register in Meta: `<API>/webhooks/whatsapp`. */
+  readonly whatsappWebhookUrl: string;
   /** `skills`: the AI Skills catalog (Phase 44). */
   readonly skillsHandler: NodejsFunction;
   /** `vault`: the team's passwords (Phase 45), the only code that can use the Vault key. */
@@ -536,6 +550,34 @@ export class TasksApi extends Construct {
     );
     this.newsSocialHandler = lambda("NewsSocialFn", "news-social", {
       NEWS_SOCIAL_TABLE: data.newsSocial.tableName,
+    });
+    // Phase 83: the WhatsApp bridge. The webhook is the API's one public
+    // route: it checks Meta's signature and starts the worker; it holds no
+    // table and can't post anything itself. The worker posts what arrived.
+    this.whatsappWorker = lambda(
+      "WhatsAppWorkerFn",
+      "whatsapp-worker",
+      {
+        WHATSAPP_TABLE: data.whatsapp.tableName,
+        MESSAGES_TABLE: data.messages.tableName,
+        CHANNELS_TABLE: data.channels.tableName,
+        USERS_TABLE: data.users.tableName,
+        CONNECTIONS_TABLE: data.connections.tableName,
+        WS_ENDPOINT: wsApi.webSocketStage.callbackUrl,
+        WHATSAPP_PHONE_NUMBER_ID_PARAMETER: whatsappPhoneNumberIdParameterName(stage),
+        WHATSAPP_WABA_ID_PARAMETER: whatsappWabaIdParameterName(stage),
+        WHATSAPP_MEMBERS_PARAMETER: whatsappMembersParameterName(stage),
+        WHATSAPP_ENABLED_PARAMETER: whatsappEnabledParameterName(stage),
+      },
+      Duration.seconds(30),
+    );
+    // Started asynchronously: Lambda's own default runs a failed delivery twice
+    // more (what was posted isn't posted again). No invoke config of its own:
+    // the stack is close to CloudFormation's 500 resources.
+    this.whatsappWebhook = lambda("WhatsAppWebhookFn", "whatsapp-webhook", {
+      WHATSAPP_WORKER_FUNCTION: this.whatsappWorker.functionName,
+      META_APP_SECRET_NAME,
+      META_WEBHOOK_VERIFY_TOKEN_NAME,
     });
     new Rule(this, "NewsSocialSchedule", {
       ruleName: `slack-${stage}-news-social`,
@@ -816,7 +858,22 @@ export class TasksApi extends Construct {
     for (const { method, path } of SALES_ROUTES) {
       this.httpApi.addRoutes({ path, methods: [method], integration: salesIntegration });
     }
+    // Phase 83: Meta has no sign-in of ours: these two routes are open, and the
+    // handler lets through only what Meta signed (or, for GET, our verify token).
+    const whatsappIntegration = new HttpLambdaIntegration(
+      "WhatsAppWebhookIntegration",
+      this.whatsappWebhook,
+    );
+    // One route for both methods (the handler answers 405 to any other): each
+    // route is two resources, and the stack is close to CloudFormation's 500.
+    this.httpApi.addRoutes({
+      path: WHATSAPP_WEBHOOK_PATH,
+      methods: [HttpMethod.ANY],
+      integration: whatsappIntegration,
+      authorizer: new HttpNoneAuthorizer(),
+    });
     this.url = this.httpApi.apiEndpoint;
+    this.whatsappWebhookUrl = `${this.httpApi.apiEndpoint}${WHATSAPP_WEBHOOK_PATH}`;
 
     // --- Permissions: only what the handler calls ---
     data.boards.grant(
@@ -1016,6 +1073,33 @@ export class TasksApi extends Construct {
       "dynamodb:UpdateItem",
       "dynamodb:Query",
     );
+    // Phase 83, the webhook: Meta's app secret and our verify token (those two
+    // secrets) and starting the worker. Nothing else: no table, no parameter.
+    grantReadSecret(this.whatsappWebhook, META_APP_SECRET_NAME);
+    grantReadSecret(this.whatsappWebhook, META_WEBHOOK_VERIFY_TOKEN_NAME);
+    this.whatsappWorker.grantInvoke(this.whatsappWebhook);
+    // The worker: its own rows (claim, release), the contact's channel (read,
+    // create, update), the message, who the members are (the directory), the
+    // audience's connections, and the four parameters. It holds no secret.
+    data.whatsapp.grant(this.whatsappWorker, "dynamodb:PutItem", "dynamodb:DeleteItem");
+    data.channels.grant(
+      this.whatsappWorker,
+      "dynamodb:GetItem",
+      "dynamodb:PutItem",
+      "dynamodb:UpdateItem",
+    );
+    data.messages.grant(this.whatsappWorker, "dynamodb:PutItem");
+    data.users.grant(this.whatsappWorker, "dynamodb:Scan");
+    data.connections.grant(this.whatsappWorker, "dynamodb:Scan", "dynamodb:DeleteItem");
+    wsApi.webSocketApi.grantManageConnections(this.whatsappWorker);
+    for (const name of [
+      whatsappPhoneNumberIdParameterName(stage),
+      whatsappWabaIdParameterName(stage),
+      whatsappMembersParameterName(stage),
+      whatsappEnabledParameterName(stage),
+    ]) {
+      grantReadParameter(this.whatsappWorker, name);
+    }
     // Phase 82: the social worker reads and writes its table and reads Meta's
     // token (that one secret); the endpoint only queries the table.
     data.newsSocial.grant(

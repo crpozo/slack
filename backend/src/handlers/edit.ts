@@ -29,7 +29,7 @@ async function applyEdit(
         // A secret can't be edited (that would keep a credential past its week);
         // neither can a card (a meeting snapshot): the calendar event is the truth.
         ConditionExpression:
-          "attribute_exists(sk) AND userId = :me AND attribute_not_exists(isSecret) AND attribute_not_exists(kind)",
+          "attribute_exists(sk) AND userId = :me AND attribute_not_exists(isSecret) AND attribute_not_exists(kind) AND attribute_not_exists(whatsapp)",
         ExpressionAttributeNames: { "#text": "text" },
         ExpressionAttributeValues: { ":text": text, ":yes": true, ":at": editedAt, ":me": userId },
         // The message as it was: its old links leave the index (Phase 38).
