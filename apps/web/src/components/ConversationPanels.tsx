@@ -1,5 +1,6 @@
 import {
   canEditChannel,
+  canSetUpProject,
   canManageMembers,
   canPinMessage,
   dmChannelId,
@@ -19,6 +20,7 @@ import { openExternal } from "../lib/external";
 import { focusOnMount } from "../lib/focusOnMount";
 import { looksLikeMarkdown, renderMessageMarkdown } from "../lib/markdown";
 import { mediaApi } from "../lib/mediaApi";
+import { tasksApiConfigured } from "../lib/tasksApi";
 import { formatBytes, getDownloadUrl } from "../lib/upload";
 import { useChat, useNameOf } from "../store";
 import { attachmentKind, openAttachment } from "./Attachment";
@@ -26,6 +28,7 @@ import { Avatar, PresenceDot } from "./Avatar";
 import {
   ExternalLinkIcon,
   FileIcon,
+  KanbanIcon,
   ExternalIcon,
   PencilIcon,
   PinIcon,
@@ -257,6 +260,11 @@ function AboutTab({ channel, onEdit }: Readonly<{ channel: Channel; onEdit: () =
   const me = useChat((s) => s.me);
   const nameOf = useNameOf();
   const canEdit = !!me && canEditChannel(channel, me.userId, me.role);
+  const canSetUp =
+    !!me &&
+    !channel.archived &&
+    tasksApiConfigured() &&
+    canSetUpProject(channel, me.userId, me.role);
   // A quiet label over a readable value, with room between the fields.
   const row = (label: string, value: ReactNode) => (
     <div className="flex flex-col gap-1.5">
@@ -287,9 +295,16 @@ function AboutTab({ channel, onEdit }: Readonly<{ channel: Channel; onEdit: () =
             <PencilIcon /> Edit channel
           </button>
         ) : (
-          <p className="text-sm text-ink-secondary">
-            Only the channel&apos;s creator or an admin can edit these.
-          </p>
+          <div className="flex flex-col items-start gap-3">
+            <p className="text-sm text-ink-secondary">
+              Only the channel&apos;s creator or an admin can edit these.
+            </p>
+            {canSetUp && (
+              <button type="button" onClick={onEdit} className="btn-primary">
+                <KanbanIcon /> Turn on Task Manager
+              </button>
+            )}
+          </div>
         )}
       </div>
     </div>

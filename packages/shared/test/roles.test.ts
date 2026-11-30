@@ -4,6 +4,7 @@ import {
   canManageMembers,
   canRenameChannel,
   canSeeChannel,
+  canSetUpProject,
   ChannelUpdateActionSchema,
   callLinkPath,
   cleanExternalName,
@@ -167,6 +168,23 @@ describe("roles", () => {
     expect(canEditChannel(general, "u1", "member")).toBe(false);
     expect(canEditChannel(general, "u1", "admin")).toBe(true);
     expect(canEditChannel({ ...ch, type: "dm" as const }, "u1", "admin")).toBe(false);
+  });
+
+  it("lets any team member in the channel turn its Task Manager on, once", () => {
+    const priv = {
+      channelId: "ch_x",
+      type: "private" as const,
+      createdBy: "u1",
+      members: ["u1", "u2", "g1"],
+    };
+    expect(canSetUpProject(priv, "u2", "member")).toBe(true);
+    expect(canSetUpProject(priv, "u3", "member")).toBe(false); // not in it
+    expect(canSetUpProject(priv, "g1", "guest")).toBe(false);
+    expect(canSetUpProject({ ...priv, type: "public" as const }, "u3", "member")).toBe(true);
+    expect(canSetUpProject({ ...priv, type: "dm" as const }, "u2", "member")).toBe(false);
+    // Already set up: changing it stays with its creator or an admin.
+    const linked = { ...priv, isProject: true, linkedBoardId: "b_1" };
+    expect(canSetUpProject(linked, "u2", "member")).toBe(false);
   });
 });
 

@@ -601,6 +601,21 @@ export function canSetProjectStatus(
   return channel.type !== "dm" && role !== "guest" && isChannelMember(channel, userId);
 }
 
+/**
+ * Who may turn the Task Manager on for `channel` (mark it a project and link
+ * or create its board) while it has none yet: anyone on the team who is in
+ * it, like the project status. Changing the linked board or turning it off
+ * stays with its creator or an admin (`canEditChannel`).
+ */
+export function canSetUpProject(
+  channel: ChannelRuleFields & Pick<Channel, "isProject" | "linkedBoardId">,
+  userId: string,
+  role: Role | undefined,
+): boolean {
+  if (channel.isProject && channel.linkedBoardId) return false;
+  return canSetProjectStatus(channel, userId, role);
+}
+
 /** Who may rename `channel`: its creator or an admin (a member of it); never `#general` or a DM. */
 export function canRenameChannel(
   channel: ChannelRuleFields,
