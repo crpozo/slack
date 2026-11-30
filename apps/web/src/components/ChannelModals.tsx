@@ -3,6 +3,7 @@ import {
   canEditChannel,
   canRenameChannel,
   canSetProjectStatus,
+  canSetUpProject,
   ChannelNameSchema,
   ChannelUpdateActionSchema,
   MAX_CHANNEL_DESCRIPTION_LENGTH,
@@ -586,6 +587,12 @@ export function EditChannelModal({
   const canRename = !!me && canRenameChannel(channel, me.userId, me.role);
   const canSetStatus =
     !!me && !channel.archived && canSetProjectStatus(channel, me.userId, me.role);
+  // Members who aren't its creator can still turn its Task Manager on.
+  const canSetUp =
+    !!me &&
+    !channel.archived &&
+    tasksApiConfigured() &&
+    canSetUpProject(channel, me.userId, me.role);
   const [name, setName] = useState(channel.name);
   const [topic, setTopic] = useState(channel.topic ?? "");
   const [description, setDescription] = useState(channel.description ?? "");
@@ -629,8 +636,32 @@ export function EditChannelModal({
   }
 
   if (!canEdit) {
+    const setupEdit = canSetUp ? projectEdit(channel, project) : {};
+    const canSaveSetup = !!setupEdit.board && projectOk;
     return (
-      <Modal title={`#${channel.name}`} width="sm" onClose={onClose}>
+      <Modal
+        title={`#${channel.name}`}
+        width={canSetUp ? "md" : "sm"}
+        onClose={onClose}
+        footer={
+          canSetUp ? (
+            <>
+              <SecondaryButton onClick={onClose}>Close</SecondaryButton>
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={!canSaveSetup}
+                onClick={() => {
+                  chat.updateChannel(channel.channelId, setupEdit);
+                  onClose();
+                }}
+              >
+                Turn on Task Manager
+              </button>
+            </>
+          ) : undefined
+        }
+      >
         <dl className="space-y-3 text-sm">
           <div>
             <dt className="font-medium text-ink">Topic</dt>
@@ -672,6 +703,15 @@ export function EditChannelModal({
             </div>
             <p className="text-xs text-ink-secondary">
               Any member of the channel can change it; everyone sees it at once.
+            </p>
+          </div>
+        )}
+        {canSetUp && (
+          <div className="mt-4 border-t border-line pt-4">
+            <ProjectSection value={project} onChange={setProject} channelName={channel.name} />
+            <p className="mt-2 text-xs text-ink-secondary">
+              Any member can turn on the channel's Task Manager; changing or removing its board
+              stays with its creator or an admin.
             </p>
           </div>
         )}

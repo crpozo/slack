@@ -15,6 +15,7 @@ import {
   canEditChannel,
   canRenameChannel,
   canSetProjectStatus,
+  canSetUpProject,
   ChannelActionSchema,
   channelSlug,
   compareIds,
@@ -671,6 +672,16 @@ async function updateChannel(action: ActionOf<"update"> | ActionOf<"rename">, ca
     fields.projectStatus !== undefined &&
     archiving === undefined &&
     Object.entries(fields).every(([key, value]) => key === "projectStatus" || value === undefined);
+  // Turning the Task Manager on (project + a board) is for every member too,
+  // while the channel has none yet; relinking or turning it off is not.
+  const projectSetupOnly =
+    archiving === undefined &&
+    fields.isProject !== false &&
+    fields.board !== undefined &&
+    Object.entries(fields).every(
+      ([key, value]) =>
+        key === "isProject" || key === "board" || key === "projectStatus" || value === undefined,
+    );
   if (statusOnly) {
     if (!canSetProjectStatus(channel, caller.userId, caller.role)) {
       return replyError(
@@ -679,7 +690,17 @@ async function updateChannel(action: ActionOf<"update"> | ActionOf<"rename">, ca
         "Only the channel's members can change its project status",
       );
     }
-  } else {
+  } else if (
+    projectSetupOnly &&
+    !canEditChannel(channel, caller.userId, caller.role) &&
+    !canSetUpProject(channel, caller.userId, caller.role)
+  ) {
+    return replyError(
+      caller.connectionId,
+      "FORBIDDEN",
+      "Only the channel's members can turn on its Task Manager",
+    );
+  } else if (!projectSetupOnly) {
     const allowed = renaming
       ? canRenameChannel(channel, caller.userId, caller.role)
       : canEditChannel(channel, caller.userId, caller.role);

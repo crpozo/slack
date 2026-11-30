@@ -5,6 +5,7 @@ import {
   canDeleteChannel,
   canEditChannel,
   canSetProjectStatus,
+  canSetUpProject,
   dmChannelId,
   MAX_UNREAD_COUNT,
   PROJECT_STATUSES,
@@ -27,6 +28,7 @@ import { ThemeToggle } from "./ThemeToggle";
 import { useShallow } from "zustand/react/shallow";
 import { chat } from "../lib/chat";
 import { DISCOVERY_URL } from "../lib/config";
+import { tasksApiConfigured } from "../lib/tasksApi";
 import { LONG_PRESS_MS, SLOP_PX, swallowNextClick } from "../lib/gestures";
 import {
   dmEntries,
@@ -1030,6 +1032,18 @@ export function Sidebar({
           onSelect: () => chat.updateChannel(c.channelId, { marketing: !marketing }),
         });
       }
+    } else if (
+      me &&
+      !c.archived &&
+      tasksApiConfigured() &&
+      canSetUpProject(c, me.userId, me.role)
+    ) {
+      // Members who didn't create it can still turn its Task Manager on.
+      items.push({
+        label: "Turn on Task Manager",
+        icon: <KanbanIcon />,
+        onSelect: () => setEditing(c),
+      });
     }
     // Phase 81: where its project stands (the dot after its name), for every
     // member of the channel, without leaving the list.

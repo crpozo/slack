@@ -1123,6 +1123,35 @@ describe("project channels", () => {
     ).toEqual([`MEMBER#${ALICE.userId}`, `MEMBER#${BOB.userId}`].sort());
   });
 
+  it("lets any member turn the Task Manager on, but not relink or turn it off", async () => {
+    // Bob is in the channel but neither made it nor is an admin.
+    await update({ isProject: true, board: { mode: "create" } }, BOB);
+    const items = transactions()[0]?.args[0].input.TransactItems ?? [];
+    expect(items[0]?.Update?.UpdateExpression).toBe(
+      "SET #isProject = :isProject, #linkedBoardId = :linkedBoardId",
+    );
+    expect(items[1]?.Put?.Item).toMatchObject({ sk: "BOARD", ownerId: BOB.userId });
+    // With anything else in the same update, the usual rule stands.
+    ddbMock.resetHistory();
+    await update({ isProject: true, board: { mode: "create" }, topic: "Mine" }, BOB);
+    expect(sentEvents().at(-1)?.[1]).toMatchObject({ code: "FORBIDDEN" });
+    // Once it has a board, changing or removing it isn't for every member.
+    mockScans([general, { ...team, isProject: true, linkedBoardId: board.boardId }]);
+    await update({ isProject: true, board: { mode: "create" } }, BOB);
+    expect(sentEvents().at(-1)?.[1]).toMatchObject({ code: "FORBIDDEN" });
+    await update({ isProject: false }, BOB);
+    expect(sentEvents().at(-1)?.[1]).toMatchObject({ code: "FORBIDDEN" });
+    // Guests never.
+    mockScans([general, { ...team, members: [ALICE.userId, BOB.userId, "u-guest"] }]);
+    await update(
+      { isProject: true, board: { mode: "create" } },
+      { userId: "u-guest", email: "g@example.com", role: "guest" },
+    );
+    expect(sentEvents().at(-1)?.[1]).toMatchObject({ code: "FORBIDDEN" });
+    expect(transactions()).toHaveLength(0);
+    expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(0);
+  });
+
   it("update unlinks the board when the project is turned off", async () => {
     mockScans([general, { ...team, isProject: true, linkedBoardId: board.boardId }]);
     await update({ isProject: false });
