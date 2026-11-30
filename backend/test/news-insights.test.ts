@@ -14,6 +14,7 @@ import type { StreamingClaudeModel } from "../src/lib/claude";
 import type { HttpEvent } from "../src/lib/http";
 import {
   articlesText,
+  INSIGHTS_SYSTEM,
   INSIGHTS_MAX_TOKENS,
   INSIGHTS_MODEL,
   INSIGHTS_SCHEMA,
@@ -168,11 +169,14 @@ describe("the insights request", () => {
     );
   });
 
-  it("reads at most 40 stories, each with its number and source, at high effort", () => {
-    const many = Array.from({ length: 50 }, (_, i) => article({ title: `Story ${i}` }));
+  it("reads at most 60 stories (the feeds' 40 and the social sources'), each with its number and source, at high effort", () => {
+    const many = Array.from({ length: 70 }, (_, i) => article({ title: `Story ${i}` }));
     const text = articlesText(many);
-    expect(text.match(/^\d+\. \[TechCrunch\] Story/gm)).toHaveLength(40);
-    expect(text).toContain("40. [TechCrunch] Story 39");
+    expect(text.match(/^\d+\. \[TechCrunch\] Story/gm)).toHaveLength(60);
+    expect(text).toContain("60. [TechCrunch] Story 59");
+    // A social post is told apart by its source, and the model is told how to read it.
+    expect(INSIGHTS_SYSTEM).toContain("(Instagram)");
+    expect(INSIGHTS_SYSTEM).toContain("lead rather than a verified report");
     expect(insightsRequest(many, "2026-10-27").output_config).toMatchObject({ effort: "high" });
   });
 });

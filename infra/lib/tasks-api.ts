@@ -458,6 +458,8 @@ export class TasksApi extends Construct {
       "news-insights-worker",
       {
         NEWS_INSIGHTS_TABLE: data.newsInsights.tableName,
+        // Phase 83: the social sources' posts are part of the analysis.
+        NEWS_SOCIAL_TABLE: data.newsSocial.tableName,
         // Phase 54: the summary in audio goes to the attachments bucket (news-audio/).
         ATTACHMENTS_BUCKET: props.attachments.bucketName,
         // Phase 61: ElevenLabs reads the summary when its key exists (else Polly).
@@ -539,6 +541,7 @@ export class TasksApi extends Construct {
       "news-insights",
       {
         NEWS_INSIGHTS_TABLE: data.newsInsights.tableName,
+        NEWS_SOCIAL_TABLE: data.newsSocial.tableName,
         INSIGHTS_WORKER_FUNCTION: this.newsInsightsWorker.functionName,
         // Phase 54: signs the URL of the summary's audio.
         ATTACHMENTS_BUCKET: props.attachments.bucketName,
@@ -1117,6 +1120,9 @@ export class TasksApi extends Construct {
     );
     grantReadSecret(this.newsSocialWorker, META_TOKEN_SECRET_NAME);
     data.newsSocial.grant(this.newsSocialHandler, "dynamodb:Query");
+    // Phase 83: the analysis and "Pregunta a la IA" read the social posts (read-only).
+    data.newsSocial.grant(this.newsInsightsWorker, "dynamodb:Query");
+    data.newsSocial.grant(this.newsInsightsHandler, "dynamodb:Query");
     // The worker streams its answer (Phase 49): that's its own Bedrock action.
     this.newsInsightsWorker.addToRolePolicy(notesModelPolicy(true));
     // "Pregunta a la IA" (Phase 50): the endpoint asks the model itself (one short answer).

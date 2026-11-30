@@ -5,6 +5,7 @@ import {
   INSTAGRAM_USERNAME,
   NEWS_SOCIAL_POSTS_PER_SOURCE,
   newsSocialKey,
+  type NewsArticle,
   type NewsSocialPost,
   type NewsSocialSource,
   type NewsSocialSourceConfig,
@@ -222,4 +223,58 @@ export function publicSource(row: SourceRow): NewsSocialSource {
     ...(row.profileName && { profileName: row.profileName }),
     ...(row.followers !== undefined && { followers: row.followers }),
   };
+}
+
+// --- The social sources as stories for the analysis (Phase 83) -------------------------
+
+/** How many of an account's recent posts the analysis reads. */
+export const SOCIAL_STORIES_PER_SOURCE = 10;
+const SOCIAL_SNIPPET_CHARS = 400;
+
+/** A caption's first sentence or line, as a story's title. */
+function captionTitle(caption: string): string {
+  const first =
+    caption
+      .trim()
+      .split(/\n|(?<=[.!?])\s/)[0]
+      ?.trim() ?? "";
+  const title = first.length > 140 ? `${first.slice(0, 137).trimEnd()}…` : first;
+  return title || "Publicación sin texto";
+}
+
+/** A post as the analysis reads it: its caption, its link, and where it comes from. */
+export function socialArticle(post: NewsSocialPost, displayName: string): NewsArticle {
+  const caption = post.caption.replace(/\s+/g, " ").trim();
+  return {
+    title: captionTitle(post.caption),
+    link: post.permalink,
+    snippet:
+      caption.length > SOCIAL_SNIPPET_CHARS
+        ? `${caption.slice(0, SOCIAL_SNIPPET_CHARS - 1).trimEnd()}…`
+        : caption,
+    pubDate: post.publishedAt,
+    imageUrl: post.imageUrl,
+    // Said in the source's name, so a caption is never read as a newsroom's report.
+    sourceName: `${displayName} (Instagram)`,
+  };
+}
+
+/**
+ * The active social sources' posts of the last `maxAgeMs`, as stories. Never
+ * throws: the analysis goes on with the feeds when the table can't be read.
+ */
+export async function socialArticles(now: number, maxAgeMs: number): Promise<NewsArticle[]> {
+  try {
+    const sources = (await listSources()).filter((s) => s.active);
+    const lists = await Promise.all(
+      sources.map(async (source) =>
+        (await latestPosts(source.key, SOCIAL_STORIES_PER_SOURCE))
+          .filter((p) => p.caption.trim() && now - Date.parse(p.publishedAt) <= maxAgeMs)
+          .map((p) => socialArticle(p, source.displayName)),
+      ),
+    );
+    return lists.flat();
+  } catch {
+    return [];
+  }
 }

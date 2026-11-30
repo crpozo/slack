@@ -24,6 +24,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 
 ### Changed
 
+- **AI News reads every source:** the daily analysis, its audio summary and "Pregunta a la
+  IA" now also read the social sources' recent posts (Evolving AI on Instagram), alongside the
+  feeds. A post counts as a story with its caption and link, credited as "Evolving AI
+  (Instagram)"; the analyst weighs them with the rest and treats a caption as a lead, saying
+  who posted it, rather than as a verified report.
 - **Copied text pastes clean:** text selected and copied anywhere in the app no longer carries
   the app's look (the dark theme's colours, grey bubbles and code chips) into mails, docs or
   other chats. The copy keeps the words and their structure (paragraphs, numbered lists, bold,

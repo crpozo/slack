@@ -117,6 +117,7 @@ describe("AI Insights (Phase 39)", () => {
       "INSIGHTS_WORKER_FUNCTION",
       "LOG_LEVEL",
       "NEWS_INSIGHTS_TABLE",
+      "NEWS_SOCIAL_TABLE",
       "STAGE",
     ]);
   });

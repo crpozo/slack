@@ -1,6 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
 import {
+  NEWS_MAX_AGE_MS,
   AskNewsSchema,
   type AskNewsResponse,
   type NewsInsights,
@@ -20,6 +21,7 @@ import {
 } from "../lib/http";
 import { errorFields, log } from "../lib/logger";
 import { getNews } from "../lib/news";
+import { socialArticles } from "../lib/newsSocial";
 import { newsAnswerFrom, newsChatRequest } from "../lib/newsChat";
 import { NEWS_AUDIO_PREFIX, spokenSeconds } from "../lib/newsAudio";
 import {
@@ -173,11 +175,13 @@ async function askNews(
   userId: string,
 ): Promise<HttpResult> {
   const { question, history } = parseBody(AskNewsSchema, event);
-  const [news, insights] = await Promise.all([
+  const [news, insights, social] = await Promise.all([
     getNews(fetch, Date.now()).catch(() => null),
     latestInsights(),
+    // Phase 83: the social sources too, so a question can be about any source.
+    socialArticles(Date.now(), NEWS_MAX_AGE_MS),
   ]);
-  const articles = news?.response.articles ?? [];
+  const articles = [...(news?.response.articles ?? []), ...social];
   if (articles.length === 0 && !insights) {
     throw new HttpError(503, "No hay noticias para consultar ahora mismo. Intenta en un minuto.");
   }

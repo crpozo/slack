@@ -1,8 +1,9 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { calendarDay } from "@mindfultech/shared";
+import { NEWS_MAX_AGE_MS, calendarDay } from "@mindfultech/shared";
 import { bedrockModel, type StreamingClaudeModel } from "../lib/claude";
 import { errorFields, log } from "../lib/logger";
 import { readAllSources } from "../lib/news";
+import { socialArticles } from "../lib/newsSocial";
 import { writeNewsAudio } from "../lib/newsAudio";
 import {
   claimAudio,
@@ -87,7 +88,11 @@ async function run(): Promise<InsightsRun> {
   const started = Date.now();
   const day = calendarDay(started);
   // Only the last NEWS_MAX_AGE_HOURS of stories reach the model.
-  const { articles, failed, discarded } = await readAllSources();
+  const feeds = await readAllSources();
+  const { failed, discarded } = feeds;
+  // Phase 83: the social sources (Evolving AI on Instagram) are read with the feeds.
+  const social = await socialArticles(started, NEWS_MAX_AGE_MS);
+  const articles = [...feeds.articles, ...social];
   if (failed.length > 0) log.warn("news sources unreachable", { day, failed });
   if (discarded.length > 0) log.info("old news discarded", { day, discarded });
   if (articles.length === 0) throw new Error("the feeds have no stories");

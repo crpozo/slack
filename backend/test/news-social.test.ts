@@ -8,7 +8,7 @@ import { handler as worker, useSocialFetch } from "../src/handlers/news-social-w
 import type { HttpEvent } from "../src/lib/http";
 import { DISCOVERY_MAX_PAGES, discoveryFields, readDiscovery, toPost } from "../src/lib/instagram";
 import { graphGet, MetaError, metaToken, usageOf } from "../src/lib/meta";
-import { backoffMs, BACKOFF_MAX_MS } from "../src/lib/newsSocial";
+import { backoffMs, BACKOFF_MAX_MS, socialArticle, socialArticles } from "../src/lib/newsSocial";
 import { secretsManagerSecret } from "../src/lib/secret";
 import { ddbMock, resetMocks } from "./helpers";
 
@@ -564,5 +564,80 @@ describe("GET /news/social", () => {
     expect(
       ((await api(event(undefined, "POST /news/social"))) as { statusCode: number }).statusCode,
     ).toBe(404);
+  });
+});
+
+describe("the social sources in the analysis (Phase 83)", () => {
+  const NOW_MS = Date.UTC(2026, 10, 30, 12);
+  const post = (id: string, hoursAgo: number, caption: string) => ({
+    pk: "POST#instagram#evolving.ai",
+    sk: `x#${id}`,
+    id,
+    sourceKey: "instagram#evolving.ai",
+    caption,
+    isVideo: false,
+    isAlbum: false,
+    permalink: `https://www.instagram.com/p/${id}/`,
+    publishedAt: new Date(NOW_MS - hoursAgo * 3_600_000).toISOString(),
+    imageUrl: null,
+  });
+
+  it("a post becomes a story with its caption, its link and where it comes from", () => {
+    const story = socialArticle(
+      post(
+        "a1",
+        1,
+        "Sweden is moving away from screens in classrooms.\nMore in the caption  with   spaces.",
+      ) as never,
+      "Evolving AI",
+    );
+    expect(story).toMatchObject({
+      title: "Sweden is moving away from screens in classrooms.",
+      link: "https://www.instagram.com/p/a1/",
+      sourceName: "Evolving AI (Instagram)",
+      snippet: "Sweden is moving away from screens in classrooms. More in the caption with spaces.",
+    });
+  });
+
+  it("reads the active sources' recent posts only, and never fails the analysis", async () => {
+    ddbMock.on(QueryCommand, { TableName: TABLE }).callsFake(({ ExpressionAttributeValues }) => {
+      const pk = ExpressionAttributeValues[":pk"];
+      if (pk === "SOURCE") {
+        return {
+          Items: [
+            {
+              pk: "SOURCE",
+              sk: "instagram#evolving.ai",
+              type: "instagram",
+              username: "evolving.ai",
+              displayName: "Evolving AI",
+              active: true,
+            },
+            {
+              pk: "SOURCE",
+              sk: "instagram#off",
+              type: "instagram",
+              username: "off",
+              displayName: "Off",
+              active: false,
+            },
+          ],
+        };
+      }
+      return pk === "POST#instagram#evolving.ai"
+        ? {
+            Items: [
+              post("new", 3, "ChatGPT launched 4 years ago today"),
+              post("old", 80, "Old news"),
+              post("empty", 2, "  "),
+            ],
+          }
+        : { Items: [post("never", 1, "From an inactive source")] };
+    });
+    const stories = await socialArticles(NOW_MS, 48 * 3_600_000);
+    expect(stories.map((s) => s.title)).toEqual(["ChatGPT launched 4 years ago today"]);
+    expect(stories[0]!.sourceName).toBe("Evolving AI (Instagram)");
+    ddbMock.on(QueryCommand, { TableName: TABLE }).rejects(new Error("down"));
+    expect(await socialArticles(NOW_MS, 48 * 3_600_000)).toEqual([]);
   });
 });
