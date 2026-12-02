@@ -663,6 +663,7 @@ async function updateChannel(action: ActionOf<"update"> | ActionOf<"rename">, ca
     board: "board" in action ? action.board : undefined,
     informational: "informational" in action ? action.informational : undefined,
     marketing: "marketing" in action ? action.marketing : undefined,
+    priority: "priority" in action ? action.priority : undefined,
     projectStatus: "projectStatus" in action ? action.projectStatus : undefined,
   };
   const renaming = fields.name !== undefined && fields.name !== channel.name;
@@ -749,6 +750,10 @@ async function updateChannel(action: ActionOf<"update"> | ActionOf<"rename">, ca
   // Phase 80: in or out of the Marketing section.
   if (fields.marketing !== undefined && fields.marketing !== !!channel.marketing) {
     assign("marketing", fields.marketing);
+  }
+  // Phase 84: its project's priority (0: none).
+  if (fields.priority !== undefined && fields.priority !== (channel.priority ?? 0)) {
+    assign("priority", fields.priority);
   }
   // Phase 81: where its project stands (no status stored yet means active).
   if (fields.projectStatus !== undefined && fields.projectStatus !== projectStatusOf(channel)) {

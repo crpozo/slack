@@ -918,6 +918,20 @@ describe("channel rename", () => {
     expect(input?.ExpressionAttributeValues).toEqual({ ":topic": "" });
   });
 
+  it("sets a project's priority (Phase 84): first, second, third, or none", async () => {
+    await update({ priority: 1 }, BOB);
+    expect(sentEvents().at(-1)?.[1]).toMatchObject({ code: "FORBIDDEN" });
+    await update({ priority: 2 });
+    const input = ddbMock.commandCalls(UpdateCommand)[0]?.args[0].input;
+    expect(input?.UpdateExpression).toBe("SET #priority = :priority");
+    expect(input?.ExpressionAttributeValues).toEqual({ ":priority": 2 });
+    // Out of range is refused; "none" on a channel without one writes nothing.
+    ddbMock.resetHistory();
+    await update({ priority: 9 });
+    await update({ priority: 0 });
+    expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(0);
+  });
+
   it("moves a channel into or out of Marketing (Phase 80), for whoever may edit it", async () => {
     await update({ marketing: true }, BOB);
     expect(sentEvents().at(-1)?.[1]).toMatchObject({ code: "FORBIDDEN" });

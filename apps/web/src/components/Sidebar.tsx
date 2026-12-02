@@ -1,5 +1,7 @@
 import { usePlatformInsights } from "../store/platformInsights";
 import {
+  CHANNEL_PRIORITIES,
+  channelPriorityLabel,
   GENERAL_CHANNEL_ID,
   canArchiveChannel,
   canDeleteChannel,
@@ -146,6 +148,8 @@ interface NavItemProps {
   pinned?: boolean;
   /** A channel's project status: standby fades the row, completed adds a green dot. */
   status?: ProjectStatus;
+  /** A channel's project priority (1 first, 2 second, 3 third): a coloured bubble. */
+  priority?: number;
   /** Drag to reorder (Phase 53, channels on desktop); `over`: a row is being dropped here. */
   drag?: {
     onDragStart: () => void;
@@ -235,6 +239,7 @@ function NavItem({
   menu,
   pinned = false,
   status,
+  priority,
   drag,
 }: Readonly<NavItemProps>) {
   let tone = "text-ink-secondary hover:bg-surface-hover hover:text-ink";
@@ -295,6 +300,7 @@ function NavItem({
         <span className="flex shrink-0 items-center justify-center">{icon}</span>
         {!compact && <span className="truncate">{label}</span>}
         {standby && <span className="sr-only">(standby)</span>}
+        {!compact && <PriorityBubble priority={priority} />}
         {status && !compact && <ProjectStatusDot status={status} />}
         {pinned && !compact && (
           <PinIcon className="shrink-0 text-xs text-ink-secondary" aria-label="Pinned" />
@@ -350,6 +356,31 @@ function ExternalNavItem({
  * row counts), as in an accordion; `action` is then only used on the
  * collapsed rail.
  */
+/** Phase 84: red for what comes first, amber for second, blue for third. */
+const PRIORITY_TONE: Record<number, string> = {
+  1: "bg-error/20 text-error ring-error/40",
+  2: "bg-warning/20 text-warning ring-warning/40",
+  3: "bg-sky/20 text-sky ring-sky/40",
+};
+
+/** A channel's priority as a small coloured bubble ("First"); nothing without one. */
+function PriorityBubble({
+  priority,
+  short = false,
+}: Readonly<{ priority: number | undefined; short?: boolean }>) {
+  const label = channelPriorityLabel(priority);
+  if (!label || !priority) return null;
+  return (
+    <span
+      className={`shrink-0 rounded-full px-1.5 py-px text-[10px] font-bold uppercase leading-4 tracking-wide ring-1 ring-inset ${PRIORITY_TONE[priority]}`}
+      title={`Priority: ${label}`}
+      data-priority={priority}
+    >
+      {short ? priority : label}
+    </span>
+  );
+}
+
 function Section({
   title,
   action,
@@ -485,9 +516,11 @@ function PhoneRow({
   chip,
   pinned = false,
   status,
+  priority,
   onClick,
   menu,
 }: Readonly<{
+  priority?: number;
   label: string;
   icon: ReactNode;
   unread: number;
@@ -526,6 +559,7 @@ function PhoneRow({
         <span className="flex h-9 w-9 shrink-0 items-center justify-center">{icon}</span>
         <span className="truncate">{label}</span>
         {standby && <span className="sr-only">(standby)</span>}
+        <PriorityBubble priority={priority} />
         {status && <ProjectStatusDot status={status} className="h-2.5 w-2.5" />}
         {chip && (
           <span className="shrink-0 rounded-md bg-surface-hover px-1.5 py-0.5 text-xs font-semibold tracking-wide text-ink-secondary">
@@ -1025,6 +1059,22 @@ export function Sidebar({
             onSelect: () => chat.updateChannel(c.channelId, { informational: !info }),
           });
         }
+        // Phase 84: its project's priority, a bubble everyone sees.
+        for (const p of CHANNEL_PRIORITIES) {
+          if (c.priority === p.level) continue;
+          items.push({
+            label: `Priority: ${p.label}`,
+            icon: <PriorityBubble priority={p.level} short />,
+            onSelect: () => chat.updateChannel(c.channelId, { priority: p.level }),
+          });
+        }
+        if (c.priority) {
+          items.push({
+            label: "No priority",
+            icon: <HashIcon />,
+            onSelect: () => chat.updateChannel(c.channelId, { priority: 0 }),
+          });
+        }
         // Phase 80: in or out of the Marketing section.
         items.push({
           label: marketing ? "Move to Channels" : "Move to Marketing",
@@ -1145,6 +1195,7 @@ export function Sidebar({
         unread={unread[c.channelId] ?? 0}
         urgent={!!mentioned[c.channelId]}
         status={projectStatusOf(c)}
+        priority={c.priority}
         onClick={() => navigate(`/app/${c.channelId}`)}
         menu={channelMenu(c)}
       />
@@ -1331,6 +1382,7 @@ export function Sidebar({
       unread={c.channelId === activeChannelId ? 0 : (unread[c.channelId] ?? 0)}
       urgent={!!mentioned[c.channelId]}
       status={projectStatusOf(c)}
+      priority={c.priority}
       onClick={() => navigate(`/app/${c.channelId}`)}
       menu={channelMenu(c)}
     />

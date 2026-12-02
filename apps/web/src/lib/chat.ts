@@ -122,6 +122,8 @@ export interface ChannelEdit {
   informational?: boolean;
   /** In the Marketing section, or a regular channel again. */
   marketing?: boolean;
+  /** Its project's priority: 1 first, 2 second, 3 third; 0 clears it. */
+  priority?: number;
   /** Where its project stands: the colored dot after its name in the sidebar. */
   projectStatus?: ProjectStatus;
   board?: ProjectBoard;

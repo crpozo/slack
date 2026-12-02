@@ -79,6 +79,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 
 ### Added
 
+- **Project priority on channels:** a channel can be marked **First**, **Second** or **Third**
+  from its ⋯ menu; a small coloured bubble (red, amber, blue) shows after its name in the
+  sidebar and on the phone, for everyone. **No priority** takes it off.
 - **WhatsApp in the app.** Someone who writes to our WhatsApp number appears as a private
   channel of their own, marked as WhatsApp; a reply written there goes to their WhatsApp. Text
   only for now. WhatsApp allows free replies for 24 hours after their last message: after that

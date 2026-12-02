@@ -214,6 +214,15 @@ export function projectStatusOf(channel: Pick<Channel, "projectStatus">): Projec
   return channel.projectStatus ?? DEFAULT_PROJECT_STATUS;
 }
 
+/** A channel's project priority (Phase 84), in order: what the team works on first. */
+export const CHANNEL_PRIORITIES = [
+  { level: 1, label: "First" },
+  { level: 2, label: "Second" },
+  { level: 3, label: "Third" },
+] as const;
+export const channelPriorityLabel = (priority: number | undefined): string | null =>
+  CHANNEL_PRIORITIES.find((p) => p.level === priority)?.label ?? null;
+
 export interface Channel {
   channelId: string;
   /** Human-readable name as typed ("Web Design"); for DMs, the channel id. */
@@ -257,6 +266,11 @@ export interface Channel {
    * (campaigns, content, leads), apart from the project channels.
    */
   marketing?: boolean;
+  /**
+   * How much its project matters right now (Phase 84): 1 first, 2 second, 3
+   * third; absent or 0: none. A coloured bubble after its name, for everyone.
+   */
+  priority?: number;
   /**
    * Where its project stands (Phase 81); absent means `active`. Read it with
    * `projectStatusOf`.
@@ -812,6 +826,8 @@ export const ChannelUpdateActionSchema = z
     informational: z.boolean().optional(),
     /** In the Marketing section, or a regular channel again. */
     marketing: z.boolean().optional(),
+    /** Its project's priority: 1 first, 2 second, 3 third; 0 clears it. */
+    priority: z.number().int().min(0).max(CHANNEL_PRIORITIES.length).optional(),
     /** Where its project stands: the colored dot after its name in the sidebar. */
     projectStatus: z.enum(PROJECT_STATUSES).optional(),
   })
@@ -825,6 +841,7 @@ export const ChannelUpdateActionSchema = z
       a.archived !== undefined ||
       a.informational !== undefined ||
       a.marketing !== undefined ||
+      a.priority !== undefined ||
       a.projectStatus !== undefined,
     "nothing to update",
   );

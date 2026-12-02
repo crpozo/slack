@@ -175,6 +175,40 @@ describe("the sidebar's Marketing section and the Tools group (Phase 80)", () =>
     expect(update).toHaveBeenCalledWith("ch_clinic", { marketing: false });
   });
 
+  it("shows a project's priority as a coloured bubble, set from the channel's menu (Phase 84)", () => {
+    const update = vi.spyOn(chat, "updateChannel").mockImplementation(() => {});
+    useChat.setState((s) => ({
+      channels: s.channels.map((c) =>
+        c.channelId === "ch_web"
+          ? { ...c, priority: 1 }
+          : c.channelId === "ch_clinic"
+            ? { ...c, priority: 2 }
+            : c,
+      ),
+    }));
+    renderSidebar();
+    const bubbles = [...document.querySelectorAll("[data-priority]")].map((b) => [
+      b.getAttribute("data-priority"),
+      b.textContent,
+    ]);
+    expect(bubbles).toEqual(
+      expect.arrayContaining([
+        ["1", "First"],
+        ["2", "Second"],
+      ]),
+    );
+    // A channel without one has no bubble.
+    expect(screen.getByText("general").closest("li")!.querySelector("[data-priority]")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "More options for ClinicAI" }));
+    // Its own level isn't offered again; the others and "No priority" are.
+    expect(screen.queryByRole("menuitem", { name: /Priority: Second/ })).toBeNull();
+    fireEvent.click(screen.getByRole("menuitem", { name: /Priority: Third/ }));
+    expect(update).toHaveBeenCalledWith("ch_clinic", { priority: 3 });
+    fireEvent.click(screen.getByRole("button", { name: "More options for ClinicAI" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /No priority/ }));
+    expect(update).toHaveBeenCalledWith("ch_clinic", { priority: 0 });
+  });
+
   it("folds the everyday tools into a Tools group inside Apps, remembered", () => {
     localStorage.removeItem("slack.sidebar.tools");
     renderSidebar();
