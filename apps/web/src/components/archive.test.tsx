@@ -232,21 +232,31 @@ describe("archiving from the sidebar's ⋯ menu", () => {
     const update = vi.spyOn(chat, "updateChannel").mockImplementation(() => {});
     renderSidebar(`/app/${CH}`, [general, channel()]);
     openMenu("proyecto-x");
-    const items = screen.getAllByRole("menuitem").map((i) => i.textContent?.trim());
+    const items = screen
+      .getAllByRole("menuitem")
+      .map((i) => i.getAttribute("aria-label") ?? i.textContent?.trim());
     expect(items).toEqual([
       "Pin to the top",
-      "Move up",
       "Edit channel",
-      "Move to Knowledge",
-      "1Priority: First",
-      "2Priority: Second",
-      "3Priority: Third",
-      "Move to Marketing",
+      "Move up",
+      "Priority: First",
+      "Priority: Second",
+      "Priority: Third",
       "Mark as Standby",
       "Mark as Completed",
+      "Move to Knowledge",
+      "Move to Marketing",
       "Archive channel",
       "Delete channel",
     ]);
+    // Phase 85: eight rows, not thirteen: each kind of choice shares a row.
+    const menu = screen.getByRole("menu");
+    expect(menu.children).toHaveLength(8);
+    expect(
+      [...menu.querySelectorAll("[data-menu-group]")].map((g) => g.getAttribute("data-menu-group")),
+    ).toEqual(["Order", "Priority", "Status", "Section"]);
+    // What's in effect is lit, not a button: this channel is active and in Channels.
+    expect(menu.querySelectorAll("[aria-current]")).toHaveLength(2);
     fireEvent.click(screen.getByRole("menuitem", { name: /Archive channel/ }));
     // A confirmation first: nothing happens until it's confirmed.
     expect(update).not.toHaveBeenCalled();

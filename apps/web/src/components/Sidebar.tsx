@@ -165,6 +165,70 @@ interface RowMenuItem {
   icon: ReactNode;
   danger?: boolean;
   onSelect: () => void;
+  /**
+   * Phase 85: several choices of one thing on a single row (its order, its
+   * priority, its status, its section), instead of a row each. `label` names
+   * the row; `icon` and `onSelect` are unused.
+   */
+  group?: RowMenuChoice[];
+}
+interface RowMenuChoice {
+  /** What it does, as a screen reader and the tooltip say it ("Priority: First"). */
+  label: string;
+  node: ReactNode;
+  /** The one in effect now: shown lit, not a button. */
+  current?: boolean;
+  onSelect: () => void;
+}
+
+/** One row of a menu with a few choices side by side: the row's name, then its buttons. */
+function MenuGroupRow({
+  item,
+  roomy = false,
+  onDone,
+}: Readonly<{ item: RowMenuItem; roomy?: boolean; onDone: () => void }>) {
+  const size = roomy ? "h-10 min-w-10 px-2 text-base" : "h-7 min-w-7 px-1.5 text-sm";
+  return (
+    <div
+      role="group"
+      aria-label={item.label}
+      className={`flex items-center justify-between gap-2 ${roomy ? "px-4 py-2" : "px-3 py-1"}`}
+      data-menu-group={item.label}
+    >
+      <span className={`text-ink-secondary ${roomy ? "text-base font-semibold" : "text-xs"}`}>
+        {item.label}
+      </span>
+      <span className="flex items-center gap-1">
+        {(item.group ?? []).map((choice) =>
+          choice.current ? (
+            <span
+              key={choice.label}
+              aria-current="true"
+              title={choice.label.replace(/^(Mark as|Move to|Priority:) /, "")}
+              className={`flex items-center justify-center rounded-md bg-primary/15 ring-1 ring-inset ring-primary/50 ${size}`}
+            >
+              {choice.node}
+            </span>
+          ) : (
+            <button
+              key={choice.label}
+              type="button"
+              role="menuitem"
+              aria-label={choice.label}
+              title={choice.label}
+              onClick={() => {
+                onDone();
+                choice.onSelect();
+              }}
+              className={`flex items-center justify-center rounded-md text-ink hover:bg-surface-hover active:bg-surface-hover ${size}`}
+            >
+              {choice.node}
+            </button>
+          ),
+        )}
+      </span>
+    </div>
+  );
 }
 
 /**
@@ -195,25 +259,29 @@ function RowMenu({ label, items }: Readonly<{ label: string; items: RowMenuItem[
           <div
             role="menu"
             aria-label={`Options for ${label}`}
-            className="glass-strong w-52 rounded-xl border border-white/10 p-1"
+            className="glass-strong w-56 rounded-xl border border-white/10 p-1"
           >
-            {items.map((item) => (
-              <button
-                key={item.label}
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setAnchor(null);
-                  item.onSelect();
-                }}
-                className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm ${
-                  item.danger ? "text-error hover:bg-error/10" : "text-ink hover:bg-surface-hover"
-                }`}
-              >
-                {item.icon}
-                {item.label}
-              </button>
-            ))}
+            {items.map((item) =>
+              item.group ? (
+                <MenuGroupRow key={item.label} item={item} onDone={() => setAnchor(null)} />
+              ) : (
+                <button
+                  key={item.label}
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setAnchor(null);
+                    item.onSelect();
+                  }}
+                  className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm ${
+                    item.danger ? "text-error hover:bg-error/10" : "text-ink hover:bg-surface-hover"
+                  }`}
+                >
+                  {item.icon}
+                  {item.label}
+                </button>
+              ),
+            )}
           </div>
         </Popover>
       )}
@@ -587,25 +655,29 @@ function PhoneRow({
             aria-label={`Options for ${label}`}
             className="-mx-5 -my-4 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
           >
-            {menu.map((item) => (
-              <button
-                key={item.label}
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setOptions(false);
-                  item.onSelect();
-                }}
-                className={`flex w-full items-center gap-3 px-4 py-3 text-left text-base font-semibold active:bg-surface-hover ${
-                  item.danger ? "text-error" : "text-ink"
-                }`}
-              >
-                <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-surface-hover text-xl">
-                  {item.icon}
-                </span>
-                {item.label}
-              </button>
-            ))}
+            {menu.map((item) =>
+              item.group ? (
+                <MenuGroupRow key={item.label} item={item} roomy onDone={() => setOptions(false)} />
+              ) : (
+                <button
+                  key={item.label}
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setOptions(false);
+                    item.onSelect();
+                  }}
+                  className={`flex w-full items-center gap-3 px-4 py-3 text-left text-base font-semibold active:bg-surface-hover ${
+                    item.danger ? "text-error" : "text-ink"
+                  }`}
+                >
+                  <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-surface-hover text-xl">
+                    {item.icon}
+                  </span>
+                  {item.label}
+                </button>
+              ),
+            )}
           </div>
         </Modal>
       )}
@@ -1022,66 +1094,16 @@ export function Sidebar({
 
   function channelMenu(c: Channel): RowMenuItem[] {
     const items: RowMenuItem[] = [];
+    const none = { icon: null, onSelect: () => {} };
     const isPinned = pinned.includes(c.channelId);
     items.push({
       label: isPinned ? "Unpin" : "Pin to the top",
       icon: isPinned ? <PinOffIcon /> : <PinIcon />,
       onSelect: () => chat.setPinned(c.channelId, !isPinned),
     });
-    // Phase 53: your own order, a step at a time (phones have no drag).
-    const list = c.archived ? [] : orderedList(c);
-    const at = list.findIndex((x) => x.channelId === c.channelId);
-    if (at > 0) {
-      items.push({
-        label: "Move up",
-        icon: <ChevronUpIcon />,
-        onSelect: () => reorder(c.channelId, list[at - 1]!.channelId),
-      });
-    }
-    if (at >= 0 && at < list.length - 1) {
-      items.push({
-        label: "Move down",
-        icon: <ChevronDownIcon />,
-        onSelect: () => reorder(c.channelId, list[at + 1]!.channelId),
-      });
-    }
-    if (me && canEditChannel(c, me.userId, me.role)) {
+    const canEdit = !!me && canEditChannel(c, me.userId, me.role);
+    if (canEdit) {
       items.push({ label: "Edit channel", icon: <PencilIcon />, onSelect: () => setEditing(c) });
-      // Phase 53: in or out of the Knowledge section (stored, so it sticks).
-      // A channel with externals stays under Externals whatever it's marked.
-      if (!c.archived && c.channelId !== GENERAL_CHANNEL_ID && sectionOf(c) !== "externals") {
-        const info = isInformational(c);
-        const marketing = !!c.marketing;
-        if (!marketing) {
-          items.push({
-            label: info ? "Move to Channels" : "Move to Knowledge",
-            icon: info ? <HashIcon /> : <NewspaperIcon />,
-            onSelect: () => chat.updateChannel(c.channelId, { informational: !info }),
-          });
-        }
-        // Phase 84: its project's priority, a bubble everyone sees.
-        for (const p of CHANNEL_PRIORITIES) {
-          if (c.priority === p.level) continue;
-          items.push({
-            label: `Priority: ${p.label}`,
-            icon: <PriorityBubble priority={p.level} short />,
-            onSelect: () => chat.updateChannel(c.channelId, { priority: p.level }),
-          });
-        }
-        if (c.priority) {
-          items.push({
-            label: "No priority",
-            icon: <HashIcon />,
-            onSelect: () => chat.updateChannel(c.channelId, { priority: 0 }),
-          });
-        }
-        // Phase 80: in or out of the Marketing section.
-        items.push({
-          label: marketing ? "Move to Channels" : "Move to Marketing",
-          icon: marketing ? <HashIcon /> : <MarketingIcon size={16} aria-hidden="true" />,
-          onSelect: () => chat.updateChannel(c.channelId, { marketing: !marketing }),
-        });
-      }
     } else if (
       me &&
       !c.archived &&
@@ -1095,22 +1117,104 @@ export function Sidebar({
         onSelect: () => setEditing(c),
       });
     }
+    // Phase 85: the rest are choices of one thing each, a row apiece.
+    // Phase 53: your own order, a step at a time (phones have no drag).
+    const list = c.archived ? [] : orderedList(c);
+    const at = list.findIndex((x) => x.channelId === c.channelId);
+    const order: RowMenuChoice[] = [];
+    if (at > 0) {
+      order.push({
+        label: "Move up",
+        node: <ChevronUpIcon />,
+        onSelect: () => reorder(c.channelId, list[at - 1]!.channelId),
+      });
+    }
+    if (at >= 0 && at < list.length - 1) {
+      order.push({
+        label: "Move down",
+        node: <ChevronDownIcon />,
+        onSelect: () => reorder(c.channelId, list[at + 1]!.channelId),
+      });
+    }
+    if (order.length) items.push({ ...none, label: "Order", group: order });
+    const sectioned =
+      canEdit && !c.archived && c.channelId !== GENERAL_CHANNEL_ID && sectionOf(c) !== "externals";
+    if (sectioned) {
+      // Phase 84: its project's priority, a bubble everyone sees.
+      items.push({
+        ...none,
+        label: "Priority",
+        group: [
+          ...CHANNEL_PRIORITIES.map((p) => ({
+            label: `Priority: ${p.label}`,
+            node: <PriorityBubble priority={p.level} short />,
+            current: c.priority === p.level,
+            onSelect: () => chat.updateChannel(c.channelId, { priority: p.level }),
+          })),
+          ...(c.priority
+            ? [
+                {
+                  label: "No priority",
+                  node: <span aria-hidden="true">✕</span>,
+                  onSelect: () => chat.updateChannel(c.channelId, { priority: 0 }),
+                },
+              ]
+            : []),
+        ],
+      });
+    }
     // Phase 81: where its project stands (the dot after its name), for every
     // member of the channel, without leaving the list.
     if (me && !c.archived && canSetProjectStatus(c, me.userId, me.role)) {
       const current = projectStatusOf(c);
-      for (const status of PROJECT_STATUSES) {
-        if (status === current) continue;
-        items.push({
+      items.push({
+        ...none,
+        label: "Status",
+        group: PROJECT_STATUSES.map((status) => ({
           label: `Mark as ${PROJECT_STATUS_LABELS[status]}`,
-          icon: (
-            <span className="flex w-4 justify-center">
-              <ProjectStatusDot status={status} always />
-            </span>
-          ),
+          node: <ProjectStatusDot status={status} always />,
+          current: status === current,
           onSelect: () => chat.setProjectStatus(c.channelId, status),
-        });
-      }
+        })),
+      });
+    }
+    if (sectioned) {
+      // Phase 53 and 80: which section of the sidebar lists it (stored, so it
+      // sticks). A channel with externals stays under Externals whatever it's marked.
+      const info = isInformational(c);
+      const marketing = !!c.marketing;
+      items.push({
+        ...none,
+        label: "Section",
+        group: [
+          {
+            label: "Move to Channels",
+            node: <HashIcon />,
+            current: !info && !marketing,
+            onSelect: () =>
+              chat.updateChannel(
+                c.channelId,
+                marketing ? { marketing: false } : { informational: false },
+              ),
+          },
+          {
+            label: "Move to Knowledge",
+            node: <NewspaperIcon />,
+            current: info && !marketing,
+            onSelect: () =>
+              chat.updateChannel(
+                c.channelId,
+                marketing ? { marketing: false, informational: true } : { informational: true },
+              ),
+          },
+          {
+            label: "Move to Marketing",
+            node: <MarketingIcon size={16} aria-hidden="true" />,
+            current: marketing,
+            onSelect: () => chat.updateChannel(c.channelId, { marketing: true }),
+          },
+        ],
+      });
     }
     // Its creator or an admin; archived channels live under Archived already.
     if (me && !c.archived && canArchiveChannel(c, me.userId, me.role)) {

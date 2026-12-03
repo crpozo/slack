@@ -24,6 +24,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 
 ### Changed
 
+- **A shorter channel menu:** the ⋯ menu of a channel went from thirteen rows to eight. Its
+  order, priority, project status and sidebar section are now one row each, with their choices
+  side by side (arrows, the 1 · 2 · 3 bubbles, the status dots, the three sections) and the one
+  in effect lit. Pin, Edit, Archive and Delete stay as they were.
 - **AI News reads every source:** the daily analysis, its audio summary and "Pregunta a la
   IA" now also read the social sources' recent posts (Evolving AI on Instagram), alongside the
   feeds. A post counts as a story with its caption and link, credited as "Evolving AI
