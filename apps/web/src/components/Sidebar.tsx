@@ -178,36 +178,51 @@ interface RowMenuChoice {
   node: ReactNode;
   /** The one in effect now: shown lit, not a button. */
   current?: boolean;
+  /** A word next to the icon ("Standby"): the row then stacks under its name. */
+  text?: string;
   onSelect: () => void;
 }
 
-/** One row of a menu with a few choices side by side: the row's name, then its buttons. */
+/**
+ * One row of a menu with a few choices side by side: the row's name, then its
+ * buttons. Choices that carry a word are laid out under the name, sharing the
+ * width, so what each one is can be read without hovering.
+ */
 function MenuGroupRow({
   item,
   roomy = false,
   onDone,
 }: Readonly<{ item: RowMenuItem; roomy?: boolean; onDone: () => void }>) {
-  const size = roomy ? "h-10 min-w-10 px-2 text-base" : "h-7 min-w-7 px-1.5 text-sm";
+  const choices = item.group ?? [];
+  const worded = choices.some((c) => c.text);
+  const size = worded
+    ? `min-w-0 flex-1 gap-1 px-1.5 ${roomy ? "h-10 text-sm" : "h-7 text-xs"}`
+    : roomy
+      ? "h-10 min-w-10 px-2 text-base"
+      : "h-7 min-w-7 px-1.5 text-sm";
   return (
     <div
       role="group"
       aria-label={item.label}
-      className={`flex items-center justify-between gap-2 ${roomy ? "px-4 py-2" : "px-3 py-1"}`}
+      className={`flex gap-2 ${worded ? "flex-col" : "items-center justify-between"} ${
+        roomy ? "px-4 py-2" : "px-3 py-1"
+      }`}
       data-menu-group={item.label}
     >
       <span className={`text-ink-secondary ${roomy ? "text-base font-semibold" : "text-xs"}`}>
         {item.label}
       </span>
-      <span className="flex items-center gap-1">
-        {(item.group ?? []).map((choice) =>
+      <span className={`flex items-center gap-1 ${worded ? "w-full" : ""}`}>
+        {choices.map((choice) =>
           choice.current ? (
             <span
               key={choice.label}
               aria-current="true"
-              title={choice.label.replace(/^(Mark as|Move to|Priority:) /, "")}
-              className={`flex items-center justify-center rounded-md bg-primary/15 ring-1 ring-inset ring-primary/50 ${size}`}
+              title={`${choice.text ?? choice.label}: on now`}
+              className={`flex items-center justify-center rounded-md bg-primary/15 font-semibold text-ink ring-1 ring-inset ring-primary/50 ${size}`}
             >
               {choice.node}
+              {choice.text}
             </span>
           ) : (
             <button
@@ -220,9 +235,12 @@ function MenuGroupRow({
                 onDone();
                 choice.onSelect();
               }}
-              className={`flex items-center justify-center rounded-md text-ink hover:bg-surface-hover active:bg-surface-hover ${size}`}
+              className={`flex items-center justify-center rounded-md text-ink-secondary hover:bg-surface-hover hover:text-ink active:bg-surface-hover ${
+                worded ? "ring-1 ring-inset ring-white/10" : ""
+              } ${size}`}
             >
               {choice.node}
+              {choice.text}
             </button>
           ),
         )}
@@ -259,7 +277,7 @@ function RowMenu({ label, items }: Readonly<{ label: string; items: RowMenuItem[
           <div
             role="menu"
             aria-label={`Options for ${label}`}
-            className="glass-strong w-56 rounded-xl border border-white/10 p-1"
+            className="glass-strong w-80 max-w-[calc(100vw-1rem)] rounded-xl border border-white/10 p-1"
           >
             {items.map((item) =>
               item.group ? (
@@ -368,6 +386,7 @@ function NavItem({
         <span className="flex shrink-0 items-center justify-center">{icon}</span>
         {!compact && <span className="truncate">{label}</span>}
         {standby && <span className="sr-only">(standby)</span>}
+        {standby && <StandbyChip />}
         {!compact && <PriorityBubble priority={priority} />}
         {status && !compact && <ProjectStatusDot status={status} />}
         {pinned && !compact && (
@@ -430,6 +449,20 @@ const PRIORITY_TONE: Record<number, string> = {
   2: "bg-warning/20 text-warning ring-warning/40",
   3: "bg-sky/20 text-sky ring-sky/40",
 };
+
+/** Phase 86: a standby channel says so next to its name (the fade alone read as "nothing happened"). */
+function StandbyChip() {
+  return (
+    <span
+      aria-hidden="true"
+      title="Project status: Standby"
+      data-standby-chip
+      className="shrink-0 rounded-full px-1.5 py-px text-[10px] font-bold uppercase leading-4 tracking-wide text-ink-secondary ring-1 ring-inset ring-ink-secondary/50"
+    >
+      Standby
+    </span>
+  );
+}
 
 /** A channel's priority as a small coloured bubble ("First"); nothing without one. */
 function PriorityBubble({
@@ -627,6 +660,7 @@ function PhoneRow({
         <span className="flex h-9 w-9 shrink-0 items-center justify-center">{icon}</span>
         <span className="truncate">{label}</span>
         {standby && <span className="sr-only">(standby)</span>}
+        {standby && <StandbyChip />}
         <PriorityBubble priority={priority} />
         {status && <ProjectStatusDot status={status} className="h-2.5 w-2.5" />}
         {chip && (
@@ -1173,6 +1207,7 @@ export function Sidebar({
         group: PROJECT_STATUSES.map((status) => ({
           label: `Mark as ${PROJECT_STATUS_LABELS[status]}`,
           node: <ProjectStatusDot status={status} always />,
+          text: PROJECT_STATUS_LABELS[status],
           current: status === current,
           onSelect: () => chat.setProjectStatus(c.channelId, status),
         })),
@@ -1190,6 +1225,7 @@ export function Sidebar({
           {
             label: "Move to Channels",
             node: <HashIcon />,
+            text: "Channels",
             current: !info && !marketing,
             onSelect: () =>
               chat.updateChannel(
@@ -1200,6 +1236,7 @@ export function Sidebar({
           {
             label: "Move to Knowledge",
             node: <NewspaperIcon />,
+            text: "Knowledge",
             current: info && !marketing,
             onSelect: () =>
               chat.updateChannel(
@@ -1210,6 +1247,7 @@ export function Sidebar({
           {
             label: "Move to Marketing",
             node: <MarketingIcon size={16} aria-hidden="true" />,
+            text: "Marketing",
             current: marketing,
             onSelect: () => chat.updateChannel(c.channelId, { marketing: true }),
           },

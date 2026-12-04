@@ -24,6 +24,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 
 ### Changed
 
+- **Channel status you can see:** a channel on standby now carries a small **Standby** tag
+  next to its name (before, the row only faded, so choosing it looked like nothing happened).
+  In the channel's menu, the Status and Section choices are labelled with words (Active ·
+  Standby · Completed; Channels · Knowledge · Marketing) instead of bare dots and icons.
 - **A shorter channel menu:** the ⋯ menu of a channel went from thirteen rows to eight. Its
   order, priority, project status and sidebar section are now one row each, with their choices
   side by side (arrows, the 1 · 2 · 3 bubbles, the status dots, the three sections) and the one

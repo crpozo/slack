@@ -91,6 +91,11 @@ describe("a channel's project status in the sidebar (Phase 81)", () => {
     expect(link("ClinicAI").className).toContain("opacity-60");
     expect(within(row("ClinicAI")).queryByRole("img")).toBeNull();
     expect(link("ClinicAI").textContent).toContain("(standby)");
+    // Phase 86: and says so next to its name, so the change can be seen.
+    expect(row("ClinicAI").closest("li")!.querySelector("[data-standby-chip]")!.textContent).toBe(
+      "Standby",
+    );
+    expect(document.querySelectorAll("[data-standby-chip]")).toHaveLength(1);
     expect(dot("Paymerch Website")).toBe("completed");
     expect(
       within(row("Paymerch Website")).getByRole("img", { name: "Project status: Completed" }),
