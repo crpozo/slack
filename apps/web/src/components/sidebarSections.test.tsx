@@ -138,6 +138,37 @@ describe("a channel's project status in the sidebar (Phase 81)", () => {
   });
 });
 
+describe("a standby channel drops below the rest (Phase 87)", () => {
+  it("goes to the bottom of its section by itself, and back to its place when active again", () => {
+    const channelsList = () =>
+      within(screen.getByRole("heading", { name: "Channels" }).closest("section")!)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent ?? "");
+    const setStatus = (projectStatus: "standby" | "active") => {
+      cleanup();
+      useChat.setState((s) => ({
+        channels: s.channels.map((c) =>
+          c.channelId === "ch_general" ? { ...c, projectStatus } : c,
+        ),
+      }));
+      renderSidebar();
+    };
+    renderSidebar();
+    const before = channelsList();
+    // #general is on top of the list.
+    expect(before[0]).toContain("general");
+    setStatus("standby");
+    const after = channelsList();
+    expect(after.at(-1)).toContain("general");
+    // The others keep their order among themselves.
+    expect(after.slice(0, -1).map((t) => t.replace(/\s+/g, ""))).toEqual(
+      before.slice(1).map((t) => t.replace(/\s+/g, "")),
+    );
+    setStatus("active");
+    expect(channelsList()).toEqual(before);
+  });
+});
+
 describe("a standby channel that needs you isn't faded", () => {
   it("keeps full strength with unread messages", () => {
     useChat.setState((s) => ({

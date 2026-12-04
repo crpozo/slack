@@ -39,6 +39,7 @@ import {
   moveTo,
   orderByPreference,
   orderChannels,
+  standbyLast,
   orderDms,
   type DmEntry,
 } from "../lib/channels";
@@ -1008,9 +1009,12 @@ export function Sidebar({
   // Phase 53: in your own order once you've placed some (drag, or Move up/down).
   const namedChannels = useMemo(
     () =>
-      orderByPreference(
-        channels.filter((c) => c.type !== "dm" && !c.archived),
-        channelOrder,
+      // Phase 87: whatever the order, a channel on standby goes below the rest.
+      standbyLast(
+        orderByPreference(
+          channels.filter((c) => c.type !== "dm" && !c.archived),
+          channelOrder,
+        ),
       ),
     [channels, channelOrder],
   );

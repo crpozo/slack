@@ -272,6 +272,16 @@ export function orderByPreference(channels: Channel[], order: string[]): Channel
 }
 
 /**
+ * Channels on standby after the rest (Phase 87), each group in the order it
+ * came: a paused project drops to the bottom of its section by itself, and
+ * comes back to its place when it's active again.
+ */
+export function standbyLast<T extends Pick<Channel, "projectStatus">>(channels: T[]): T[] {
+  const paused = (c: T) => c.projectStatus === "standby";
+  return [...channels.filter((c) => !paused(c)), ...channels.filter(paused)];
+}
+
+/**
  * `ids` with `id` moved to where `target` is: just before it when moving up
  * the list, just after it when moving down (so dropping on a row puts the
  * channel in that row's place). Unchanged when either isn't there.

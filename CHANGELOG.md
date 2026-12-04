@@ -24,6 +24,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 
 ### Changed
 
+- **Standby channels drop to the bottom:** a channel put on standby moves below the rest of
+  its section by itself, whatever order you had, and goes back to its place when it's active
+  again.
 - **Channel status you can see:** a channel on standby now carries a small **Standby** tag
   next to its name (before, the row only faded, so choosing it looked like nothing happened).
   In the channel's menu, the Status and Section choices are labelled with words (Active ·
