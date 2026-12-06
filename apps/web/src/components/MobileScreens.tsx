@@ -9,6 +9,7 @@ import { loadRecents } from "../lib/recents";
 import { tasksApiConfigured } from "../lib/tasksApi";
 import { selectUnread, useChat, useNameOf } from "../store";
 import { useNotifications, useUnreadAlerts, type AppAlert } from "../store/notifications";
+import { useSeenAlerts } from "./NotificationBell";
 import { useTasks } from "../store/tasks";
 import { Avatar, StatusBadge } from "./Avatar";
 import { ChannelIcon } from "./ChannelIcon";
@@ -681,14 +682,15 @@ export function MobileScreen({
   );
 }
 
-/** The bell's list as a screen. Opening it marks everything read. */
+/**
+ * The bell's list as a screen. Opening it marks everything read, here and on
+ * your other devices (it used to take a tap on one of its rows).
+ */
 export function ActivityScreen() {
   const alerts = useNotifications((s) => s.alerts);
   const navigate = useNavigate();
-  const open = (alert: AppAlert) => {
-    useNotifications.getState().markAllRead();
-    void navigate(alert.url);
-  };
+  const fresh = useSeenAlerts(true);
+  const open = (alert: AppAlert) => void navigate(alert.url);
   return (
     <MobileScreen
       title="Activity"
@@ -720,7 +722,7 @@ export function ActivityScreen() {
                 <span className="min-w-0 flex-1">
                   <span className="flex items-baseline gap-2">
                     <span
-                      className={`truncate text-base text-ink ${alert.read ? "" : "font-semibold"}`}
+                      className={`truncate text-base text-ink ${fresh.has(alert.id) ? "font-semibold" : ""}`}
                     >
                       {alert.title}
                     </span>
@@ -730,11 +732,8 @@ export function ActivityScreen() {
                   </span>
                   <span className="line-clamp-2 text-sm text-ink-secondary">{alert.body}</span>
                 </span>
-                {!alert.read && (
-                  <span
-                    className="mt-2 h-2 w-2 shrink-0 rounded-full bg-error"
-                    aria-label="Unread"
-                  />
+                {fresh.has(alert.id) && (
+                  <span className="mt-2 h-2 w-2 shrink-0 rounded-full bg-error" aria-label="New" />
                 )}
               </button>
             </li>

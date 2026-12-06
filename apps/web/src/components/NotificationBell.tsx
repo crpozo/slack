@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { formatDay, formatTime } from "../lib/channels";
+import { chat } from "../lib/chat";
 import { useNotifications, useUnreadAlerts, type AppAlert } from "../store/notifications";
 import { BellIcon, CalendarIcon, KanbanIcon, MessageIcon } from "./icons";
 import { Popover } from "./Popover";
@@ -12,6 +13,38 @@ const KIND_ICON: Record<AppAlert["kind"], typeof BellIcon> = {
   calendar: CalendarIcon,
   music: BellIcon,
 };
+
+const NONE: ReadonlySet<string> = new Set();
+
+/**
+ * While the alerts are on screen (`open`), they are read: the ones there when
+ * it opens and any that arrive meanwhile, at once, so no badge outlives a
+ * look at the list (it used to wait for the list to be closed, or for one of
+ * its rows to be tapped). Returns the ids that were new, so the list can
+ * still tell them apart until it closes.
+ */
+export function useSeenAlerts(open: boolean): ReadonlySet<string> {
+  const [fresh, setFresh] = useState(NONE);
+  useEffect(() => {
+    if (!open) return;
+    const see = () => {
+      const ids = useNotifications
+        .getState()
+        .alerts.filter((a) => !a.read)
+        .map((a) => a.id);
+      if (ids.length === 0) return;
+      setFresh((seen) => new Set([...seen, ...ids]));
+      chat.markAlertsRead();
+    };
+    see();
+    const unsubscribe = useNotifications.subscribe(see);
+    return () => {
+      unsubscribe();
+      setFresh(NONE);
+    };
+  }, [open]);
+  return fresh;
+}
 
 /** Red dot for "you have unread alerts", e.g. on the phone's menu button. */
 export function UnreadAlertsDot() {
@@ -27,18 +60,17 @@ export function UnreadAlertsDot() {
 
 /**
  * Bell with a red unread count; opens the recent alerts (DMs, @mentions,
- * board activity). Opening it marks them read; a click jumps there.
+ * board activity). Opening it marks them read, here and on your other
+ * devices; a click jumps there.
  */
 export function NotificationBell({ className }: Readonly<{ className: string }>) {
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   const alerts = useNotifications((s) => s.alerts);
   const unread = useUnreadAlerts();
   const navigate = useNavigate();
+  const fresh = useSeenAlerts(!!anchor);
 
-  const close = () => {
-    setAnchor(null);
-    useNotifications.getState().markAllRead();
-  };
+  const close = () => setAnchor(null);
   const open = (alert: AppAlert) => {
     close();
     void navigate(alert.url);
@@ -57,7 +89,7 @@ export function NotificationBell({ className }: Readonly<{ className: string }>)
       >
         <BellIcon />
         {unread > 0 && (
-          <span className="absolute -right-1 -top-1 min-w-[1.1rem] rounded-full bg-error px-1 text-center text-[10px] font-semibold leading-[1.1rem] text-white">
+          <span className="absolute -right-1 -top-1 min-w-[1.1rem] [@media(pointer:coarse)]:right-0.5 [@media(pointer:coarse)]:top-0.5 rounded-full bg-error px-1 text-center text-[10px] font-semibold leading-[1.1rem] text-white">
             {unread > 9 ? "9+" : unread}
           </span>
         )}
@@ -102,7 +134,7 @@ export function NotificationBell({ className }: Readonly<{ className: string }>)
                         <span className="min-w-0 flex-1">
                           <span className="flex items-baseline gap-2">
                             <span
-                              className={`truncate text-sm text-ink ${alert.read ? "" : "font-semibold"}`}
+                              className={`truncate text-sm text-ink ${fresh.has(alert.id) ? "font-semibold" : ""}`}
                             >
                               {alert.title}
                             </span>
@@ -116,10 +148,10 @@ export function NotificationBell({ className }: Readonly<{ className: string }>)
                             {alert.body}
                           </span>
                         </span>
-                        {!alert.read && (
+                        {fresh.has(alert.id) && (
                           <span
                             className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-error"
-                            aria-label="Unread"
+                            aria-label="New"
                           />
                         )}
                       </button>

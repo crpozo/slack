@@ -197,9 +197,9 @@ function MenuGroupRow({
   const choices = item.group ?? [];
   const worded = choices.some((c) => c.text);
   const size = worded
-    ? `min-w-0 flex-1 gap-1 px-1.5 ${roomy ? "h-10 text-sm" : "h-7 text-xs"}`
+    ? `min-w-0 flex-1 gap-1 px-1.5 ${roomy ? "h-11 text-sm" : "h-7 text-xs"}`
     : roomy
-      ? "h-10 min-w-10 px-2 text-base"
+      ? "h-11 min-w-11 px-2 text-base"
       : "h-7 min-w-7 px-1.5 text-sm";
   return (
     <div
@@ -267,7 +267,7 @@ function RowMenu({ label, items }: Readonly<{ label: string; items: RowMenuItem[
         data-row-menu
         aria-expanded={!!anchor}
         onClick={(e) => setAnchor(anchor ? null : e.currentTarget)}
-        className={`absolute right-1 top-1/2 -translate-y-1/2 rounded-md p-1 text-ink-secondary hover:bg-surface-hover hover:text-ink focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100 ${
+        className={`touch-target absolute right-1 top-1/2 inline-flex -translate-y-1/2 items-center justify-center rounded-md p-1 text-ink-secondary hover:bg-surface-hover hover:text-ink focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100 ${
           anchor ? "opacity-100" : "opacity-0"
         }`}
       >
@@ -380,9 +380,9 @@ function NavItem({
         title={title ?? (compact ? label : undefined)}
         aria-label={compact ? label : undefined}
         aria-current={active ? "page" : undefined}
-        className={`relative flex w-full items-center gap-2 rounded-md text-left text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+        className={`touch-target relative flex w-full items-center gap-2 rounded-md text-left text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
           compact ? "h-10 justify-center px-0" : "px-2 py-1.5"
-        } ${menu?.length && !compact ? "pr-8" : ""} ${tone} ${faded ? STANDBY_FADE : ""}`}
+        } ${menu?.length && !compact ? "pr-8 [@media(pointer:coarse)]:pr-12" : ""} ${tone} ${faded ? STANDBY_FADE : ""}`}
       >
         <span className="flex shrink-0 items-center justify-center">{icon}</span>
         {!compact && <span className="truncate">{label}</span>}
@@ -418,7 +418,7 @@ function ExternalNavItem({
         rel="noopener noreferrer"
         title={compact ? label : `${label} (opens in a new tab)`}
         aria-label={compact ? label : undefined}
-        className={`flex w-full items-center gap-2 rounded-md text-left text-sm text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink ${
+        className={`touch-target flex w-full items-center gap-2 rounded-md text-left text-sm text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink ${
           compact ? "h-10 justify-center px-0" : "px-2 py-1.5"
         }`}
       >
@@ -507,7 +507,7 @@ function Section({
             onClick={toggle.onToggle}
             aria-expanded={toggle.open}
             title={toggle.label}
-            className="flex w-full items-center justify-between rounded-md px-4 py-1 text-left text-xs font-semibold uppercase tracking-wide text-ink-secondary hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            className="touch-target flex w-full items-center justify-between rounded-md px-4 py-1 text-left text-xs font-semibold uppercase tracking-wide text-ink-secondary hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
           >
             <span>{title}</span>
             <ChevronDownIcon
@@ -1279,7 +1279,8 @@ export function Sidebar({
     return items;
   }
 
-  const iconButton = "rounded-md p-1.5 text-ink-secondary hover:bg-surface-hover hover:text-ink";
+  const iconButton =
+    "touch-target inline-flex items-center justify-center rounded-md p-1.5 text-ink-secondary hover:bg-surface-hover hover:text-ink";
   /** Hover text: private, or (Phase 55) shared with people outside MindfulTech. */
   const channelTitle = (c: Channel) =>
     hasExternals(c, users)
@@ -1616,7 +1617,7 @@ export function Sidebar({
             className={
               compact
                 ? iconButton
-                : "flex w-full items-center gap-2 rounded-md border border-white/10 bg-white/5 px-2.5 py-1.5 text-sm text-ink-secondary hover:border-primary"
+                : "touch-target flex w-full items-center gap-2 rounded-md border border-white/10 bg-white/5 px-2.5 py-1.5 text-sm text-ink-secondary hover:border-primary"
             }
           >
             <SearchIcon />

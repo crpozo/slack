@@ -967,11 +967,23 @@ export const UserOrderActionSchema = z.object({
   channelOrder: z.array(channelId).max(MAX_ORDERED_CHANNELS),
 });
 
+/**
+ * The caller has seen the alerts behind their bell (opened it, or the Activity
+ * screen on a phone). Alerts are kept per device, so nothing is stored: the
+ * server only tells the caller's other devices (`notifications.read`), whose
+ * bells clear without a reload.
+ */
+export const UserAlertsReadActionSchema = z.object({
+  action: z.literal("user"),
+  op: z.literal("alerts_read"),
+});
+
 export const UserActionSchema = z.discriminatedUnion("op", [
   UserListActionSchema,
   UserUpdateActionSchema,
   UserPinActionSchema,
   UserOrderActionSchema,
+  UserAlertsReadActionSchema,
 ]);
 
 /** A single emoji (possibly a multi-code-point sequence): no whitespace or control chars. */
@@ -1412,6 +1424,14 @@ export interface ChannelReadEvent {
   at: number;
 }
 
+/**
+ * You read your bell's alerts on another device: this one's bell clears too.
+ * Sent only to the reader's own other connections.
+ */
+export interface NotificationsReadEvent {
+  type: "notifications.read";
+}
+
 /** `userId` is typing in `channelId` (sent at most every few seconds; nothing is stored). */
 export interface UserTypingEvent {
   type: "user.typing";
@@ -1674,6 +1694,7 @@ export type ServerEvent =
   | MessagePinnedEvent
   | MessageThreadUpdatedEvent
   | ChannelReadEvent
+  | NotificationsReadEvent
   | UserTypingEvent
   | HistoryPageEvent
   | ChannelListEvent

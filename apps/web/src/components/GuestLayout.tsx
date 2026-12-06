@@ -29,7 +29,8 @@ const PasswordModal = lazy(() =>
   })),
 );
 
-const iconButton = "rounded-md p-1.5 text-ink-secondary hover:bg-surface-hover hover:text-ink";
+const iconButton =
+  "touch-target inline-flex items-center justify-center rounded-md p-1.5 text-ink-secondary hover:bg-surface-hover hover:text-ink";
 
 /**
  * Where a guest goes: their boards and (Phase 55) the private channels they
@@ -287,7 +288,7 @@ export function GuestLayout({ wsUrl }: Readonly<{ wsUrl: string }>) {
               aria-label="Close"
               onClick={() => setNavOpen(false)}
             />
-            <div className="relative flex w-72 max-w-[85vw] flex-col overflow-y-auto bg-surface-sidebar pt-[env(safe-area-inset-top)]">
+            <div className="relative flex w-72 max-w-[85vw] flex-col overflow-y-auto bg-surface-sidebar pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pt-[env(safe-area-inset-top)]">
               <div className="flex items-center justify-between px-4 pt-3">
                 <p className="font-semibold text-ink">MindfulTech</p>
                 <button

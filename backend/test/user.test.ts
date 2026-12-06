@@ -123,6 +123,22 @@ describe("user: pins and guests", () => {
     ]);
   });
 
+  it("alerts_read tells the caller's other devices their bell was read, and nobody else", async () => {
+    ddbMock.on(ScanCommand, { TableName: "slack-test-connections" }).resolves({
+      Items: [
+        { connectionId: "conn-alice", userId: ALICE.userId },
+        { connectionId: "conn-alice-phone", userId: ALICE.userId },
+        { connectionId: "conn-bob", userId: BOB.userId },
+      ],
+    });
+    const result = await handler(wsEvent("user", { action: "user", op: "alerts_read" }));
+    expect(result).toEqual({ statusCode: 200 });
+    // Not the device that read them (it already knows), not Bob.
+    expect(sentEvents()).toEqual([["conn-alice-phone", { type: "notifications.read" }]]);
+    // Alerts live on each device: nothing is stored.
+    expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(0);
+  });
+
   it("order saves the caller's own channel order (no duplicates) and syncs their tabs", async () => {
     ddbMock.on(GetCommand, { TableName: "slack-test-users" }).resolves({
       Item: { pinned: ["dm_x"] },

@@ -2,6 +2,7 @@
 import type { Channel } from "@mindfultech/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useChat } from "../store";
+import { useNotifications } from "../store/notifications";
 
 /** A WebSocket client that records what is sent and lets the test play server events. */
 const fake = vi.hoisted(() => {
@@ -135,5 +136,28 @@ describe("channels live, without a reload", () => {
     fake.emit("channel.updated", { channel: row("ch_team", "Team", { projectStatus: "standby" }) });
     fake.emit("error", { code: "BAD_REQUEST" });
     expect(sentOp("list")).toHaveLength(1);
+  });
+});
+
+describe("the bell, read on another device", () => {
+  const alert = { kind: "task", title: "Website", body: "moved", url: "/app/tasks/b_1" } as const;
+  const unread = () => useNotifications.getState().alerts.filter((a) => !a.read).length;
+
+  it("clears here on `notifications.read`, without answering the server", () => {
+    useNotifications.getState().load(null);
+    useNotifications.getState().add(alert);
+    useNotifications.getState().add(alert);
+    fake.emit("notifications.read", {});
+    expect(unread()).toBe(0);
+    expect(sentOp("alerts_read")).toEqual([]);
+  });
+
+  it("read here: at once on this device, and the server is told once", () => {
+    useNotifications.getState().load(null);
+    useNotifications.getState().add(alert);
+    chat.markAlertsRead();
+    expect(unread()).toBe(0);
+    chat.markAlertsRead(); // nothing left to read
+    expect(sentOp("alerts_read")).toHaveLength(1);
   });
 });

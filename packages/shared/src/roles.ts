@@ -48,6 +48,8 @@ const GUEST_CHAT_EVENTS: ReadonlySet<string> = new Set([
   "channel.updated",
   "channel.deleted",
   "channel.read",
+  // Their own bell, read on another of their devices.
+  "notifications.read",
   "message.new",
   "message.updated",
   "message.deleted",

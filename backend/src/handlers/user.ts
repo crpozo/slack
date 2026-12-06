@@ -148,7 +148,23 @@ async function order(action: Extract<UserAction, { op: "order" }>, caller: Calle
   return ok();
 }
 
-/** `user`: list the directory, update your own display name, pin a conversation, or order your channels. */
+/**
+ * The caller saw their bell's alerts on this device: their other devices'
+ * bells clear (`notifications.read`). Nothing is stored (alerts live on each
+ * device), and nobody else is told.
+ */
+async function alertsRead(caller: Caller) {
+  const others = (await listConnections()).filter(
+    (c) => c.userId === caller.userId && c.connectionId !== caller.connectionId,
+  );
+  await deliver(others, () => ({ type: "notifications.read" }));
+  return ok();
+}
+
+/**
+ * `user`: list the directory, update your own display name, pin a conversation,
+ * order your channels, or tell your other devices you have seen your alerts.
+ */
 export const handler = wsHandler(async (event, caller) => {
   const parsed = parseAction(UserActionSchema, event.body);
   if (!parsed.success) return badRequest(caller.connectionId, parsed.error);
@@ -162,5 +178,7 @@ export const handler = wsHandler(async (event, caller) => {
       return pin(action, caller);
     case "order":
       return order(action, caller);
+    case "alerts_read":
+      return alertsRead(caller);
   }
 });

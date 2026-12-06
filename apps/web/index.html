@@ -2,10 +2,12 @@
 <html lang="en" class="dark">
   <head>
     <meta charset="UTF-8" />
-    <!-- viewport-fit=cover: draw under the iPhone notch/home bar; safe-area padding keeps controls clear. -->
+    <!-- viewport-fit=cover: draw under the notch or punch-hole camera and the gesture bar;
+         safe-area padding keeps controls clear (without it every env(safe-area-inset-*) is 0).
+         maximum-scale / user-scalable: no accidental zoom when tapping buttons quickly. -->
     <meta
       name="viewport"
-      content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"
+      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=0, viewport-fit=cover, interactive-widget=resizes-content"
     />
     <meta name="theme-color" content="#1A1D21" />
     <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png?v=b0ae91fbc6" />
