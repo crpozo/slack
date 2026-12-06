@@ -663,3 +663,15 @@ html.light .glass-strong {
     animation-duration: 1.6s;
   }
 }
+
+/* Touch screens (a finger, not a mouse): whatever a control looks like, at
+   least 44 by 44 px to hit. Nothing changes with a mouse, so the desktop
+   sidebar keeps its density. */
+@layer utilities {
+  @media (pointer: coarse) {
+    .touch-target {
+      min-height: 44px;
+      min-width: 44px;
+    }
+  }
+}

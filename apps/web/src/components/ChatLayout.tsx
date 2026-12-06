@@ -654,7 +654,7 @@ export function ChatLayout({ wsUrl }: Readonly<{ wsUrl: string }>) {
       )}
       <aside
         style={drawerStyle}
-        className={`glass fixed inset-y-0 left-0 z-40 w-72 max-w-[85vw] border-r border-white/10 pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)] md:relative md:p-0 md:z-20 md:max-w-none md:shrink-0 md:translate-x-0 ${
+        className={`glass fixed inset-y-0 left-0 z-40 w-72 max-w-[85vw] border-r border-white/10 pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pt-[env(safe-area-inset-top)] md:relative md:p-0 md:z-20 md:max-w-none md:shrink-0 md:translate-x-0 ${
           resizing ? "" : "transition-[transform,width] duration-200"
         } ${sidebarOpen ? "translate-x-0" : "-translate-x-full"} ${
           // Nothing in the drawer is a hit target while it slides under the finger.

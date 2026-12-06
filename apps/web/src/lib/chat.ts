@@ -305,6 +305,8 @@ class ChatController {
           if (!store().unread[channelId]) useNotifications.getState().markChannelRead(channelId);
         }
       }),
+      // You opened the bell on another device: this one's badge goes too.
+      client.on("notifications.read", () => useNotifications.getState().markAllRead()),
       client.on("user.typing", ({ channelId, userId }) => {
         const s = store();
         if (userId === s.me?.userId) return;
@@ -922,6 +924,19 @@ class ChatController {
     }
     s.setPinned(pinned ? [channelId, ...rest] : rest);
     this.client?.send("user", { op: "pin", channelId, pinned });
+  }
+
+  /**
+   * The bell's alerts were seen on this device (the bell or the Activity
+   * screen was opened). Read here at once, without waiting for anything: the
+   * badge goes the moment they are looked at. Then your other devices are
+   * told (`notifications.read`), so their bells clear too.
+   */
+  markAlertsRead(): void {
+    const alerts = useNotifications.getState();
+    if (!alerts.alerts.some((a) => !a.read)) return;
+    alerts.markAllRead();
+    this.client?.send("user", { op: "alerts_read" });
   }
 
   /**
