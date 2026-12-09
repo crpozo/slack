@@ -247,23 +247,29 @@ export function saveSkinTone(tone: number): void {
   }
 }
 
+/** How many reactions the bar next to a message offers (Phase 88): three, then the picker. */
+export const QUICK_REACTIONS_SHOWN = 3;
+
 let quickCache: string[] | null = null;
 
 /**
- * The reactions offered next to a message: the ones this person uses most
- * (from the picker and from this bar), then the usual six to fill the row.
- * The same emoji with or without its variation selector is one.
+ * The reactions offered for a message: the ones this person uses most (from
+ * the picker and from the bar), then the usual ones to fill the row. The same
+ * emoji with or without its variation selector is one. The bar next to a
+ * message shows `QUICK_REACTIONS_SHOWN` of them; the right-click menu, which
+ * has the room, all six.
  */
-export function quickReactions(): string[] {
-  if (quickCache) return quickCache;
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const emoji of [...frequentEmojis(), ...QUICK_REACTIONS]) {
-    if (seen.has(bare(emoji))) continue;
-    seen.add(bare(emoji));
-    out.push(emoji);
-    if (out.length === QUICK_REACTIONS.length) break;
+export function quickReactions(limit: number = QUICK_REACTIONS.length): string[] {
+  if (!quickCache) {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const emoji of [...frequentEmojis(), ...QUICK_REACTIONS]) {
+      if (seen.has(bare(emoji))) continue;
+      seen.add(bare(emoji));
+      out.push(emoji);
+      if (out.length === QUICK_REACTIONS.length) break;
+    }
+    quickCache = out;
   }
-  quickCache = out;
-  return out;
+  return quickCache.slice(0, limit);
 }

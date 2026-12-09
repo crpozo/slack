@@ -24,6 +24,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 
 ### Changed
 
+- **Three quick reactions:** the bar next to a message offers your three most used reactions
+  (it had six); the rest are in the picker, and the right-click menu still shows six.
 - **Standby channels drop to the bottom:** a channel put on standby moves below the rest of
   its section by itself, whatever order you had, and goes back to its place when it's active
   again.
@@ -90,6 +92,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 
 ### Added
 
+- **Code in a message copies in one click:** a message that reads as code (pasted terminal
+  output, JSON, a snippet) now shows as a code block, monospace with its indentation kept,
+  without typing the `fences; and it gets a copy button in its corner, as does any message
+with a` block. One click puts the code on the clipboard.
 - **Project priority on channels:** a channel can be marked **First**, **Second** or **Third**
   from its ⋯ menu; a small coloured bubble (red, amber, blue) shows after its name in the
   sidebar and on the phone, for everyone. **No priority** takes it off.

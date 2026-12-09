@@ -16,10 +16,11 @@ import { chat } from "../lib/chat";
 import { secretParts } from "../lib/credentials";
 import { outbox } from "../lib/outbox";
 import { formatDay, formatTime, seenByLine } from "../lib/channels";
-import { countEmoji, quickReactions } from "../lib/emoji";
+import { countEmoji, QUICK_REACTIONS_SHOWN, quickReactions } from "../lib/emoji";
 import type { MenuContext } from "../lib/contextMenu";
 import { useMessageGestures } from "../lib/gestures";
-import { renderMessageMarkdown, type MentionMarks } from "../lib/markdown";
+import { copyableCode, looksLikeCode } from "../lib/codeDetect";
+import { escapeHtml, renderMessageMarkdown, type MentionMarks } from "../lib/markdown";
 import { previewLinkIn } from "../lib/linkPreview";
 import { LinkPreviewCard } from "./LinkPreviewCard";
 import { handlesOf } from "../lib/mentions";
@@ -147,7 +148,7 @@ function MessageActions({
       aria-label="Message actions"
       className={`absolute -top-4 right-4 z-10 items-center gap-0.5 rounded-lg glass-strong border border-white/10 p-0.5 ${visibility}`}
     >
-      {quickReactions().map((emoji) => (
+      {quickReactions(QUICK_REACTIONS_SHOWN).map((emoji) => (
         <button
           key={emoji}
           type="button"
@@ -315,6 +316,37 @@ function CopyButton({ value, what }: Readonly<{ value: string; what: string }>) 
       aria-label={`Copy ${what.toLowerCase()}`}
       title={`Copy ${what.toLowerCase()}`}
       data-copy={what}
+    >
+      {copied ? <CheckIcon className="text-success" /> : <CopyIcon />}
+    </button>
+  );
+}
+
+/**
+ * Copies a message's code in one click (Phase 88): in the corner of the
+ * bubble, there on hover with a mouse and always on touch screens, with a tick
+ * for a moment once it's on the clipboard.
+ */
+function CopyCodeButton({ code }: Readonly<{ code: string }>) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const t = setTimeout(() => setCopied(false), 1500);
+    return () => clearTimeout(t);
+  }, [copied]);
+  return (
+    <button
+      type="button"
+      onClick={() =>
+        void navigator.clipboard?.writeText(code).then(
+          () => setCopied(true),
+          () => useChat.getState().showToast("Couldn't copy"),
+        )
+      }
+      aria-label={copied ? "Copied" : "Copy code"}
+      title={copied ? "Copied" : "Copy code"}
+      data-copy-code
+      className="absolute right-2 top-2.5 flex h-7 w-7 items-center justify-center rounded-md border border-white/10 bg-surface text-ink-secondary opacity-0 shadow transition-opacity hover:text-ink focus-visible:opacity-100 group-hover/code:opacity-100 [@media(hover:none)]:opacity-100"
     >
       {copied ? <CheckIcon className="text-success" /> : <CopyIcon />}
     </button>
@@ -560,8 +592,19 @@ export const MessageItem = memo(function MessageItem({
 }: Readonly<MessageItemProps>) {
   const mentionMarks = useMentionMarks();
   // Phase 56: Markdown (a pasted doc, README or AI answer) renders formatted.
+  // Phase 88: a message that is code (pasted terminal output, JSON, a snippet)
+  // shows as a code block, its spaces kept, and gets a copy button; so does one
+  // with ``` blocks.
+  const code = useMemo(
+    () =>
+      message.isSecret || message.kind || message.deletedAt ? null : copyableCode(message.text),
+    [message.text, message.isSecret, message.kind, message.deletedAt],
+  );
   const { html, rich } = useMemo(
-    () => renderMessageMarkdown(message.text, mentionMarks),
+    () =>
+      looksLikeCode(message.text)
+        ? { html: `<pre><code>${escapeHtml(message.text.trim())}</code></pre>`, rich: false }
+        : renderMessageMarkdown(message.text, mentionMarks),
     [message.text, mentionMarks],
   );
   // Phase 33: YouTube links get a click-to-play player under the text (never for secrets or cards).
@@ -750,15 +793,20 @@ export const MessageItem = memo(function MessageItem({
 
           {message.text && !message.isSecret && !message.kind && (
             <div
-              className={`md mt-0.5 inline-block max-w-full break-words rounded-2xl rounded-tl-sm text-sm leading-relaxed text-ink ${
-                rich ? "md-notes md-rich px-4 py-3" : "px-3 py-1.5"
-              } ${mine ? "bg-primary/15" : "bg-surface-sidebar"} ${
-                message.status === "failed" ? "ring-1 ring-error" : ""
-              }`}
-              data-rich={rich || undefined}
-              // Safe: renderMarkdown escapes all HTML before adding its own tags.
-              dangerouslySetInnerHTML={{ __html: html }}
-            />
+              className={code === null ? "contents" : "group/code relative inline-block max-w-full"}
+            >
+              <div
+                className={`md mt-0.5 inline-block max-w-full break-words rounded-2xl rounded-tl-sm text-sm leading-relaxed text-ink ${
+                  rich ? "md-notes md-rich px-4 py-3" : "px-3 py-1.5"
+                } ${mine ? "bg-primary/15" : "bg-surface-sidebar"} ${
+                  message.status === "failed" ? "ring-1 ring-error" : ""
+                }`}
+                data-rich={rich || undefined}
+                // Safe: renderMarkdown escapes all HTML before adding its own tags.
+                dangerouslySetInnerHTML={{ __html: html }}
+              />
+              {code !== null && <CopyCodeButton code={code} />}
+            </div>
           )}
 
           {videos.map((video) => (

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from "vitest";
-import { countEmoji, QUICK_REACTIONS, quickReactions } from "./emoji";
+import { countEmoji, QUICK_REACTIONS, QUICK_REACTIONS_SHOWN, quickReactions } from "./emoji";
 
 describe("the quick reactions next to a message", () => {
   beforeEach(() => {
@@ -27,5 +27,12 @@ describe("the quick reactions next to a message", () => {
     // 👍 from the picker and the default 👍️ (with its variation selector) are one.
     expect(row.filter((e) => e.replace(/️/g, "") === "👍")).toHaveLength(1);
     expect(row).toContain("❤️");
+  });
+
+  it("the bar next to a message offers three: the person's top ones", () => {
+    for (let i = 0; i < 3; i++) countEmoji("🚀");
+    countEmoji("🔥");
+    expect(QUICK_REACTIONS_SHOWN).toBe(3);
+    expect(quickReactions(QUICK_REACTIONS_SHOWN)).toEqual(["🚀", "🔥", QUICK_REACTIONS[0]]);
   });
 });
