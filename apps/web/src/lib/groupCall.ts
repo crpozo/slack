@@ -14,6 +14,7 @@ import { create } from "zustand";
 import { formatCallDuration } from "./call";
 import { getUserMediaWithFallback, mediaErrorText } from "./media";
 import { PeerLink, type LinkSignal, type LinkState } from "./peerLink";
+import { mixScreenAudio, SCREEN_CAPTURE, type ScreenAudio } from "./screenAudio";
 import type { DistributiveOmit } from "./ws";
 
 // ---------------------------------------------------------------------------
@@ -118,6 +119,8 @@ interface RoomSession {
   mic: MediaStreamTrack | null;
   camera: MediaStreamTrack | null;
   screen: MediaStreamTrack | null;
+  /** The shared screen's sound mixed with the microphone, sent in its place while sharing. */
+  screenAudio: ScreenAudio | null;
   links: Map<string, PeerLink>;
   /** Their candidates that arrived before their offer. */
   pendingIce: Map<string, RTCIceCandidateInit[]>;
@@ -187,6 +190,7 @@ export class GroupCallManager {
       mic: null,
       camera: null,
       screen: null,
+      screenAudio: null,
       links: new Map(),
       pendingIce: new Map(),
       joinTimer: undefined,
@@ -306,17 +310,19 @@ export class GroupCallManager {
       return;
     }
     let track: MediaStreamTrack | undefined;
+    let sound: MediaStreamTrack | undefined;
     try {
-      const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      const stream = await navigator.mediaDevices.getDisplayMedia(SCREEN_CAPTURE);
       track = stream.getVideoTracks()[0];
+      sound = stream.getAudioTracks()[0];
     } catch (err) {
       if (err instanceof DOMException && err.name === "NotAllowedError") return;
       this.deps?.notify(mediaErrorText(err, "screen"));
       return;
     }
-    if (!track) return;
-    if (this.session !== session) {
-      track.stop();
+    if (!track || this.session !== session) {
+      track?.stop();
+      sound?.stop();
       return;
     }
     track.contentHint = "detail";
@@ -325,6 +331,12 @@ export class GroupCallManager {
     });
     session.screen = track;
     await this.replaceEverywhere("screen", track);
+    if (sound) {
+      // Its sound goes out with the microphone, on the one audio track of each pair.
+      session.screenAudio = mixScreenAudio(session.mic, sound);
+      if (session.screenAudio) await this.replaceEverywhere("audio", session.screenAudio.track);
+      else sound.stop();
+    }
     this.broadcastState();
     this.publish();
   }
@@ -505,7 +517,11 @@ export class GroupCallManager {
       peerId,
       polite: me > peerId,
       media: session.media,
-      tracks: () => ({ mic: session.mic, camera: session.camera, screen: session.screen }),
+      tracks: () => ({
+        mic: session.screenAudio?.track ?? session.mic,
+        camera: session.camera,
+        screen: session.screen,
+      }),
       send: (signal: LinkSignal, key?: string) => {
         if (!session.roomId || this.session !== session) return;
         this.deps?.send(
@@ -540,7 +556,10 @@ export class GroupCallManager {
     if (publish) this.publish();
   }
 
-  private async replaceEverywhere(kind: "camera" | "screen", track: MediaStreamTrack | null) {
+  private async replaceEverywhere(
+    kind: "audio" | "camera" | "screen",
+    track: MediaStreamTrack | null,
+  ) {
     const session = this.session;
     if (!session) return;
     await Promise.all([...session.links.values()].map((l) => l.replaceTrack(kind, track)));
@@ -550,6 +569,13 @@ export class GroupCallManager {
     session.screen?.stop();
     session.screen = null;
     await this.replaceEverywhere("screen", null);
+    if (session.screenAudio) {
+      // Back to the microphone alone.
+      const mix = session.screenAudio;
+      session.screenAudio = null;
+      await this.replaceEverywhere("audio", session.mic);
+      mix.close();
+    }
     if (this.session !== session) return;
     this.broadcastState();
     this.publish();
@@ -572,6 +598,7 @@ export class GroupCallManager {
     clearTimeout(session.joinTimer);
     session.links.forEach((l) => l.close());
     for (const track of [session.mic, session.camera, session.screen]) track?.stop();
+    session.screenAudio?.close();
     this.publish();
     if (notice) this.deps?.notify(notice);
   }

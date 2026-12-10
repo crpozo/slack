@@ -20,6 +20,7 @@ import {
 } from "./media";
 import { CallRecorder, type CallRecording } from "./callRecorder";
 import { VoiceClipRecorder, type NotesClip } from "./clipRecorder";
+import { mixScreenAudio, SCREEN_CAPTURE, type ScreenAudio } from "./screenAudio";
 import { startRinging, stopRinging } from "./sounds";
 import type { DistributiveOmit } from "./ws";
 
@@ -208,6 +209,8 @@ interface Session {
    * handed over by the desktop app's call window, which owns its capture.
    */
   screenOwned: boolean;
+  /** The shared screen's sound mixed with the microphone, sent in its place while sharing. */
+  screenAudio: ScreenAudio | null;
   audioSender: RTCRtpSender | null;
   videoSender: RTCRtpSender | null;
   screenSender: RTCRtpSender | null;
@@ -574,21 +577,23 @@ export class CallManager {
       return;
     }
     let track: MediaStreamTrack | undefined;
+    let sound: MediaStreamTrack | undefined;
     try {
-      const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      const stream = await navigator.mediaDevices.getDisplayMedia(SCREEN_CAPTURE);
       track = stream.getVideoTracks()[0];
+      sound = stream.getAudioTracks()[0];
     } catch (err) {
       // Closing the browser's picker is not an error worth a toast.
       if (err instanceof DOMException && err.name === "NotAllowedError") return;
       this.deps?.notify(mediaErrorText(err, "screen"));
       return;
     }
-    if (!track) return;
-    if (!this.isCurrent(session)) {
-      track.stop();
+    if (!track || !this.isCurrent(session)) {
+      track?.stop();
+      sound?.stop();
       return;
     }
-    await this.startScreenShare(session, track, true);
+    await this.startScreenShare(session, track, true, sound);
   }
 
   /**
@@ -619,8 +624,12 @@ export class CallManager {
     session: Session,
     track: MediaStreamTrack,
     owned: boolean,
+    sound?: MediaStreamTrack,
   ): Promise<void> {
-    if (!session.screenSender) return;
+    if (!session.screenSender) {
+      sound?.stop();
+      return;
+    }
     track.contentHint = "detail";
     // The browser's own "Stop sharing" button ends the track.
     track.addEventListener("ended", () => {
@@ -629,6 +638,12 @@ export class CallManager {
     session.screen = track;
     session.screenOwned = owned;
     await session.screenSender.replaceTrack(track);
+    if (sound) {
+      // Its sound goes out with the microphone, on the call's one audio track.
+      session.screenAudio = mixScreenAudio(session.mic, sound);
+      if (session.screenAudio) await session.audioSender?.replaceTrack(session.screenAudio.track);
+      else sound.stop();
+    }
     this.publish();
     this.sendMediaState(session);
   }
@@ -670,7 +685,9 @@ export class CallManager {
     }
     if (kind === "audio") {
       track.enabled = current.enabled; // keep muted calls muted
-      await session.audioSender?.replaceTrack(track);
+      // While a screen is shared with its sound, the microphone goes out through the mix.
+      if (session.screenAudio) session.screenAudio.setMic(track);
+      else await session.audioSender?.replaceTrack(track);
       session.mic = track;
       this.syncRecorder(session); // record the new microphone
     } else {
@@ -841,6 +858,7 @@ export class CallManager {
       camera: null,
       screen: null,
       screenOwned: false,
+      screenAudio: null,
       audioSender: null,
       videoSender: null,
       screenSender: null,
@@ -1243,6 +1261,13 @@ export class CallManager {
     session.screen = null;
     session.screenOwned = false;
     await session.screenSender?.replaceTrack(null);
+    if (session.screenAudio) {
+      // Back to the microphone alone.
+      const mix = session.screenAudio;
+      session.screenAudio = null;
+      await session.audioSender?.replaceTrack(session.mic);
+      mix.close();
+    }
     if (!this.isCurrent(session)) return;
     this.publish();
     this.sendMediaState(session);
@@ -1316,6 +1341,7 @@ export class CallManager {
     clearTimeout(session.graceTimer);
     this.clearReconnect(session);
     for (const track of [session.mic, session.camera, session.screen]) track?.stop();
+    session.screenAudio?.close();
     session.control?.close();
     session.pc?.close();
     useCall.setState({ call: null });

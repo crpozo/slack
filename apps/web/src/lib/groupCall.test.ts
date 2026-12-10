@@ -341,6 +341,42 @@ describe("the mesh", () => {
     expect(useGroupCall.getState().call?.peers.map((p) => p.userId)).toEqual(["u-luis"]);
   });
 
+  it("a shared screen's sound goes out with the microphone, and stops with the share", async () => {
+    const { manager } = await seated(["u-ana", "u-luis"]);
+    const mixed = new FakeTrack("audio");
+    const sound = new FakeTrack("audio");
+    vi.stubGlobal(
+      "AudioContext",
+      class {
+        state = "running";
+        createMediaStreamDestination = () => ({ stream: new FakeStream([mixed]) });
+        createMediaStreamSource = () => ({ connect() {}, disconnect() {} });
+        close = async () => {};
+      },
+    );
+    const getDisplayMedia = vi.fn(async () => new FakeStream([new FakeTrack("video"), sound]));
+    (navigator.mediaDevices as unknown as Record<string, unknown>).getDisplayMedia =
+      getDisplayMedia;
+
+    await manager.toggleScreenShare();
+    expect(getDisplayMedia).toHaveBeenCalledWith(
+      expect.objectContaining({ audio: expect.anything() }),
+    );
+    const audioSwaps = (pc: FakePc) =>
+      pc.transceivers[0]!.sender.replaceTrack.mock.calls.map(([t]) => t as unknown);
+    for (const pc of FakePc.all) expect(audioSwaps(pc)).toEqual([mixed]);
+
+    await manager.toggleScreenShare(); // stop sharing: the microphone alone again
+    for (const pc of FakePc.all) {
+      const swaps = audioSwaps(pc);
+      expect(swaps).toHaveLength(2);
+      expect(swaps[1]).not.toBe(mixed);
+      expect((swaps[1] as FakeTrack).kind).toBe("audio");
+    }
+    expect(sound.stopped).toBe(true);
+    expect(mixed.stopped).toBe(true);
+  });
+
   it("mute and camera go to every pair", async () => {
     const { manager } = await seated(["u-ana", "u-luis"]);
     await manager.toggleCamera();
