@@ -96,11 +96,11 @@ import { guestsAmong, unknownUsers } from "../lib/users";
  * `vacation-balances` ledger (one row per person and year).
  *
  * The ledger is the authority on the 15 days: a request reserves its days
- * (`pending`) in the same transaction that writes the event, under the
- * condition `used + pending + days <= allowance`, so two requests can't both
- * squeeze in; approving moves them to `used`, rejecting or cancelling gives
+ * (`pending`) in the same transaction that writes the event, on the condition
+ * that the row still holds the numbers the days were checked against
+ * (DynamoDB conditions can't add), so two requests can't both squeeze in; approving moves them to `used`, rejecting or cancelling gives
  * them back. Days registered directly (already agreed outside the app) go
- * to `used` at once, under the same condition. Every write is pushed over the chat WebSocket (`calendar.*`) to
+ * to `used` at once, on the same condition. Every write is pushed over the chat WebSocket (`calendar.*`) to
  * whoever may see the event, like the Task Manager's `board.*` pushes.
  */
 
@@ -184,6 +184,15 @@ function meetingSpan(input: {
 }
 
 const isTransactionFailure = (err: unknown) => err instanceof TransactionCanceledException;
+
+/**
+ * The ledger row is as it was read: DynamoDB conditions compare, they can't
+ * do `used + pending + days <= allowance`, so the sum is checked in code and
+ * the write is conditional on the numbers it was checked against.
+ */
+const LEDGER_UNCHANGED = "used = :used AND pending = :pending AND allowance = :allowance";
+/** Tries before giving up on a ledger row that keeps changing underneath. */
+const LEDGER_ATTEMPTS = 3;
 
 /** When a meeting is, for an invitation push: a series says how it repeats. */
 function whenOf(meeting: MeetingEvent): string {
@@ -481,37 +490,53 @@ async function createVacation(
   };
   // A request reserves its days; registered days are taken already.
   const field = direct ? "used" : "pending";
-  try {
-    await ddb.send(
-      new TransactWriteCommand({
-        TransactItems: [
-          {
-            Put: {
-              TableName: tables.events,
-              Item: toItem(vacation),
-              ConditionExpression: "attribute_not_exists(eventId)",
-            },
-          },
-          {
-            Update: {
-              TableName: tables.vacationBalances,
-              Key: { userId: caller.userId, year },
-              UpdateExpression: `SET ${field} = ${field} + :days, updatedAt = :now`,
-              ConditionExpression: "used + pending + :days <= allowance",
-              ExpressionAttributeValues: { ":days": days, ":now": now },
-            },
-          },
-        ],
-      }),
-    );
-  } catch (err) {
-    if (!isTransactionFailure(err)) throw err;
+  // The days must fit what the ledger says now, and the write only goes through
+  // if the ledger still says so: a request that slipped in between means a retry.
+  for (let attempt = 1; ; attempt++) {
     const balance = await getBalance(caller.userId, year);
     const left = remainingDays(balance);
-    throw new HttpError(
-      400,
-      `Those dates need ${days} working ${days === 1 ? "day" : "days"} but you have ${left} left in ${year}`,
-    );
+    if (days > left) {
+      throw new HttpError(
+        400,
+        `Those dates need ${days} working ${days === 1 ? "day" : "days"} but you have ${left} left in ${year}`,
+      );
+    }
+    try {
+      await ddb.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            {
+              Put: {
+                TableName: tables.events,
+                Item: toItem(vacation),
+                ConditionExpression: "attribute_not_exists(eventId)",
+              },
+            },
+            {
+              Update: {
+                TableName: tables.vacationBalances,
+                Key: { userId: caller.userId, year },
+                UpdateExpression: `SET ${field} = ${field} + :days, updatedAt = :now`,
+                ConditionExpression: LEDGER_UNCHANGED,
+                ExpressionAttributeValues: {
+                  ":days": days,
+                  ":now": now,
+                  ":used": balance.used,
+                  ":pending": balance.pending,
+                  ":allowance": balance.allowance,
+                },
+              },
+            },
+          ],
+        }),
+      );
+      break;
+    } catch (err) {
+      if (!isTransactionFailure(err)) throw err;
+      if (attempt >= LEDGER_ATTEMPTS) {
+        throw new HttpError(409, "Your balance changed meanwhile; try again");
+      }
+    }
   }
   log.info(direct ? "vacation registered directly" : "vacation requested", {
     eventId: vacation.eventId,
@@ -937,14 +962,24 @@ async function setAllowance(event: HttpEvent, caller: HttpCaller): Promise<HttpR
   const { allowance } = parseBody(UpdateBalanceSchema, event);
   if ((await unknownUsers([userId])).length > 0) throw notFound("User not found");
   await ensureBalance(userId, year.data);
+  const current = await getBalance(userId, year.data);
+  if (current.used + current.pending > allowance) {
+    throw new HttpError(400, "The allowance can't be lower than the days already requested");
+  }
   try {
     const { Attributes } = await ddb.send(
       new UpdateCommand({
         TableName: tables.vacationBalances,
         Key: { userId, year: year.data },
         UpdateExpression: "SET allowance = :allowance, updatedAt = :now",
-        ConditionExpression: "used + pending <= :allowance",
-        ExpressionAttributeValues: { ":allowance": allowance, ":now": Date.now() },
+        // Still the numbers just checked (a condition can't add them up).
+        ConditionExpression: "used = :used AND pending = :pending",
+        ExpressionAttributeValues: {
+          ":allowance": allowance,
+          ":now": Date.now(),
+          ":used": current.used,
+          ":pending": current.pending,
+        },
         ReturnValues: "ALL_NEW",
       }),
     );
@@ -952,7 +987,7 @@ async function setAllowance(event: HttpEvent, caller: HttpCaller): Promise<HttpR
     return json(200, { balance: toBalance(Attributes ?? { userId, year: year.data, allowance }) });
   } catch (err) {
     if (err instanceof ConditionalCheckFailedException) {
-      throw new HttpError(400, "The allowance can't be lower than the days already requested");
+      throw new HttpError(409, "Their balance changed meanwhile; try again");
     }
     throw err;
   }

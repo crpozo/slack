@@ -17,6 +17,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 
 ### Fixed
 
+- **Vacations can be requested and registered again:** asking for vacation (or registering
+  agreed days, or changing someone's allowance) ended in "Something went wrong": the balance
+  check was written in a way the database refuses. The days are now checked against your
+  balance first and saved only if it hasn't changed meanwhile.
 - **A password inside a sentence is caught too:** "usa Nombre123# para entrar" is sent as a
   secret, like the password alone. A password is 8 to 64 characters, no spaces, with three of
   uppercase, lowercase, digits and symbols; among other words it also needs a symbol of its

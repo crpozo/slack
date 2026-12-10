@@ -370,8 +370,8 @@ describe("vacation requests", () => {
     expect(update!.Update).toMatchObject({
       TableName: BALANCES,
       Key: { userId: BOB.userId, year: "2026" },
-      ConditionExpression: "used + pending + :days <= allowance",
-      ExpressionAttributeValues: { ":days": 3 },
+      ConditionExpression: "used = :used AND pending = :pending AND allowance = :allowance",
+      ExpressionAttributeValues: { ":days": 3, ":used": 0, ":pending": 0, ":allowance": 15 },
     });
     // Pending: the requester and admins see it, others don't.
     expect(pushed()).toEqual(["conn-admin", "conn-bob"]);
@@ -381,10 +381,7 @@ describe("vacation requests", () => {
     );
   });
 
-  it("refuses when the ledger condition fails, saying how many days are left", async () => {
-    ddbMock
-      .on(TransactWriteCommand)
-      .rejects(new TransactionCanceledException({ message: "cancelled", $metadata: {} }));
+  it("refuses days that don't fit the ledger, saying how many are left", async () => {
     ddbMock
       .on(GetCommand, { TableName: BALANCES, Key: { userId: ALICE.userId, year: "2026" } })
       .resolves({
@@ -398,6 +395,52 @@ describe("vacation requests", () => {
     expect(status).toBe(400);
     expect(body.message).toBe("Those dates need 5 working days but you have 2 left in 2026");
     expect(pushed()).toEqual([]);
+    expect(ddbMock.commandCalls(TransactWriteCommand)).toHaveLength(0);
+  });
+
+  it("retries when the ledger changed underneath, then gives up with a 409", async () => {
+    const lost = new TransactionCanceledException({ message: "cancelled", $metadata: {} });
+    const body = { type: "vacation", startDate: "2026-11-09", endDate: "2026-11-13" };
+    // Someone else's write got in first, once: the second try reads the new numbers.
+    ddbMock.on(TransactWriteCommand).rejectsOnce(lost).resolves({});
+    ddbMock
+      .on(GetCommand, { TableName: BALANCES })
+      .resolvesOnce({ Item: { userId: ALICE.userId, year: "2026", allowance: 15, used: 0 } })
+      .resolves({
+        Item: { userId: ALICE.userId, year: "2026", allowance: 15, used: 2, pending: 0 },
+      });
+    expect((await call("POST /calendar/events", { body })).status).toBe(201);
+    expect(transactItems(1)[1]!.Update!.ExpressionAttributeValues).toMatchObject({ ":used": 2 });
+
+    ddbMock.on(TransactWriteCommand).rejects(lost);
+    const failed = await call("POST /calendar/events", { body });
+    expect(failed.status).toBe(409);
+    expect(failed.body.message).toBe("Your balance changed meanwhile; try again");
+    expect(ddbMock.commandCalls(TransactWriteCommand)).toHaveLength(2 + 3);
+  });
+
+  it("never asks DynamoDB to do arithmetic in a condition (it can't)", async () => {
+    await call("POST /calendar/events", {
+      body: { type: "vacation", startDate: "2026-11-09", endDate: "2026-11-13" },
+    });
+    await call("POST /calendar/events", {
+      body: { type: "vacation", direct: true, startDate: "2026-10-05", endDate: "2026-10-06" },
+    });
+    ddbMock.on(UpdateCommand).resolves({ Attributes: {} });
+    await call("PUT /calendar/balances/{userId}/{year}", {
+      user: ADMIN,
+      params: { userId: BOB.userId, year: "2026" },
+      body: { allowance: 20 },
+    });
+    const conditions = [
+      ...ddbMock
+        .commandCalls(TransactWriteCommand)
+        .flatMap((c) => c.args[0].input.TransactItems ?? [])
+        .map((i) => (i.Put ?? i.Update ?? i.Delete)?.ConditionExpression),
+      ...ddbMock.commandCalls(UpdateCommand).map((c) => c.args[0].input.ConditionExpression),
+    ];
+    expect(conditions.length).toBeGreaterThanOrEqual(5);
+    for (const condition of conditions) expect(condition).not.toMatch(/[+-]/);
   });
 
   it("rejects the past, weekends only, overlaps with your own requests, and guests", async () => {
@@ -508,8 +551,8 @@ describe("vacation registered directly", () => {
       TableName: BALANCES,
       Key: { userId: BOB.userId, year: "2026" },
       UpdateExpression: "SET used = used + :days, updatedAt = :now",
-      ConditionExpression: "used + pending + :days <= allowance",
-      ExpressionAttributeValues: { ":days": 2 },
+      ConditionExpression: "used = :used AND pending = :pending AND allowance = :allowance",
+      ExpressionAttributeValues: { ":days": 2, ":used": 0, ":pending": 0, ":allowance": 15 },
     });
     // Approved: everyone but guests sees it; the admins are told.
     expect(pushed()).toEqual(["conn-admin", "conn-alice", "conn-bob", "conn-carol"]);
@@ -735,8 +778,20 @@ describe("balances", () => {
       pending: 0,
     });
     expect(ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input).toMatchObject({
-      ConditionExpression: "used + pending <= :allowance",
+      ConditionExpression: "used = :used AND pending = :pending",
     });
+    // Fewer days than already used or reserved: refused before writing.
+    ddbMock.on(GetCommand, { TableName: BALANCES }).resolves({
+      Item: { userId: BOB.userId, year: "2026", allowance: 15, used: 4, pending: 2 },
+    });
+    const low = await call("PUT /calendar/balances/{userId}/{year}", {
+      user: ADMIN,
+      params: { userId: BOB.userId, year: "2026" },
+      body: { allowance: 5 },
+    });
+    expect(low.status).toBe(400);
+    expect(low.body.message).toBe("The allowance can't be lower than the days already requested");
+    expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(1);
     expect(
       (
         await call("PUT /calendar/balances/{userId}/{year}", {
