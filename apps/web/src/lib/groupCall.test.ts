@@ -292,6 +292,46 @@ describe("the mesh", () => {
     expect(ana.remoteDescription).toBeNull();
   });
 
+  it("a restart from someone whose connection we closed gets a fresh offer, once", async () => {
+    // Their socket dropped: the server freed their seat, so we let go of them…
+    const { manager, sent } = await seated(["u-ana"]);
+    manager.onRoom(roomEvent("left", "u-ana", [ME]));
+    expect(FakePc.all[0]!.closed).toBe(true);
+    // …and they took it again, still holding their side of the old connection.
+    manager.onRoom(roomEvent("joined", "u-ana", [ME, "u-ana"]));
+    const offers = () => sent().filter((p) => p.signal === "offer");
+    expect(offers()).toHaveLength(1); // the one from joining
+
+    const restart = signal({
+      type: "call.renegotiate",
+      from: "u-ana",
+      kind: "offer",
+      sdp: "restart-sdp",
+      restart: 1,
+    });
+    manager.handle(restart);
+    await vi.waitFor(() => expect(offers()).toHaveLength(2));
+    expect(offers()[1]).toMatchObject({ to: "u-ana", callId: "room-1", sdp: "offer-sdp" });
+    expect(FakePc.all).toHaveLength(2);
+
+    // Their re-sent restarts don't open more connections, nor touch the new one.
+    manager.handle({ ...restart, restart: 2 } as CallEvent);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(FakePc.all).toHaveLength(2);
+    expect(offers()).toHaveLength(2);
+    expect(FakePc.all[1]!.remoteDescription).toBeNull();
+  });
+
+  it("a restart from someone who isn't seated is ignored", async () => {
+    const { manager, sent } = await seated(["u-ana"]);
+    manager.handle(
+      signal({ type: "call.renegotiate", from: "u-dan", kind: "offer", sdp: "x", restart: 1 }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(FakePc.all).toHaveLength(1);
+    expect(sent().filter((p) => p.signal === "offer")).toHaveLength(1);
+  });
+
   it("someone leaving closes their connection only", async () => {
     const { manager } = await seated(["u-ana", "u-luis"]);
     const [ana, luis] = FakePc.all as [FakePc, FakePc];

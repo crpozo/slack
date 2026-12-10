@@ -387,11 +387,7 @@ export class GroupCallManager {
       session.phase = "joined";
       for (const p of room.participants) {
         if (p.userId === me || session.links.has(p.userId)) continue;
-        const link = this.createLink(session, p.userId);
-        void link.start().catch((err: unknown) => {
-          trace("offer failed", { peer: p.userId, error: String(err) });
-          this.dropLink(session, p.userId, false);
-        });
+        this.offerTo(session, p.userId);
       }
     } else if (session.phase === "joined" && !seated && event.change === "left") {
       // Our seat was freed (this socket closed and reconnected): take it again.
@@ -443,9 +439,22 @@ export class GroupCallManager {
         }
         break;
       }
-      case "call.renegotiate":
-        void session.links.get(from)?.receiveRenegotiate(event.kind, event.sdp, event.restart);
+      case "call.renegotiate": {
+        const link = session.links.get(from);
+        if (link) {
+          void link.receiveRenegotiate(event.kind, event.sdp, event.restart);
+        } else if (event.kind === "offer" && session.phase === "joined" && this.isSeated(from)) {
+          // They are restoring a connection we already closed: their socket
+          // dropped, the server freed their seat (so we let go of them), and
+          // they took it again still holding their side. A restart can't revive
+          // it; our offer makes them replace it with a fresh one.
+          trace("restart for a closed connection: offering anew", { peer: from });
+          session.pendingIce.delete(from); // the old connection's candidates
+          this.offerTo(session, from);
+          this.publish();
+        }
         break;
+      }
       default:
         break; // rooms are left with `leave`, never ended by a signal
     }
@@ -470,6 +479,23 @@ export class GroupCallManager {
       channelId: session.channelId,
       media: session.media,
       ...(session.roomId && { callId: session.roomId }),
+    });
+  }
+
+  /** Whether `userId` holds a seat in our call, as far as we've been told. */
+  private isSeated(userId: string): boolean {
+    const session = this.session;
+    if (!session) return false;
+    const room = useGroupCall.getState().rooms[session.channelId];
+    return !!room && room.participants.some((p) => p.userId === userId);
+  }
+
+  /** A fresh connection with `peerId`, offered by us. */
+  private offerTo(session: RoomSession, peerId: string): void {
+    const link = this.createLink(session, peerId);
+    void link.start().catch((err: unknown) => {
+      trace("offer failed", { peer: peerId, error: String(err) });
+      this.dropLink(session, peerId, false);
     });
   }
 
