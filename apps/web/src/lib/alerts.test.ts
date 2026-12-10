@@ -1,4 +1,4 @@
-import type { BoardEvent, Task } from "@mindfultech/shared";
+import type { BoardEvent, CalendarPushEvent, Task, VacationEvent } from "@mindfultech/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const task: Task = {
@@ -166,5 +166,51 @@ describe("musicActivity (Phase 81)", async () => {
     expect(
       musicActivity({ type: "music.updated", removed: "mr_1", serverNow: 1 }, "u_me"),
     ).toBeNull();
+  });
+});
+
+describe("calendarActivity", async () => {
+  const { calendarActivity } = await import("./alerts");
+  const { useChat } = await import("../store");
+  const vacation: VacationEvent = {
+    eventId: "ev_v",
+    type: "vacation",
+    title: "Vacation",
+    description: "",
+    allDay: true,
+    startAt: 1,
+    endAt: 2,
+    startDate: "2026-11-05",
+    endDate: "2026-11-06",
+    participants: ["u_ana"],
+    status: "approved",
+    origin: "direct",
+    days: 2,
+    note: "",
+    createdBy: "u_ana",
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const created = (event: VacationEvent): CalendarPushEvent => ({
+    type: "calendar.event_created",
+    event,
+    by: "u_ana",
+  });
+
+  it("tells admins about vacation registered directly, nobody else", () => {
+    useChat.setState({
+      users: { u_ana: { userId: "u_ana", email: "ana@x.ec", displayName: "Ana", updatedAt: 0 } },
+    });
+    expect(calendarActivity(created(vacation), "u_boss", "admin")).toEqual({
+      kind: "calendar",
+      title: "Ana registered vacation",
+      body: "2026-11-05 → 2026-11-06 · 2 days, no approval",
+      url: "/app/calendar",
+    });
+    expect(calendarActivity(created(vacation), "u_me")).toBeNull();
+    // Their own, and plain requests (those wait in the admins' queue).
+    expect(calendarActivity(created(vacation), "u_ana", "admin")).toBeNull();
+    const request: VacationEvent = { ...vacation, status: "pending", origin: undefined };
+    expect(calendarActivity(created(request), "u_boss", "admin")).toBeNull();
   });
 });

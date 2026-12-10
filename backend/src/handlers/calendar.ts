@@ -21,6 +21,7 @@ import {
   describeEventWhen,
   describeRecurrence,
   isCalendarEventId,
+  isDirectVacation,
   isSeriesDate,
   ListEventsQuerySchema,
   remainingDays,
@@ -98,7 +99,8 @@ import { guestsAmong, unknownUsers } from "../lib/users";
  * (`pending`) in the same transaction that writes the event, under the
  * condition `used + pending + days <= allowance`, so two requests can't both
  * squeeze in; approving moves them to `used`, rejecting or cancelling gives
- * them back. Every write is pushed over the chat WebSocket (`calendar.*`) to
+ * them back. Days registered directly (already agreed outside the app) go
+ * to `used` at once, under the same condition. Every write is pushed over the chat WebSocket (`calendar.*`) to
  * whoever may see the event, like the Task Manager's `board.*` pushes.
  */
 
@@ -428,13 +430,18 @@ async function createHoliday(
  * A vacation request: its cost in days is fixed now (working days, minus the
  * national holidays already on the calendar), reserved in the ledger by the
  * same transaction that writes the event.
+ *
+ * With `direct`, the days were already agreed outside the app (say, over
+ * WhatsApp): the same checks and the same charge, but the event is born
+ * approved (`origin: "direct"`), its days go straight to `used`, and it may
+ * be in the past. The admins are told, and can still cancel it.
  */
 async function createVacation(
   input: Extract<ReturnType<typeof CreateEventSchema.parse>, { type: "vacation" }>,
   caller: HttpCaller,
 ): Promise<HttpResult> {
-  const { startDate, endDate } = input;
-  if (startDate < dateInZone(Date.now())) {
+  const { startDate, endDate, direct } = input;
+  if (!direct && startDate < dateInZone(Date.now())) {
     throw new HttpError(400, "A vacation can't start in the past");
   }
   const days = countVacationDays(startDate, endDate, await holidayDatesBetween(startDate, endDate));
@@ -443,7 +450,12 @@ async function createVacation(
     datesOverlap(v, { startDate, endDate }),
   );
   if (clash) {
-    throw new HttpError(400, `You already have a ${clash.status} request on those dates`);
+    throw new HttpError(
+      400,
+      isDirectVacation(clash)
+        ? "You already have vacation registered on those dates"
+        : `You already have a ${clash.status} request on those dates`,
+    );
   }
 
   const year = yearOf(startDate);
@@ -459,13 +471,16 @@ async function createVacation(
     startDate,
     endDate,
     participants: [caller.userId],
-    status: "pending",
+    status: direct ? "approved" : "pending",
     days,
     note: input.note,
+    ...(direct && { origin: "direct" as const }),
     createdBy: caller.userId,
     createdAt: now,
     updatedAt: now,
   };
+  // A request reserves its days; registered days are taken already.
+  const field = direct ? "used" : "pending";
   try {
     await ddb.send(
       new TransactWriteCommand({
@@ -481,7 +496,7 @@ async function createVacation(
             Update: {
               TableName: tables.vacationBalances,
               Key: { userId: caller.userId, year },
-              UpdateExpression: "SET pending = pending + :days, updatedAt = :now",
+              UpdateExpression: `SET ${field} = ${field} + :days, updatedAt = :now`,
               ConditionExpression: "used + pending + :days <= allowance",
               ExpressionAttributeValues: { ":days": days, ":now": now },
             },
@@ -498,7 +513,12 @@ async function createVacation(
       `Those dates need ${days} working ${days === 1 ? "day" : "days"} but you have ${left} left in ${year}`,
     );
   }
-  log.info("vacation requested", { eventId: vacation.eventId, userId: caller.userId, days, year });
+  log.info(direct ? "vacation registered directly" : "vacation requested", {
+    eventId: vacation.eventId,
+    userId: caller.userId,
+    days,
+    year,
+  });
   const connections = await notify(vacation, {
     type: "calendar.event_created",
     event: vacation,
@@ -508,7 +528,7 @@ async function createVacation(
   if (admins.length > 0) {
     const who = await displayNameOf(caller.userId, caller.email);
     await pushOffline(admins, connections, {
-      title: `${who} requested vacation`,
+      title: direct ? `${who} registered vacation` : `${who} requested vacation`,
       body: `${describeEventWhen(vacation)} · ${days} ${days === 1 ? "day" : "days"}`,
       tag: vacation.eventId,
     });
@@ -766,14 +786,15 @@ async function cancelOccurrence(
 }
 
 /**
- * The requester cancels a pending request; an admin cancels any. The days
- * go back to the ledger (from `pending` or `used`) in the same transaction.
+ * The requester cancels a pending request, or days they registered directly
+ * (nobody approved those); an admin cancels any. The days go back to the
+ * ledger (from `pending` or `used`) in the same transaction.
  */
 async function cancelVacation(vacation: VacationEvent, caller: HttpCaller): Promise<void> {
   const owner = vacationOwner(vacation);
   if (!isAdmin(caller)) {
     if (owner !== caller.userId) throw forbidden("Only the requester can cancel it");
-    if (vacation.status === "approved") {
+    if (vacation.status === "approved" && !isDirectVacation(vacation)) {
       throw forbidden("An approved vacation can only be cancelled by an admin");
     }
   }

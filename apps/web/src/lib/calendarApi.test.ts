@@ -41,11 +41,28 @@ describe("calendar API client", () => {
       endDate: "2026-11-06",
     });
     expect(created).toEqual({ event: { eventId: "ev_2" }, balance: { used: 0, pending: 4 } });
+    // Days already agreed outside the app: the same call, flagged `direct`.
+    respond(201, {
+      event: { eventId: "ev_3", origin: "direct" },
+      balance: { used: 4, pending: 0 },
+    });
+    await calendarApi.createEvent({
+      type: "vacation",
+      startDate: "2026-10-05",
+      endDate: "2026-10-08",
+      direct: true,
+    });
+    expect(JSON.parse(String((fetchMock.mock.calls[1] as [string, RequestInit])[1].body))).toEqual({
+      type: "vacation",
+      startDate: "2026-10-05",
+      endDate: "2026-10-08",
+      direct: true,
+    });
 
     respond(200, { event: { eventId: "ev_2", status: "approved" } });
     const decided = await calendarApi.decideVacation("ev_2", { status: "approved" });
     expect(decided).toEqual({ eventId: "ev_2", status: "approved" });
-    const [url, init] = fetchMock.mock.calls[1] as [string, RequestInit];
+    const [url, init] = fetchMock.mock.calls[2] as [string, RequestInit];
     expect(url).toBe("https://api.example.com/calendar/vacations/ev_2/status");
     expect(init.method).toBe("PUT");
     expect(init.body).toBe(JSON.stringify({ status: "approved" }));
@@ -55,6 +72,6 @@ describe("calendar API client", () => {
 
     respond(200, { balance: { userId: "u1", year: "2026", allowance: 20, used: 0, pending: 0 } });
     expect(await calendarApi.setAllowance("u1", "2026", 20)).toMatchObject({ allowance: 20 });
-    expect(fetchMock.mock.calls[3]![0]).toBe("https://api.example.com/calendar/balances/u1/2026");
+    expect(fetchMock.mock.calls[4]![0]).toBe("https://api.example.com/calendar/balances/u1/2026");
   });
 });

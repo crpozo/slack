@@ -108,6 +108,24 @@ describe("calendar store", () => {
     expect((store.getState().events.ev_v as VacationEvent | undefined)?.status).toBe("pending");
   });
 
+  it("vacation registered directly is on the calendar at once, its days used", async () => {
+    const registered: VacationEvent = { ...vacation("ev_d", "approved"), origin: "direct" };
+    const api = fakeApi({
+      createEvent: vi.fn(async () => ({ event: registered, balance: balance({ used: 5 }) })),
+    });
+    const store = createCalendarStore(api);
+    await store.getState().loadBalances("2026");
+    await store.getState().createEvent({
+      type: "vacation",
+      startDate: "2026-11-02",
+      endDate: "2026-11-06",
+      direct: true,
+    });
+    expect(api.createEvent).toHaveBeenCalledWith(expect.objectContaining({ direct: true }));
+    expect(store.getState().mine).toEqual(balance({ used: 5 }));
+    expect(store.getState().events.ev_d).toMatchObject({ status: "approved", origin: "direct" });
+  });
+
   it("cancelling or deciding a vacation refreshes the ledger", async () => {
     const api = fakeApi();
     const store = createCalendarStore(api);

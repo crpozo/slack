@@ -509,7 +509,7 @@ class ChatController {
       const me = store().me;
       if (!me) return;
       useCalendar.getState().applyEvent(event, me);
-      const activity = calendarActivity(event, me.userId);
+      const activity = calendarActivity(event, me.userId, me.role);
       if (activity) raiseAlert(activity);
     };
     this.cleanups.push(

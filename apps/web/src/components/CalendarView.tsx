@@ -12,6 +12,7 @@ import {
   occurrenceAt,
   occurrenceKey,
   remainingDays,
+  isDirectVacation,
   vacationOwner,
   type CalendarEvent,
   type VacationBalance,
@@ -189,9 +190,10 @@ export function CalendarView({ onOpenSidebar }: Readonly<{ onOpenSidebar?: () =>
   };
 
   const today = dateInZone(Date.now());
-  const newEvent = (type?: EventDraft["type"]) =>
+  const newEvent = (type?: EventDraft["type"], direct = false) =>
     setDraft({
       type,
+      ...(direct && { direct }),
       startDate: today,
       endDate: today,
       allDay: type !== undefined && type !== "meeting",
@@ -373,7 +375,10 @@ export function CalendarView({ onOpenSidebar }: Readonly<{ onOpenSidebar?: () =>
             className="hidden w-80 shrink-0 overflow-y-auto border-l border-line p-4 lg:block"
             aria-label="Vacations"
           >
-            <VacationsPanel onRequest={() => newEvent("vacation")} onOpen={setSelected} />
+            <VacationsPanel
+              onRequest={(direct) => newEvent("vacation", direct)}
+              onOpen={setSelected}
+            />
           </aside>
         </div>
       )}
@@ -381,9 +386,9 @@ export function CalendarView({ onOpenSidebar }: Readonly<{ onOpenSidebar?: () =>
       {panelOpen && (
         <Modal title="Vacations" onClose={() => setPanelOpen(false)}>
           <VacationsPanel
-            onRequest={() => {
+            onRequest={(direct) => {
               setPanelOpen(false);
-              newEvent("vacation");
+              newEvent("vacation", direct);
             }}
             onOpen={(id) => {
               setPanelOpen(false);
@@ -508,7 +513,11 @@ function BalanceBar({ balance }: Readonly<{ balance: VacationBalance }>) {
 function VacationsPanel({
   onRequest,
   onOpen,
-}: Readonly<{ onRequest: () => void; onOpen: (eventId: string) => void }>) {
+}: Readonly<{
+  /** Opens the form: a request, or (`direct`) days already agreed outside the app. */
+  onRequest: (direct?: boolean) => void;
+  onOpen: (eventId: string) => void;
+}>) {
   const me = useChat((s) => s.me);
   const users = useChat((s) => s.users);
   const nameOf = useNameOf();
@@ -605,9 +614,19 @@ function VacationsPanel({
             <p className="text-xs text-ink-secondary">
               {mine.used} used · {mine.pending} pending approval
             </p>
-            <button type="button" className="btn-primary w-full" onClick={onRequest}>
+            <button type="button" className="btn-primary w-full" onClick={() => onRequest()}>
               Request vacation
             </button>
+            <button
+              type="button"
+              className="w-full rounded-lg border border-line px-4 py-2 text-sm font-semibold text-ink hover:bg-surface-hover"
+              onClick={() => onRequest(true)}
+            >
+              Register agreed days
+            </button>
+            <p className="text-xs text-ink-secondary">
+              Already agreed outside the app? Register them: no approval needed.
+            </p>
           </div>
         ) : (
           <p className="text-sm text-ink-secondary">Loading your balance…</p>
@@ -616,10 +635,10 @@ function VacationsPanel({
 
       <section aria-labelledby="requests-heading">
         <h2 id="requests-heading" className="mb-2 font-semibold text-ink">
-          My requests
+          My vacations
         </h2>
         {myRequests.length === 0 ? (
-          <p className="text-sm text-ink-secondary">No requests in {year}.</p>
+          <p className="text-sm text-ink-secondary">No vacations in {year}.</p>
         ) : (
           <ul className="space-y-1.5">
             {myRequests.map((v) => (
@@ -637,7 +656,7 @@ function VacationsPanel({
                       {v.days} {v.days === 1 ? "day" : "days"}
                     </span>
                   </span>
-                  <StatusChip status={v.status} />
+                  <StatusChip status={v.status} direct={isDirectVacation(v)} />
                 </button>
               </li>
             ))}

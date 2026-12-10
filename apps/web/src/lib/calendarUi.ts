@@ -30,6 +30,9 @@ export const VACATION_STATUS_LABEL: Record<VacationStatus, string> = {
   rejected: "Rejected",
 };
 
+/** The chip of days registered directly (approved from the start, nobody decided them). */
+export const DIRECT_VACATION_LABEL = "Registered";
+
 /** The event's label on the calendar; vacations are named after the person, series get a ↻. */
 export function eventLabel(event: CalendarEvent, nameOf: (userId: string) => string): string {
   if (event.type === "meeting" && event.recurrence) return `↻ ${event.title}`;

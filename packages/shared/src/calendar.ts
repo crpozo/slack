@@ -48,6 +48,14 @@ export type CalendarEventType = (typeof CALENDAR_EVENT_TYPES)[number];
 export const VACATION_STATUSES = ["pending", "approved", "rejected"] as const;
 export type VacationStatus = (typeof VACATION_STATUSES)[number];
 
+/**
+ * How a vacation got on the calendar: a `request` an admin decides, or days
+ * registered `direct`ly because they were already agreed outside the app
+ * (they skip the approval and count as taken at once).
+ */
+export const VACATION_ORIGINS = ["request", "direct"] as const;
+export type VacationOrigin = (typeof VACATION_ORIGINS)[number];
+
 /** Statutory yearly vacation allowance (days), the default of every ledger row. */
 export const VACATION_DAYS_PER_YEAR = 15;
 /**
@@ -192,6 +200,8 @@ export interface VacationEvent extends CalendarEventBase {
   days: number;
   /** The requester's note to the admins. */
   note: string;
+  /** `direct`: registered without a request (never pending). Absent on requests. */
+  origin?: VacationOrigin;
   decidedBy?: string;
   decidedAt?: number;
   decisionNote?: string;
@@ -231,6 +241,9 @@ export function canSeeEvent(
 
 /** The requester of a vacation request. */
 export const vacationOwner = (event: VacationEvent) => event.participants[0] ?? event.createdBy;
+
+/** Whether the days were registered directly, without going through a request. */
+export const isDirectVacation = (event: Pick<VacationEvent, "origin">) => event.origin === "direct";
 
 /** Whether `a` and `b` share at least one day. */
 export const datesOverlap = (
@@ -340,13 +353,18 @@ export const CreateMeetingSchema = z
     }
   });
 
-/** A vacation request (the caller's own); charged to the year of `startDate`. */
+/**
+ * A vacation request (the caller's own); charged to the year of `startDate`.
+ * With `direct`, the days were already agreed outside the app: they are
+ * registered as taken, with no approval, and may be in the past.
+ */
 export const CreateVacationSchema = z
   .object({
     type: z.literal("vacation"),
     startDate: DateStringSchema,
     endDate: DateStringSchema,
     note: text(MAX_VACATION_NOTE_LENGTH).default(""),
+    direct: z.boolean().default(false),
   })
   .refine(dateRangeOk, { path: ["endDate"], message: DATE_RANGE_MESSAGE });
 

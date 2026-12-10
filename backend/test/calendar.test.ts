@@ -479,6 +479,115 @@ describe("vacation requests", () => {
   });
 });
 
+describe("vacation registered directly", () => {
+  const direct = { type: "vacation", direct: true };
+
+  it("is approved at once, charged to used under the same allowance condition", async () => {
+    // Thu Oct 15 .. Fri Oct 16: already past, agreed outside the app.
+    const { status, body } = await call("POST /calendar/events", {
+      user: BOB,
+      body: { ...direct, startDate: "2026-10-15", endDate: "2026-10-16", note: "Agreed by chat" },
+    });
+
+    expect(status).toBe(201);
+    expect(body.event).toMatchObject({
+      type: "vacation",
+      status: "approved",
+      origin: "direct",
+      days: 2,
+      note: "Agreed by chat",
+      participants: [BOB.userId],
+    });
+    expect(body.event.decidedBy).toBeUndefined();
+    const [put, update] = transactItems();
+    expect(put!.Put).toMatchObject({
+      TableName: EVENTS,
+      Item: { status: "approved", origin: "direct", days: 2 },
+    });
+    expect(update!.Update).toMatchObject({
+      TableName: BALANCES,
+      Key: { userId: BOB.userId, year: "2026" },
+      UpdateExpression: "SET used = used + :days, updatedAt = :now",
+      ConditionExpression: "used + pending + :days <= allowance",
+      ExpressionAttributeValues: { ":days": 2 },
+    });
+    // Approved: everyone but guests sees it; the admins are told.
+    expect(pushed()).toEqual(["conn-admin", "conn-alice", "conn-bob", "conn-carol"]);
+    expect(sendPush).toHaveBeenCalledWith(
+      [ADMIN.userId],
+      expect.objectContaining({ title: "bob registered vacation" }),
+    );
+  });
+
+  it("a request carries no origin", async () => {
+    const { body } = await call("POST /calendar/events", {
+      body: { type: "vacation", startDate: "2026-11-09", endDate: "2026-11-13" },
+    });
+    expect(body.event.status).toBe("pending");
+    expect(body.event.origin).toBeUndefined();
+  });
+
+  it("keeps the other checks: working days, overlaps, the allowance, guests", async () => {
+    expect(
+      (
+        await call("POST /calendar/events", {
+          body: { ...direct, startDate: "2026-10-24", endDate: "2026-10-25" },
+        })
+      ).body.message,
+    ).toBe("Those dates have no working days");
+    ddbMock.on(QueryCommand, { TableName: EVENTS }).resolves({
+      Items: [{ ...vacationRow("approved"), origin: "direct" }],
+    });
+    expect(
+      (
+        await call("POST /calendar/events", {
+          user: BOB,
+          body: { ...direct, startDate: "2026-11-06", endDate: "2026-11-10" },
+        })
+      ).body.message,
+    ).toBe("You already have vacation registered on those dates");
+    expect(
+      (
+        await call("POST /calendar/events", {
+          user: GUEST,
+          body: { ...direct, startDate: "2026-11-06", endDate: "2026-11-10" },
+        })
+      ).status,
+    ).toBe(403);
+    expect(ddbMock.commandCalls(TransactWriteCommand)).toHaveLength(0);
+
+    ddbMock
+      .on(TransactWriteCommand)
+      .rejects(new TransactionCanceledException({ message: "cancelled", $metadata: {} }));
+    ddbMock
+      .on(GetCommand, { TableName: BALANCES, Key: { userId: ALICE.userId, year: "2026" } })
+      .resolves({
+        Item: { userId: ALICE.userId, year: "2026", allowance: 15, used: 14, pending: 0 },
+      });
+    const { status, body } = await call("POST /calendar/events", {
+      body: { ...direct, startDate: "2026-11-09", endDate: "2026-11-13" },
+    });
+    expect(status).toBe(400);
+    expect(body.message).toBe("Those dates need 5 working days but you have 1 left in 2026");
+  });
+
+  it("is cancelled by whoever registered it, releasing used days", async () => {
+    const row = { ...vacationRow("approved"), origin: "direct" };
+    ddbMock.on(GetCommand, { TableName: EVENTS, Key: { eventId: row.eventId } }).resolves({
+      Item: row,
+    });
+    const params = { id: row.eventId };
+
+    expect((await call("DELETE /calendar/events/{id}", { user: CAROL, params })).status).toBe(403);
+    expect((await call("DELETE /calendar/events/{id}", { user: BOB, params })).status).toBe(204);
+    expect(transactItems()[1]!.Update).toMatchObject({
+      Key: { userId: BOB.userId, year: "2026" },
+      UpdateExpression: "SET used = used - :days, updatedAt = :now",
+      ConditionExpression: "used >= :days",
+    });
+  });
+});
+
 describe("decisions", () => {
   const params = { id: vacationRow("pending").eventId };
 

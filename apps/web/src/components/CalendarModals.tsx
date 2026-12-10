@@ -2,6 +2,7 @@ import {
   addDays,
   countVacationDays,
   isDmChannel,
+  isDirectVacation,
   dateInZone,
   describeRecurrence,
   MAX_EVENT_DAYS,
@@ -23,6 +24,7 @@ import { useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
   addMinutes,
+  DIRECT_VACATION_LABEL,
   formatWhen,
   holidayDates,
   joinLocal,
@@ -42,6 +44,12 @@ const TYPE_LABEL: Record<CalendarEventType, string> = {
   vacation: "Vacation",
   holiday: "National holiday",
 };
+
+/** A vacation is requested (an admin decides) or registered directly (already agreed). */
+const VACATION_MODES = [
+  { direct: false, label: "Request approval" },
+  { direct: true, label: "Already agreed" },
+] as const;
 
 export function ErrorNote({ children }: Readonly<{ children: ReactNode }>) {
   return (
@@ -82,11 +90,14 @@ export interface EventDraft {
   endAt?: number;
   /** Phase 36: preselect the channel to post to. */
   channelId?: string;
+  /** A vacation already agreed outside the app: registered, not requested. */
+  direct?: boolean;
 }
 
 /**
- * Creates an event (meeting, vacation request, or a holiday for admins), or
- * edits an existing meeting/holiday when `existing` is given.
+ * Creates an event (meeting, vacation requested or registered directly, or a
+ * holiday for admins), or edits an existing meeting/holiday when `existing`
+ * is given.
  */
 export function EventFormModal({
   draft,
@@ -156,6 +167,8 @@ export function EventFormModal({
   const [recurrence, setRecurrence] = useState<Recurrence | null>(series?.recurrence ?? null);
   // Vacation fields
   const [note, setNote] = useState("");
+  // Days already agreed outside the app skip the approval (and may be past).
+  const [direct, setDirect] = useState(draft.direct ?? false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -183,7 +196,7 @@ export function EventFormModal({
   const rule = canRepeat ? recurrence : null;
 
   function buildInput(): CreateEventInput {
-    if (type === "vacation") return { type, startDate, endDate, note };
+    if (type === "vacation") return { type, startDate, endDate, note, ...(direct && { direct }) };
     if (type === "holiday") return { type, title, description, startDate, endDate };
     const repeat = rule ? { recurrence: rule } : {};
     // Only when creating: an existing meeting's card stays where it was posted.
@@ -227,7 +240,9 @@ export function EventFormModal({
         await createEvent(input);
         showToast(
           type === "vacation"
-            ? `Vacation requested: ${vacationDays} working ${vacationDays === 1 ? "day" : "days"}. An admin will review it.`
+            ? direct
+              ? `Vacation registered: ${vacationDays} working ${vacationDays === 1 ? "day" : "days"}, no approval needed.`
+              : `Vacation requested: ${vacationDays} working ${vacationDays === 1 ? "day" : "days"}. An admin will review it.`
             : type === "holiday"
               ? "Holiday added to everyone's calendar."
               : rule
@@ -257,7 +272,9 @@ export function EventFormModal({
       ? "Edit series"
       : `Edit ${TYPE_LABEL[initialType].toLowerCase()}`
     : type === "vacation"
-      ? "Request vacation"
+      ? direct
+        ? "Register vacation"
+        : "Request vacation"
       : `New ${TYPE_LABEL[type].toLowerCase()}`;
 
   return (
@@ -268,7 +285,15 @@ export function EventFormModal({
         <>
           <SecondaryButton onClick={onClose}>Cancel</SecondaryButton>
           <button type="submit" form="event-form" className="btn-primary" disabled={!canSubmit}>
-            {busy ? "Saving…" : editing ? "Save" : type === "vacation" ? "Request" : "Create"}
+            {busy
+              ? "Saving…"
+              : editing
+                ? "Save"
+                : type !== "vacation"
+                  ? "Create"
+                  : direct
+                    ? "Register"
+                    : "Request"}
           </button>
         </>
       }
@@ -454,10 +479,38 @@ export function EventFormModal({
 
         {type === "vacation" && (
           <>
+            <div
+              role="radiogroup"
+              aria-label="How these days get on the calendar"
+              className="flex gap-1 rounded-lg bg-surface-sidebar p-1"
+            >
+              {VACATION_MODES.map((mode) => (
+                <button
+                  key={mode.label}
+                  type="button"
+                  role="radio"
+                  aria-checked={direct === mode.direct}
+                  onClick={() => setDirect(mode.direct)}
+                  disabled={busy}
+                  className={`flex-1 rounded-md px-2 py-1.5 text-sm font-medium transition-colors ${
+                    direct === mode.direct
+                      ? "bg-surface-raised text-ink shadow"
+                      : "text-ink-secondary hover:text-ink"
+                  }`}
+                >
+                  {mode.label}
+                </button>
+              ))}
+            </div>
+            <p className="text-xs text-ink-secondary">
+              {direct
+                ? "For days you already agreed outside the app: they count as taken right away, with no approval. The admins are told."
+                : "An admin reviews the request; the days are reserved meanwhile."}
+            </p>
             <DateRange
               startDate={startDate}
               endDate={endDate}
-              min={today}
+              min={direct ? undefined : today}
               onChange={(s, e) => {
                 setStartDate(s);
                 setEndDate(e);
@@ -476,7 +529,10 @@ export function EventFormModal({
                 </>
               )}
             </p>
-            <Field id="event-note" label="Note for the admins (optional)">
+            <Field
+              id="event-note"
+              label={direct ? "Note (optional)" : "Note for the admins (optional)"}
+            >
               <textarea
                 id="event-note"
                 className="input min-h-[4rem]"
@@ -557,7 +613,10 @@ function DateRange({
   );
 }
 
-function StatusChip({ status }: Readonly<{ status: VacationEvent["status"] }>) {
+function StatusChip({
+  status,
+  direct = false,
+}: Readonly<{ status: VacationEvent["status"]; direct?: boolean }>) {
   const color =
     status === "approved"
       ? "bg-success/25 text-ink"
@@ -566,7 +625,7 @@ function StatusChip({ status }: Readonly<{ status: VacationEvent["status"] }>) {
         : "bg-error/20 text-ink";
   return (
     <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${color}`}>
-      {VACATION_STATUS_LABEL[status]}
+      {direct && status === "approved" ? DIRECT_VACATION_LABEL : VACATION_STATUS_LABEL[status]}
     </span>
   );
 }
@@ -604,6 +663,7 @@ export function EventDetailsModal({
   const admin = me.role === "admin";
   const organizer = event.createdBy === me.userId;
   const requester = event.type === "vacation" && vacationOwner(event) === me.userId;
+  const direct = event.type === "vacation" && isDirectVacation(event);
 
   const canEdit = (event.type === "meeting" && organizer) || (event.type === "holiday" && admin);
   const canDelete =
@@ -611,13 +671,19 @@ export function EventDetailsModal({
       ? organizer || admin
       : event.type === "holiday"
         ? admin
-        : admin || (requester && event.status === "pending");
+        : admin || (requester && (event.status === "pending" || direct));
   // Phase 34: one meeting of a series (`event`) and the series it belongs to.
   const series = event.type === "meeting" && event.recurrence ? event : null;
   const seriesRow = series && stored?.type === "meeting" ? stored : series;
   const occurrence = series?.occurrence;
   const deleteLabel =
-    event.type === "vacation" ? "Cancel request" : series ? "Delete series" : "Delete";
+    event.type === "vacation"
+      ? direct
+        ? "Remove vacation"
+        : "Cancel request"
+      : series
+        ? "Delete series"
+        : "Delete";
 
   async function run(action: () => Promise<void>, done: string) {
     setBusy(true);
@@ -682,7 +748,9 @@ export function EventDetailsModal({
                     : run(
                         () => deleteEvent(event.eventId),
                         event.type === "vacation"
-                          ? "Request cancelled; the days are back."
+                          ? direct
+                            ? "Vacation removed; the days are back."
+                            : "Request cancelled; the days are back."
                           : series
                             ? "Series deleted."
                             : "Deleted.",
@@ -734,12 +802,17 @@ export function EventDetailsModal({
         {event.type === "vacation" && (
           <div className="space-y-2 text-sm">
             <div className="flex flex-wrap items-center gap-2">
-              <StatusChip status={event.status} />
+              <StatusChip status={event.status} direct={direct} />
               <span className="text-ink-secondary">
                 {event.days} working {event.days === 1 ? "day" : "days"} of{" "}
                 {yearOf(event.startDate)}
               </span>
             </div>
+            {direct && (
+              <p className="text-ink-secondary">
+                Registered directly by {nameOf(event.createdBy)}, without a request.
+              </p>
+            )}
             {event.note && (
               <p className="text-ink">
                 <span className="text-ink-secondary">Note:</span> {event.note}

@@ -3,6 +3,7 @@ import {
   describeEventWhen,
   describeTaskActivity,
   describeTasksFromNotes,
+  isDirectVacation,
   vacationOwner,
   type BoardEvent,
   type CalendarPushEvent,
@@ -122,9 +123,15 @@ export function boardActivity(event: BoardEvent, myUserId: string): AlertInput |
 
 /**
  * The bell entry for a calendar push: someone invited you to a meeting, or
- * an admin decided your vacation request. Other changes only refresh the view.
+ * an admin decided your vacation request, or (admins) someone registered
+ * vacation days directly, with no request to review. Other changes only
+ * refresh the view.
  */
-export function calendarActivity(push: CalendarPushEvent, myUserId: string): AlertInput | null {
+export function calendarActivity(
+  push: CalendarPushEvent,
+  myUserId: string,
+  myRole?: string,
+): AlertInput | null {
   if (push.type === "calendar.event_deleted" || push.by === myUserId) return null;
   const { event } = push;
   const url = "/app/calendar";
@@ -135,6 +142,20 @@ export function calendarActivity(push: CalendarPushEvent, myUserId: string): Ale
       kind: "calendar",
       title: `${organizer} invited you to “${event.title}”`,
       body: describeEventWhen(event),
+      url,
+    };
+  }
+  if (
+    push.type === "calendar.event_created" &&
+    event.type === "vacation" &&
+    isDirectVacation(event) &&
+    myRole === "admin"
+  ) {
+    const who = selectName(useChat.getState(), vacationOwner(event));
+    return {
+      kind: "calendar",
+      title: `${who} registered vacation`,
+      body: `${describeEventWhen(event)} · ${event.days} ${event.days === 1 ? "day" : "days"}, no approval`,
       url,
     };
   }

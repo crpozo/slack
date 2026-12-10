@@ -5,6 +5,16 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 
 ## [Unreleased]
 
+### Added
+
+- **Vacation days you already agreed, without the approval:** besides requesting vacation, you
+  can now **register** days that were agreed outside the app (say, over WhatsApp). In the
+  Vacations panel, **Register agreed days** (or "Already agreed" in the vacation form) puts them
+  on the calendar as taken at once: no request, no review. They are charged to your allowance
+  like an approved request, with the same checks (working days, overlaps, days left), may be in
+  the past, and show as **Registered** instead of Approved. The admins are told in the bell, and
+  you can remove days you registered yourself (the days go back).
+
 ### Fixed
 
 - **A password inside a sentence is caught too:** "usa Nombre123# para entrar" is sent as a

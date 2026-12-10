@@ -11,6 +11,7 @@ import {
   describeEventWhen,
   eachDate,
   isDateString,
+  isDirectVacation,
   isWeekend,
   ListEventsQuerySchema,
   MAX_EVENT_DAYS,
@@ -191,6 +192,16 @@ describe("schemas", () => {
     expect(CreateEventSchema.safeParse({ type: "vacation", startDate: "2026-02-30" }).success).toBe(
       false,
     );
+  });
+
+  it("a vacation is a request unless it says the days were registered directly", () => {
+    const dates = { type: "vacation", startDate: "2026-11-09", endDate: "2026-11-10" };
+    expect(CreateEventSchema.parse(dates)).toMatchObject({ direct: false, note: "" });
+    expect(CreateEventSchema.parse({ ...dates, direct: true })).toMatchObject({ direct: true });
+    expect(CreateEventSchema.safeParse({ ...dates, direct: "yes" }).success).toBe(false);
+    expect(isDirectVacation({ origin: "direct" })).toBe(true);
+    expect(isDirectVacation({ origin: "request" })).toBe(false);
+    expect(isDirectVacation({})).toBe(false);
   });
 
   it("requires something to update, a decision, and a bounded listing range", () => {
