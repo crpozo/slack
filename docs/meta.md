@@ -1,13 +1,14 @@
 # Meta integrations
 
 How the platform talks to Meta's Graph API, what it needs in AWS, and how to deploy and check it.
-Nothing here is a secret: tokens live only in AWS Secrets Manager.
+Nothing here is a secret: tokens live only in Parameter Store (SecureString) and, for Instagram's,
+in AWS Secrets Manager.
 
 ## Configuration
 
 | What                      | Where                                          | Value                                |
 | ------------------------- | ---------------------------------------------- | ------------------------------------ |
-| Graph API version         | `infra/lib/stage.ts` (`META_GRAPH_VERSION`)    | `v23.0`                              |
+| Graph API version         | `infra/lib/stage.ts` (`META_GRAPH_VERSION`)    | `v25.0`                              |
 | Our Instagram user id     | `infra/lib/stage.ts` (`META_IG_USER_ID`)       | `17841460003423969` (@mindfultech.ec) |
 | Token's secret (by name)  | `infra/lib/stage.ts` (`META_TOKEN_SECRET_NAME`) | `mindfultech/whatsapp/token`         |
 
@@ -15,23 +16,40 @@ The stack passes these to the Lambdas as environment variables; changing one is 
 
 ## Secrets
 
-| Secret (Secrets Manager, us-east-1)     | Used by                         | Since |
-| --------------------------------------- | ------------------------------- | ----- |
-| `mindfultech/whatsapp/token`            | `news-social-worker`, `message` | PR 1  |
-| `mindfultech/meta/app-secret`           | `whatsapp-webhook`              | PR 2  |
-| `mindfultech/meta/webhook-verify-token` | `whatsapp-webhook`              | PR 2  |
+WhatsApp runs on the Meta app **MindfulTech Core** (`1527352403794829`). Its three secrets are
+SecureString parameters (Parameter Store, us-east-1, default `aws/ssm` key), one set for both
+stages, created by hand:
 
-Each is a plain string, read at run time by name and cached five minutes per Lambda container
-(`backend/src/lib/secret.ts`, `secretsManagerSecret`). The read goes through Parameter Store's
-reference to Secrets Manager (`/aws/reference/secretsmanager/<name>`), so a function's role gets
-exactly two statements per secret (`infra/lib/vapid.ts`, `grantReadSecret`):
+| Parameter                             | Used by            | Names in `infra/lib/stage.ts`      |
+| ------------------------------------- | ------------------ | ---------------------------------- |
+| `/mindfultech/meta/system-user-token` | `message`          | `META_SYSTEM_USER_TOKEN_PARAMETER` |
+| `/mindfultech/meta/app-secret`        | `whatsapp-webhook` | `META_APP_SECRET_PARAMETER`        |
+| `/mindfultech/meta/verify-token`      | `whatsapp-webhook` | `META_VERIFY_TOKEN_PARAMETER`      |
 
-- `secretsmanager:GetSecretValue` on `arn:aws:secretsmanager:us-east-1:<account>:secret:<name>-*`
-- `ssm:GetParameter` on `arn:aws:ssm:us-east-1:<account>:parameter/aws/reference/secretsmanager/<name>`
+Each is read at run time by name and cached five minutes per Lambda container, outside the handler
+(`backend/src/lib/secret.ts`, `optionalSecret`). A function's role gets one statement per
+parameter (`infra/lib/vapid.ts`, `grantReadParameter`): `ssm:GetParameter` on
+`arn:aws:ssm:us-east-1:<account>:parameter<name>`. The default key needs no `kms:Decrypt`
+statement; a customer-managed key would, and the stack doesn't grant it.
 
-If a secret is encrypted with a customer-managed KMS key (not the default `aws/secretsmanager`),
-the role also needs `kms:Decrypt` on that key; the stack doesn't grant it.
+Instagram (AI News) still reads its own token from Secrets Manager:
 
+| Secret (Secrets Manager, us-east-1) | Used by              |
+| ----------------------------------- | -------------------- |
+| `mindfultech/whatsapp/token`        | `news-social-worker` |
+
+A plain string, read through Parameter Store's reference to Secrets Manager
+(`/aws/reference/secretsmanager/<name>`; `secretsManagerSecret`, `grantReadSecret`):
+`secretsmanager:GetSecretValue` on the secret and `ssm:GetParameter` on that reference. Business
+Discovery needs `instagram_basic`, `instagram_manage_insights` and `pages_read_engagement`; the
+system user's token above has no `instagram_manage_insights`, so this worker moves to Parameter
+Store when a token with it exists.
+
+The secrets `mindfultech/meta/app-secret` and `mindfultech/meta/webhook-verify-token` belong to
+the previous Meta app and are no longer read: delete them once the webhook is registered in the
+new app (below).
+
+No token, app secret or whole delivery body is ever logged.
 The token is sent to Meta in the `Authorization` header, never in an address, and is cut out of
 any error text before it is logged or stored.
 
@@ -124,11 +142,11 @@ conversation each time its contact writes, replacing who was in it.
 Create them (dev shown; repeat with `prod`):
 
 ```bash
-aws ssm put-parameter --region us-east-1 --type String --name /slack/dev/whatsapp-phone-number-id --value 1426359027232021
+aws ssm put-parameter --region us-east-1 --type String --name /slack/dev/whatsapp-phone-number-id --value 1510038015524325
 ```
 
 ```bash
-aws ssm put-parameter --region us-east-1 --type String --name /slack/dev/whatsapp-waba-id --value 998887046627903
+aws ssm put-parameter --region us-east-1 --type String --name /slack/dev/whatsapp-waba-id --value 1999405527699760
 ```
 
 ```bash
@@ -151,7 +169,7 @@ aws cloudformation describe-stacks --region us-east-1 --stack-name SlackDev --qu
 ```
 
 In Meta: App, WhatsApp, Configuration. Callback URL: that address. Verify token: the value of the
-secret `mindfultech/meta/webhook-verify-token`. Then subscribe the field `messages`.
+parameter `/mindfultech/meta/verify-token`. Then subscribe the field `messages`.
 
 A quick check that the route is up (it must answer 403, not 404):
 
@@ -159,45 +177,34 @@ A quick check that the route is up (it must answer 403, not 404):
 curl -i "$(aws cloudformation describe-stacks --region us-east-1 --stack-name SlackDev --query "Stacks[0].Outputs[?OutputKey=='WhatsAppWebhookUrl'].OutputValue" --output text)?hub.mode=subscribe&hub.verify_token=wrong&hub.challenge=1"
 ```
 
-### Switching to the real number (configuration only)
+### Cut-over to the app MindfulTech Core and the real number
 
-No code and no deploy. In this order:
+The number is +1 440-691-1446 (`phone_number_id` `1510038015524325`, WABA `1999405527699760`,
+Cloud API). The deploy that reads the secrets from Parameter Store changes the app secret the
+webhook checks signatures with, so the old app's deliveries are refused (401) from that moment:
+do the steps right after the deploy to production.
 
-1. In Meta, add and verify the real number in the WhatsApp Business Account, and note its
-   `phone_number_id` and the account's id (WABA).
-2. Make sure the system user behind `mindfultech/whatsapp/token` has access to that account
-   (`whatsapp_business_messaging`, `whatsapp_business_management`). If a new token is issued,
-   put it in the same secret; it is picked up within five minutes.
-3. Subscribe the app to that account's webhooks (`POST /<WABA_ID>/subscribed_apps` with the
-   token, or from the app's WhatsApp configuration), field `messages`. The callback URL and
-   verify token stay the same.
-4. Update the parameters with `--overwrite`: `whatsapp-phone-number-id`, then `whatsapp-waba-id`.
-5. Put the people who answer in `whatsapp-members`.
-6. Wait five minutes, write to the real number from a phone and check that the conversation
-   appears and that a reply arrives.
+1. Read the callback URL (stack `SlackProd`, output `WhatsAppWebhookUrl`).
+2. Meta for Developers, app **MindfulTech Core**, WhatsApp, Configuration, Webhook, Edit.
+   Callback URL: that address. Verify token: the value of `/mindfultech/meta/verify-token`.
+   Verify and save: Meta calls our `GET`, which answers 200 with the challenge as plain text.
+3. Same screen, Webhook fields: subscribe **`messages`**.
+4. Check the app is subscribed to the account: `GET /1999405527699760/subscribed_apps` with the
+   system user's token; if it isn't listed, `POST` to the same path.
+5. Point the bridge at the number:
 
-From then on, deliveries for the test number are discarded, and the test number's
-conversations stay in the app, read-only.
+```bash
+aws ssm put-parameter --region us-east-1 --type String --overwrite --name /slack/prod/whatsapp-phone-number-id --value 1510038015524325
+```
 
-### Stack size
+```bash
+aws ssm put-parameter --region us-east-1 --type String --overwrite --name /slack/prod/whatsapp-waba-id --value 1999405527699760
+```
 
-CloudFormation allows 500 resources per stack. The production stack has 379, and
-`infra/test/whatsapp.test.ts` fails above 400, so there is warning long before a deploy fails.
-Two things keep it there (`infra/test/stack-size.test.ts`):
+6. Wait five minutes, write to the number from a phone and check that the conversation appears
+   and that a reply arrives.
+7. In the previous Meta app, remove the webhook. Delete the two Secrets Manager secrets that are
+   no longer read (see Secrets).
 
-- **One `AWS::Lambda::Permission` per function for the whole HTTP API**, not one per route
-  (`integrate` in `infra/lib/tasks-api.ts`). A new route costs one resource.
-- **A function's IAM permissions are part of its role** (`Policies` of the `AWS::IAM::Role`),
-  not an `AWS::IAM::Policy` next to it (`infra/lib/inline-policies.ts`). Grants are written as
-  before; a new function costs its role, log group and, on the HTTP API, an integration and a
-  permission.
-
-If it grows towards the bound again, what is left to take, in order of care needed:
-
-1. Fewer routes: `GET`/`POST`/`PUT`/`DELETE /prefix/{proxy+}` for a Lambda that owns a whole
-   prefix (about 25 resources). The handlers dispatch on API Gateway's `routeKey`, so they
-   would need to match the path themselves. Not `ANY`: with the JWT authorizer an `ANY` route
-   also takes the browsers' CORS preflight (`OPTIONS`), which carries no token.
-2. A nested stack, for new resources only. Moving existing ones changes their logical ids,
-   which CloudFormation treats as delete and create: the tables (fixed names, kept on delete),
-   functions and log groups (fixed names) would fail with "already exists".
+An app has one callback URL, so it points at production; `SlackDev` is tried with signed sample
+deliveries. Conversations of the previous number stay in the app, read-only.

@@ -1342,3 +1342,233 @@ Deferred from Phase 34: it moves the guest security boundary, so it gets its own
 - [ ] 30-min manual test done, issues opened with the `v0.2` label
 - [ ] README verified by the person who did **not** write the code
 - [ ] Carlos checks Cost Explorer filtered by `project=slack` (should show cents)
+
+
+---
+
+## 6. WhatsApp integration (Integración WhatsApp)
+
+> **Status: approved by René on 2026-12-11 (decisions in 6.1). RC-0 done, RC-1 in progress.**
+> Branch: `feature/whatsapp-integration`.
+
+**WhatsApp as a remote control for this app.** Carlos and René look at WhatsApp more than at the app. So what they would get as a push notification also arrives in their WhatsApp, in one chat with the company's number, and what they answer there is posted in the right channel or DM, under their own name.
+
+Not in this section: WhatsApp as an inbox for customers. That exists (6.0) and its next steps are parked (6.9).
+
+### 6.0 Where we start (Phase 83, already on `main` and in production)
+
+Phase 83 (PR #103) built a customer inbox: someone who writes to our number becomes a private channel, and the team answers from the app. The remote control reuses its plumbing and leaves its behaviour as it is.
+
+| Piece | Exists | Reused for the remote control |
+|---|---|---|
+| Route `ANY /webhooks/whatsapp` on the HTTP API, public, output `WhatsAppWebhookUrl` | Yes | As is |
+| `whatsapp-webhook`: `GET` verify token, `POST` `X-Hub-Signature-256` over the raw body (401 if invalid), answers 200 at once and starts the worker asynchronously | Yes | As is; secrets move to SSM (D5) |
+| `whatsapp-worker`: parses `messages[]` and `statuses[]`, posts each message once | Yes | Gains the remote flow and the notification sender |
+| Deduplication by `wamid` (`msg#<wamid>`, conditional put, TTL 7 days) | Yes | As is |
+| `out#<wamid>` rows: which of our messages a sent `wamid` is | Yes | Reused as the routing table for replies |
+| Graph API client (`backend/src/lib/meta.ts`): token in the header, cut out of error text, 10 s timeout | Yes | As is; `v23.0` → `v25.0` |
+| Number, on/off switch and members as SSM parameters, cached 5 min outside the handler | Yes | As is, plus one parameter |
+| Secrets in Secrets Manager | Yes | WhatsApp's three move to SSM SecureString (D5); Instagram's token stays for now |
+
+### 6.1 Decisions (approved 2026-12-11)
+
+**D1. Scope.** Remote control now. The customer inbox stays exactly as it runs today for any number that isn't Carlos's or René's, with no new work on it.
+
+**D2. What reaches WhatsApp.** The same rule as push notifications (`pushRecipients`), and only while the person isn't in front of the app: every message of a DM, every message of a private channel they belong to, and in public channels only the ones that `@mention` them. **Grouped:** notifications for one person that arrive within about 60 seconds go out as one WhatsApp message (6.2).
+
+**D3. A WhatsApp message that doesn't quote anything** must start with `#channel` or `@person`; otherwise nothing is posted and the bot answers with the format.
+
+**D4. How a phone is linked to a user.** One SSM parameter, `/mindfultech/meta/linked-phones` (String), set by hand: `email=number` pairs, the number in E.164 without the `+`.
+
+**D5. Secrets to SSM SecureString, and the new Meta app.** WhatsApp runs on the app "MindfulTech Core" (`1527352403794829`), WABA `1999405527699760`, number id `1510038015524325` (+1 440-691-1446, Cloud API, with a payment method). Its token, app secret and verify token are `/mindfultech/meta/system-user-token`, `/mindfultech/meta/app-secret` and `/mindfultech/meta/verify-token`. The switch is all or nothing: the webhook is registered in the new app at the moment the deploy changes the app secret, or every delivery fails its signature (6.11).
+
+`news-social-worker` (Instagram in AI News) **keeps its own token** in Secrets Manager (`mindfultech/whatsapp/token`). It publishes nothing: its only call is Business Discovery, a read, so it needs neither `instagram_content_publish` nor `pages_manage_posts`. But Business Discovery asks for `instagram_manage_insights` besides `instagram_basic` and `pages_read_engagement`, and the new token doesn't have it; it also needs access to our Instagram account (`META_IG_USER_ID`). It moves when a token with that permission exists and one read-only call has passed.
+
+**D6. Branch from `main`.** `origin/develop` stopped at Phase 2 and section 3 removed it.
+
+**D7. Privacy, accepted.** The text of internal conversations passes through Meta and stays in WhatsApp on personal phones and their backups. Secret messages and Vault cards are never sent with their content: only "Tienes un mensaje protegido en #canal".
+
+### 6.2 Flows
+
+```
+OUT: the app → your WhatsApp
+Someone writes in a channel or DM
+   │ WebSocket action "message"
+   ▼
+Lambda message  (unchanged: store, broadcast, web push)
+   │ recipients = pushRecipients(channel, message) who aren't active in the app
+   │ any of them linked to a phone?  → Invoke whatsapp-worker (async) { kind: "notify", channelId, sk, userIds }
+   ▼                                   (never waits for Meta: sending in the app is not slowed)
+Lambda whatsapp-worker, per recipient
+   linked? paused? → skip
+   window closed (no message from them in 24 h) → count it in remote#<userId>.missed, skip
+   add the notification to batch#<userId>
+   first one of the batch → one-time schedule: run the worker again in 60 s { kind: "flush", userId }
+
+Lambda whatsapp-worker, 60 s later (flush)
+   take batch#<userId> (conditional delete: a second flush finds nothing)
+   POST graph.facebook.com/v25.0/<phone-number-id>/messages   (Bearer token from SSM), ONE message:
+        *#proyecto-x* · Carlos
+        ¿Revisaste el PR?
+        ¿Y el deploy?
+
+        *Ana* (DM)
+        Te llamo en 5
+   put out#<wamid> → { to: userId, items: [{ channelId, sk, threadSk? }, …] }   (TTL 30 days)
+
+IN: your WhatsApp → the app
+You answer in WhatsApp (swipe on a notification, or "#general hola")
+   ▼
+Meta ── POST /webhooks/whatsapp ──► whatsapp-webhook: signature ok? else 401 ── 200 at once
+                                          │ async
+                                          ▼
+Lambda whatsapp-worker
+   claim msg#<wamid>  → taken? skip (Meta's retry)
+   sender's number linked to a user?
+   ├─ no  → customer inbox, as today (Phase 83)
+   └─ yes → remote flow:
+        remote#<userId>.lastInboundAt = now          (reopens the 24-hour window)
+        missed > 0 → answer "You missed 3 in #proyecto-x, 1 from Carlos"
+        command (pausa, reanudar, ayuda)             → do it, answer
+        quotes a message (context.id)                → out#<that wamid> → channel (and thread)
+                                                       grouped message with several conversations → ask which
+        starts with #channel or @person              → that channel or DM
+        neither                                      → answer how to address it, post nothing
+        user can't see that channel any more         → answer so, post nothing
+        post as that user: store, broadcast message.new, push + WhatsApp to the others
+        mark the WhatsApp message as read            (blue ticks = it was posted)
+```
+
+The 60 seconds are counted from the first notification of a batch, so nothing waits longer than that. The wait is a one-time EventBridge Scheduler schedule that deletes itself after it runs: nothing always on, no Lambda sleeping, free at this volume (one IAM role added to the stack).
+
+### 6.3 What the user sees
+
+- **A notification:** first line in bold says where and who: `*#proyecto-x* · Carlos`, `*Carlos* (DM)`, `*#proyecto-x* · Carlos (thread)`. Then the text (WhatsApp's 4,096 characters; longer is cut with "continues in the app"). Files are listed by name (`📎 contrato.pdf`), a voice message as `🎤 Voice message`. A secret or a Vault card never shows its content: `Tienes un mensaje protegido en #canal`.
+- **Grouping:** what arrives within about 60 seconds comes as one message, one block per conversation.
+- **Answering:** swipe on the notification and write. It is posted in that channel (in that thread, if the notification was a thread reply), as you, with a small "via WhatsApp" mark in the app. If the message you swiped groups several conversations, the bot asks which one (`#channel` or `@person`).
+- **Starting something:** `#general ya subí el build` or `@carlos te llamo en 5`.
+- **Commands:** `pausa` (stop notifications), `reanudar`, `ayuda`.
+- **The 24-hour rule:** Meta lets the number write to you freely only for 24 hours after your last message to it. Any answer or command reopens it. When under three hours are left, notifications end with "Reply anything to keep receiving". After it closes, nothing is sent; the next time you write you get a summary of what you missed. A Utility template that nudges you once when it closes is optional (RC-4).
+
+### 6.4 DynamoDB
+
+No new table, no index.
+
+**`slack-<stage>-whatsapp`** (exists; key `id`, TTL on `expiresAt`):
+
+| `id` | Purpose | TTL |
+|---|---|---|
+| `msg#<wamid>` | **Deduplication** (exists). Written with `attribute_not_exists(id)` before anything is posted; a second delivery of the same `wamid` fails the condition and is skipped. Deleted if posting fails, so the retry can take it. | 7 days |
+| `out#<wamid>` | **Routing of replies.** For each WhatsApp message sent: `{ to, items: [{ channelId, sk, threadSk? }] }`. A reply that quotes that `wamid` goes to its conversation when all items share one; otherwise the bot asks. `to` must be the user who is answering. (Exists for the inbox with `{ channelId, sk }`.) | 30 days |
+| `batch#<userId>` | **New.** Notifications waiting for the 60-second flush: `{ openedAt, items: [...] }`. Created by the first one (which also creates the schedule), appended by the rest, deleted by the flush. | 1 hour |
+| `remote#<userId>` | **New.** One per linked person: `{ waId, lastInboundAt, paused, missed: { <channelId>: count } }`. `lastInboundAt` is the 24-hour window. | None |
+
+**`slack-<stage>-messages`**: a message posted from WhatsApp is an ordinary message of that user plus `via: "whatsapp"` and `clientId: "wa:<wamid>"`. The `clientId` gives a second guard against posting twice (`findSentMessage`, the same check a retried send from the app uses).
+
+**`slack-<stage>-channels`**, **`users`**: read only. No channel is created by the remote control.
+
+A quoted notification older than 30 days has no `out#` row: the bot answers that it can't tell where it goes and asks for `#channel`.
+
+### 6.5 Routes and Lambdas
+
+No new route, no new Lambda (the stack is near CloudFormation's resource limit, see `docs/meta.md`).
+
+| Piece | Change |
+|---|---|
+| `backend/src/lib/postMessage.ts` (new) | The core of the `message` handler (validate, store, thread counters, touch the channel, broadcast, notify) moved out so the handler and the worker post through the same code |
+| `message` (WebSocket) | Uses `postMessage`; after computing who to push, starts the worker for the linked ones |
+| `whatsapp-worker` | New event kind `notify` (send notifications). In a delivery: linked sender → remote flow; anyone else → inbox as today |
+| `backend/src/lib/whatsappRemote.ts` (new) | Links (parameter → users), the window, formatting a notification, parsing `#channel` / `@person` / commands, resolving a quoted `wamid` |
+| `parseWebhook` | Also reads `messages[].context.id` |
+| `packages/shared` | `via?: "whatsapp"` on `Message` |
+| Web | "via WhatsApp" mark on those messages. Nothing else |
+| `whatsapp-webhook` | Secrets from SSM (D5) |
+| `META_GRAPH_VERSION` | `v23.0` → `v25.0` (shared with Instagram; re-checked on dev) |
+
+`whatsapp-worker`'s function name is fixed (`slack-<stage>-whatsapp-worker`), so `message` gets it as a plain string: no dependency cycle between the two API constructs.
+
+### 6.6 Parameters and IAM
+
+Region `us-east-1`, same CDK app. The stack never creates or overwrites a parameter. Everything is cached five minutes per container, outside the handler.
+
+| Parameter | Type | Read by | Status |
+|---|---|---|---|
+| `/mindfultech/meta/system-user-token` | SecureString | `message` (inbox replies) from RC-1; `whatsapp-worker` from RC-2 | Exists |
+| `/mindfultech/meta/app-secret` | SecureString | `whatsapp-webhook` | Exists |
+| `/mindfultech/meta/verify-token` | SecureString | `whatsapp-webhook` | Exists |
+| `/slack/<stage>/whatsapp-phone-number-id` | String | `whatsapp-worker`, `message` | Exists; new value `1510038015524325` |
+| `/slack/<stage>/whatsapp-waba-id` | String | same | Exists; new value `1999405527699760` |
+| `/slack/<stage>/whatsapp-enabled` | String | same | Exists |
+| `/slack/<stage>/whatsapp-members` | String | `whatsapp-worker` | Exists (inbox) |
+| `/mindfultech/meta/linked-phones` | String | `whatsapp-worker`, `message` | **New (RC-2), set by hand.** `email=593991234567, email=593987654321` (E.164 without `+`); `none` turns the remote control off |
+| Secrets Manager `mindfultech/whatsapp/token` | secret | `news-social-worker` only | Stays until Instagram has a token with `instagram_manage_insights` (D5) |
+
+Minimum IAM (changes only):
+
+| Function | Added | Removed |
+|---|---|---|
+| `whatsapp-webhook` | `ssm:GetParameter` on `/mindfultech/meta/app-secret` and `/verify-token` | The two Secrets Manager secrets and their reference parameters |
+| `message` | `ssm:GetParameter` on the token (RC-1) and on `linked-phones` (RC-2); `lambda:InvokeFunction` on `whatsapp-worker` (RC-2) | The old token secret (RC-1) |
+| `whatsapp-worker` | From RC-2: `ssm:GetParameter` on the token and on `linked-phones`; `scheduler:CreateSchedule` on its own schedule group and `iam:PassRole` on the schedule's role. `whatsapp` table: `GetItem`, `UpdateItem` (it has `PutItem`, `DeleteItem`). `messages`: `GetItem`, `Query`, `UpdateItem`, and the thread transaction (it has `PutItem`). `users`: `GetItem` (it has `Scan`). Push to the others: `Query` and `DeleteItem` on push subscriptions and the VAPID parameter | Nothing |
+
+No `kms:Decrypt` statement: the three SecureStrings use the default `aws/ssm` key (checked 2026-12-11), which the account's principals may use through SSM.
+
+### 6.7 Error cases
+
+| Case | What happens |
+|---|---|
+| `GET` with a wrong verify token | 403 |
+| `POST` with a missing or invalid signature | 401; only the byte count is logged |
+| A secret can't be read | 503; Meta retries, nothing is lost |
+| Same `wamid` delivered again | Skipped (`msg#` claim, then `clientId`) |
+| Worker fails after claiming | Claim released; Lambda's async retry or Meta's next delivery handles it |
+| Sender not linked | Customer inbox, as today |
+| No quote and no `#` / `@` | Nothing posted; the bot explains |
+| `#channel` or `@person` not found, or several match | Nothing posted; the bot lists the closest names |
+| Quoted notification unknown (older than 30 days) or sent to someone else | Nothing posted; the bot asks for `#channel` |
+| User no longer in that channel, channel archived or deleted | Nothing posted; the bot says so |
+| Target is a customer's WhatsApp conversation | Refused for now (it would have to go on to the customer: parked, 6.9) |
+| Not text (photo, voice note, document) | Until RC-4: nothing posted; the bot says text only |
+| Posted, but the confirmation (read mark) fails | Ignored: the message is in the app |
+| Notification: window closed | Not sent; counted in `missed` |
+| Notification: Meta says the window closed (131047) though ours said open | Window marked closed; counted in `missed` |
+| Notification: token invalid, number not registered, rate limit, timeout | Logged with Meta's code; that notification is lost (the web push still went out) |
+| Notification for a secret or a Vault card | Sent without its content |
+| The flush runs twice, or its schedule can't be created | Twice: the second finds no batch. Not created: the batch is sent at once, ungrouped |
+| Reply quotes a grouped message with several conversations | Nothing posted; the bot asks for `#channel` or `@person` |
+| A linked person writes `pausa` | No notifications until `reanudar`; answers still work |
+
+Logs carry ids and codes only: never the token, the app secret, a message's text, a phone number in full or a whole body.
+
+### 6.8 Cost
+
+No always-on resource. Each notification is one asynchronous Lambda run and one or two DynamoDB writes: at this team's volume, inside the free tier or cents. Free-form messages inside the 24-hour window are what we send; grouping (D2) keeps their number down whatever Meta's price list says at the time (to re-read on Meta's pricing page before RC-2 goes to production). Net change against today: about minus USD 0.80 a month once the two WhatsApp-only Secrets Manager secrets are deleted (app secret, verify token), USD 1.20 when Instagram's token moves too. The optional nudge template (RC-4) is a Utility template, billed by Meta per message when sent outside the window: at most one per person per closed window.
+
+### 6.9 Implementation phases
+
+Each is one PR to `main`, tried on `SlackDev` first.
+
+- **RC-0. Checks, no code. Done.** The real number sends and receives (tried: the customer writes first and is answered with free text inside the 24 hours). There is no test number and no allowed-recipients list any more. The three parameters use the `aws/ssm` key. Left for the day RC-2 is switched on: Carlos and René each write to the number first, which opens their 24-hour window.
+- **RC-1. New app and SSM.** WhatsApp's token, app secret and verify token from `/mindfultech/meta/*`, IAM as in 6.6, `v25.0`, `docs/meta.md`. Instagram's worker keeps its token (D5). The two leftover files of the first attempt deleted (`infra/lib/whatsapp.ts`, `backend/scripts/whatsapp-test.ts`, both untracked). Cut-over: deploy, set the two number parameters, register the webhook in the new app (6.11).
+- **RC-2. Notifications out.** `linked-phones`, `remote#` rows, the window, `notify` and `flush` in the worker (60-second grouping), `out#` routing rows, `pausa` / `reanudar` / `ayuda`. An answer that isn't a command gets "answers arrive in the next version".
+- **RC-3. Answers in.** `postMessage` extracted (the `message` handler's tests must pass unchanged), quote routing, `#channel` / `@person`, the read mark, `via: "whatsapp"` and its mark in the app.
+- **RC-4. Polish.** The missed summary, the "reply to keep receiving" line, statuses of failed notifications, voice notes and photos from WhatsApp posted as attachments (download through `/{media-id}` into S3). The optional nudge: a Utility template in Spanish, sent once when a person's window has closed and something arrives. Proposed text: "Tienes mensajes nuevos en el Slack de MindfulTech. Responde a este mensaje para verlos." (name `slack_mensajes_nuevos`, language `es`, no variables, no buttons). René creates and approves it in WhatsApp Manager once the text is final.
+
+**Parked (customer inbox):** templates to customers outside the window, delivery ticks from `statuses`, customers' media, a "WhatsApp" section in the sidebar, answering a customer from the remote control.
+
+### 6.10 Tests
+
+Existing and kept green: `backend/test/whatsapp.test.ts` (signature valid, tampered, missing; `GET` challenge; parser with Meta's sample payloads; claims; inbox), `infra/test/whatsapp.test.ts` (public route, exact IAM, stack size).
+
+New: parser with Meta's sample of a reply (`context.id`); routing (quote, quote of someone else's notification, expired quote, `#channel`, `@person`, ambiguous, none); access lost; duplicate delivery posts once; commands; window open, closed, reopened, 131047; notification text for DM, channel, thread, files, secret, long text; who gets one (the push rule, active in the app, paused, unlinked); grouping (one message for several notifications, flush twice, schedule failure, reply to a grouped message); `postMessage` through both callers; IAM assertions for 6.6.
+
+### 6.11 Meta setup (short guide, completed in RC-1)
+
+1. Deploy, then read the callback URL: stack output `WhatsAppWebhookUrl` (`<TasksApiUrl>/webhooks/whatsapp`).
+2. Meta for Developers → app **MindfulTech Core** → WhatsApp → Configuration → Webhook → Edit. **Callback URL:** that address. **Verify token:** the value of `/mindfultech/meta/verify-token`. Verify and save (Meta calls our `GET`, which must answer 200 with the challenge).
+3. Same screen → Webhook fields → subscribe **`messages`**.
+4. Check the app is subscribed to the WABA: `GET /1999405527699760/subscribed_apps`; if it isn't listed, `POST` to the same path with the system user's token.
+5. Set `/slack/prod/whatsapp-phone-number-id` to `1510038015524325` and `/slack/prod/whatsapp-waba-id` to `1999405527699760` (`--overwrite`).
+6. From RC-2: put both phones in `/mindfultech/meta/linked-phones`, then each writes `ayuda` to +1 440-691-1446 from their phone: that opens their 24-hour window and the bot answers.
+
+An app has one callback URL, so it points at production; `SlackDev` is tested with signed sample deliveries.

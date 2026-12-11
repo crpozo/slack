@@ -92,24 +92,18 @@ describe("the WhatsApp bridge (Phase 83)", () => {
   });
 
   it("gives the webhook the two secrets it checks with and the worker to start: no table", () => {
-    expect(readable("slack-dev-whatsapp-webhook", "secretsmanager:")).toEqual([
-      "mindfultech/meta/app-secret-*",
-      "mindfultech/meta/webhook-verify-token-*",
-    ]);
+    // SecureString parameters since RC-1: nothing in Secrets Manager.
+    expect(readable("slack-dev-whatsapp-webhook", "secretsmanager:")).toEqual([]);
     expect(readable("slack-dev-whatsapp-webhook", "ssm:")).toEqual([
-      "/aws/reference/secretsmanager/mindfultech/meta/app-secret",
-      "/aws/reference/secretsmanager/mindfultech/meta/webhook-verify-token",
+      "/mindfultech/meta/app-secret",
+      "/mindfultech/meta/verify-token",
     ]);
     const actions = statementsOf("slack-dev-whatsapp-webhook").flatMap(actionsOf);
-    expect([...new Set(actions)].sort()).toEqual([
-      "lambda:InvokeFunction",
-      "secretsmanager:GetSecretValue",
-      "ssm:GetParameter",
-    ]);
+    expect([...new Set(actions)].sort()).toEqual(["lambda:InvokeFunction", "ssm:GetParameter"]);
     expect(Object.keys(envOf("slack-dev-whatsapp-webhook")).sort()).toEqual([
       "LOG_LEVEL",
-      "META_APP_SECRET_NAME",
-      "META_WEBHOOK_VERIFY_TOKEN_NAME",
+      "META_APP_SECRET_PARAMETER",
+      "META_VERIFY_TOKEN_PARAMETER",
       "STAGE",
       "WHATSAPP_WORKER_FUNCTION",
     ]);
@@ -130,21 +124,15 @@ describe("the WhatsApp bridge (Phase 83)", () => {
   });
 
   it("lets the message handler read which number to send from, and Meta's token only", () => {
-    expect(readable("slack-dev-message", "secretsmanager:")).toEqual([
-      "mindfultech/whatsapp/token-*",
-    ]);
+    expect(readable("slack-dev-message", "secretsmanager:")).toEqual([]);
     expect(readable("slack-dev-message", "ssm:")).toEqual(
-      [
-        "/aws/reference/secretsmanager/mindfultech/whatsapp/token",
-        ...PARAMETERS,
-        "/slack/dev/vapid",
-      ].sort(),
+      ["/mindfultech/meta/system-user-token", ...PARAMETERS, "/slack/dev/vapid"].sort(),
     );
     expect(envOf("slack-dev-message")).toMatchObject({
       WHATSAPP_PHONE_NUMBER_ID_PARAMETER: "/slack/dev/whatsapp-phone-number-id",
       WHATSAPP_ENABLED_PARAMETER: "/slack/dev/whatsapp-enabled",
-      META_TOKEN_SECRET_NAME: "mindfultech/whatsapp/token",
-      META_GRAPH_VERSION: "v23.0",
+      META_SYSTEM_USER_TOKEN_PARAMETER: "/mindfultech/meta/system-user-token",
+      META_GRAPH_VERSION: "v25.0",
     });
   });
 
@@ -160,12 +148,12 @@ describe("the WhatsApp bridge (Phase 83)", () => {
     );
   });
 
-  it("reads Secrets Manager from exactly three functions, each its own secrets", () => {
+  it("reads Secrets Manager from one function only: Instagram's worker, until its token moves", () => {
     const readers = Object.values(policiesOf(template)).filter((p) =>
       (p.Properties.PolicyDocument.Statement as Statement[]).some((s) =>
         actionsOf(s).some((a) => a.startsWith("secretsmanager:")),
       ),
     );
-    expect(readers).toHaveLength(3);
+    expect(readers).toHaveLength(1);
   });
 });

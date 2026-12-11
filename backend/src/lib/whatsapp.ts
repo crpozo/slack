@@ -17,7 +17,7 @@ import {
 import { ddb, tables } from "./ddb";
 import { requireEnv } from "./env";
 import { graphPost, MetaError } from "./meta";
-import { optionalSecret, secretsManagerSecret } from "./secret";
+import { optionalSecret } from "./secret";
 
 // ---------------------------------------------------------------------------
 // WhatsApp bridge (Phase 83): WhatsApp Cloud API on one side, a private
@@ -25,9 +25,11 @@ import { optionalSecret, secretsManagerSecret } from "./secret";
 //
 // Everything that says WHICH number we are is configuration, read at run
 // time and cached five minutes: Parameter Store for the number's id, the
-// account's id, who sees the conversations and the on/off switch; Secrets
-// Manager for the token, the app secret and the webhook's verify token.
+// account's id, who sees the conversations and the on/off switch, as plain
+// Strings; the system user's token, the app secret and the webhook's verify
+// token as SecureStrings (`/mindfultech/meta/*`, one set for both stages).
 // Changing the number is changing those parameters: no code, no deploy.
+// None of the three secrets is ever logged, nor a delivery's whole body.
 // ---------------------------------------------------------------------------
 
 /** `/slack/<stage>/whatsapp-phone-number-id`: OUR number's id on Meta. */
@@ -43,11 +45,16 @@ const members = optionalSecret("WHATSAPP_MEMBERS", "WHATSAPP_MEMBERS_PARAMETER")
 const enabled = optionalSecret("WHATSAPP_ENABLED", "WHATSAPP_ENABLED_PARAMETER");
 
 /** Meta's app secret: signs every webhook delivery (`X-Hub-Signature-256`). */
-export const metaAppSecret = secretsManagerSecret("META_APP_SECRET", "META_APP_SECRET_NAME");
+export const metaAppSecret = optionalSecret("META_APP_SECRET", "META_APP_SECRET_PARAMETER");
 /** The token Meta sends back when the webhook is registered. */
-export const webhookVerifyToken = secretsManagerSecret(
+export const webhookVerifyToken = optionalSecret(
   "META_WEBHOOK_VERIFY_TOKEN",
-  "META_WEBHOOK_VERIFY_TOKEN_NAME",
+  "META_VERIFY_TOKEN_PARAMETER",
+);
+/** The system user's token every call to the WhatsApp Cloud API carries. */
+export const whatsappToken = optionalSecret(
+  "META_SYSTEM_USER_TOKEN",
+  "META_SYSTEM_USER_TOKEN_PARAMETER",
 );
 
 export interface WhatsAppConfig {
@@ -92,6 +99,7 @@ export function resetWhatsAppConfig(): void {
     enabled,
     metaAppSecret,
     webhookVerifyToken,
+    whatsappToken,
   ]) {
     secret.reset();
   }

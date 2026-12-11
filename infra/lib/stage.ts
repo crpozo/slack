@@ -55,10 +55,11 @@ export const insightsOwnersParameterName = (stage: Stage) => `/slack/${stage}/in
 /**
  * Phase 82: Meta. The Graph API version every call uses, our own Instagram
  * account (Business Discovery is asked through it) and the name of the
- * Secrets Manager secret with the system user's token (a plain string). The
- * token is shared by both stages; its value is never in a template.
+ * Secrets Manager secret with the token Instagram is read with (a plain
+ * string; WhatsApp has its own, below). The token is shared by both stages;
+ * its value is never in a template.
  */
-export const META_GRAPH_VERSION = "v23.0";
+export const META_GRAPH_VERSION = "v25.0";
 export const META_IG_USER_ID = "17841460003423969";
 export const META_TOKEN_SECRET_NAME = "mindfultech/whatsapp/token";
 
@@ -74,8 +75,14 @@ export const whatsappPhoneNumberIdParameterName = (stage: Stage) =>
 export const whatsappWabaIdParameterName = (stage: Stage) => `/slack/${stage}/whatsapp-waba-id`;
 export const whatsappMembersParameterName = (stage: Stage) => `/slack/${stage}/whatsapp-members`;
 export const whatsappEnabledParameterName = (stage: Stage) => `/slack/${stage}/whatsapp-enabled`;
-/** Meta's app secret (signs webhook deliveries) and the webhook's verify token: Secrets Manager. */
-export const META_APP_SECRET_NAME = "mindfultech/meta/app-secret";
-export const META_WEBHOOK_VERIFY_TOKEN_NAME = "mindfultech/meta/webhook-verify-token";
+/**
+ * The Meta app WhatsApp runs on ("MindfulTech Core"): its system user's token,
+ * its app secret (signs webhook deliveries) and the webhook's verify token.
+ * SecureString parameters under the default `aws/ssm` key, created by hand
+ * and shared by both stages; their values are never in a template.
+ */
+export const META_SYSTEM_USER_TOKEN_PARAMETER = "/mindfultech/meta/system-user-token";
+export const META_APP_SECRET_PARAMETER = "/mindfultech/meta/app-secret";
+export const META_VERIFY_TOKEN_PARAMETER = "/mindfultech/meta/verify-token";
 /** The public route Meta calls. */
 export const WHATSAPP_WEBHOOK_PATH = "/webhooks/whatsapp";

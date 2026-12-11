@@ -30,11 +30,11 @@ import {
   githubActionsTokenParameterName,
   insightsOwnersParameterName,
   githubTokenParameterName,
-  META_APP_SECRET_NAME,
+  META_APP_SECRET_PARAMETER,
   META_GRAPH_VERSION,
   META_IG_USER_ID,
   META_TOKEN_SECRET_NAME,
-  META_WEBHOOK_VERIFY_TOKEN_NAME,
+  META_VERIFY_TOKEN_PARAMETER,
   WHATSAPP_WEBHOOK_PATH,
   whatsappEnabledParameterName,
   whatsappMembersParameterName,
@@ -591,8 +591,8 @@ export class TasksApi extends Construct {
     // config of its own.
     this.whatsappWebhook = lambda("WhatsAppWebhookFn", "whatsapp-webhook", {
       WHATSAPP_WORKER_FUNCTION: this.whatsappWorker.functionName,
-      META_APP_SECRET_NAME,
-      META_WEBHOOK_VERIFY_TOKEN_NAME,
+      META_APP_SECRET_PARAMETER,
+      META_VERIFY_TOKEN_PARAMETER,
     });
     new Rule(this, "NewsSocialSchedule", {
       ruleName: `slack-${stage}-news-social`,
@@ -1083,9 +1083,9 @@ export class TasksApi extends Construct {
       "dynamodb:Query",
     );
     // Phase 83, the webhook: Meta's app secret and our verify token (those two
-    // secrets) and starting the worker. Nothing else: no table, no parameter.
-    grantReadSecret(this.whatsappWebhook, META_APP_SECRET_NAME);
-    grantReadSecret(this.whatsappWebhook, META_WEBHOOK_VERIFY_TOKEN_NAME);
+    // SecureString parameters) and starting the worker. Nothing else: no table.
+    grantReadParameter(this.whatsappWebhook, META_APP_SECRET_PARAMETER);
+    grantReadParameter(this.whatsappWebhook, META_VERIFY_TOKEN_PARAMETER);
     this.whatsappWorker.grantInvoke(this.whatsappWebhook);
     // The worker: its own rows (claim, release), the contact's channel (read,
     // create, update), the message, who the members are (the directory), the
@@ -1109,8 +1109,8 @@ export class TasksApi extends Construct {
     ]) {
       grantReadParameter(this.whatsappWorker, name);
     }
-    // Phase 82: the social worker reads and writes its table and reads Meta's
-    // token (that one secret); the endpoint only queries the table.
+    // Phase 82: the social worker reads and writes its table and reads the
+    // token Instagram is read with (that one secret); the endpoint only queries the table.
     data.newsSocial.grant(
       this.newsSocialWorker,
       "dynamodb:Query",
