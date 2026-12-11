@@ -23,20 +23,20 @@ import { signAttachments } from "./s3";
 // (BLUEPRINT 6, RC-3).
 // ---------------------------------------------------------------------------
 
+type Thread = { messageId: string; sk: string };
+type Counters = { replyCount: number; replyUserIds: string[] };
+
 /**
- * Stores a thread reply and bumps its parent's counters in one transaction:
- * the parent must exist, be the message the client named, and be top-level,
- * so a reply never dangles and threads never nest. `replyUserIds` keeps the
- * newest `MAX_THREAD_AVATARS` distinct repliers (the reply's author last).
- * @returns the parent's new counters, or `null` when there is no such parent.
+ * The parent's counters once `userId` has replied: one more reply, and the
+ * newest `MAX_THREAD_AVATARS` distinct repliers (this one last). `null` when
+ * there is no such parent: it must exist, be the message the client named
+ * and be top-level, so a reply never dangles and threads never nest.
  */
-export async function storeReply(
-  message: Message,
-  thread: { messageId: string; sk: string },
+async function nextCounters(
+  channelId: string,
+  thread: Thread,
   userId: string,
-  now: number,
-): Promise<MessageThreadUpdatedEvent | null> {
-  const { channelId } = message;
+): Promise<Counters | null> {
   const { Item } = await ddb.send(
     new GetCommand({
       TableName: tables.messages,
@@ -46,61 +46,95 @@ export async function storeReply(
   );
   if (!Item || Item.messageId !== thread.messageId || Item.parentSk) return null;
   const previous = Array.isArray(Item.replyUserIds) ? (Item.replyUserIds as string[]) : [];
-  const replyUserIds = [...previous.filter((id) => id !== userId), userId].slice(
-    -MAX_THREAD_AVATARS,
-  );
-  const replyCount = (typeof Item.replyCount === "number" ? Item.replyCount : 0) + 1;
+  return {
+    replyUserIds: [...previous.filter((id) => id !== userId), userId].slice(-MAX_THREAD_AVATARS),
+    replyCount: (typeof Item.replyCount === "number" ? Item.replyCount : 0) + 1,
+  };
+}
+
+/**
+ * The reply and its parent's new counters, in one transaction. `first`: the
+ * reply must be new and the parent's count the one we read (another reply in
+ * between means ours is stale); the one retry after a race only asks that
+ * the parent is still there.
+ */
+function replyTransaction(
+  message: Message,
+  thread: Thread,
+  { replyCount, replyUserIds }: Counters,
+  now: number,
+  first: boolean,
+): TransactWriteCommand {
+  return new TransactWriteCommand({
+    TransactItems: [
+      {
+        Put: {
+          TableName: tables.messages,
+          Item: storedMessage(message),
+          ...(first && { ConditionExpression: "attribute_not_exists(sk)" }),
+        },
+      },
+      // Phase 38: its files and links in the conversation's index, with it.
+      ...mediaPuts(message),
+      {
+        Update: {
+          TableName: tables.messages,
+          Key: { channelId: message.channelId, sk: thread.sk },
+          UpdateExpression: "SET replyCount = :count, lastReplyAt = :now, replyUserIds = :ids",
+          ConditionExpression: first
+            ? "attribute_exists(sk) AND messageId = :id AND attribute_not_exists(parentSk) AND (attribute_not_exists(replyCount) OR replyCount = :was)"
+            : "attribute_exists(sk) AND messageId = :id",
+          ExpressionAttributeValues: {
+            ":count": replyCount,
+            ":now": now,
+            ":ids": replyUserIds,
+            ":id": thread.messageId,
+            ...(first && { ":was": replyCount - 1 }),
+          },
+        },
+      },
+    ],
+  });
+}
+
+const isTransactionCancelled = (err: unknown) =>
+  err instanceof Error && err.name === "TransactionCanceledException";
+
+/**
+ * Stores a thread reply and bumps its parent's counters in one transaction.
+ * Two replies that race: the parent is read again and it is tried once more;
+ * a second failure surfaces as a 500 (the client retries).
+ * @returns the parent's new counters, or `null` when there is no such parent.
+ */
+export async function storeReply(
+  message: Message,
+  thread: Thread,
+  userId: string,
+  now: number,
+): Promise<MessageThreadUpdatedEvent | null> {
+  const { channelId } = message;
+  let counters = await nextCounters(channelId, thread, userId);
+  if (!counters) return null;
   try {
-    await ddb.send(
-      new TransactWriteCommand({
-        TransactItems: [
-          {
-            Put: {
-              TableName: tables.messages,
-              Item: storedMessage(message),
-              ConditionExpression: "attribute_not_exists(sk)",
-            },
-          },
-          // Phase 38: its files and links in the conversation's index, with it.
-          ...mediaPuts(message),
-          {
-            Update: {
-              TableName: tables.messages,
-              Key: { channelId, sk: thread.sk },
-              UpdateExpression: "SET replyCount = :count, lastReplyAt = :now, replyUserIds = :ids",
-              // Still the same top-level parent; another reply in between just means
-              // our count is stale, so the retry below recomputes it.
-              ConditionExpression:
-                "attribute_exists(sk) AND messageId = :id AND attribute_not_exists(parentSk) AND (attribute_not_exists(replyCount) OR replyCount = :was)",
-              ExpressionAttributeValues: {
-                ":count": replyCount,
-                ":now": now,
-                ":ids": replyUserIds,
-                ":id": thread.messageId,
-                ":was": replyCount - 1,
-              },
-            },
-          },
-        ],
-      }),
-    );
+    await ddb.send(replyTransaction(message, thread, counters, now, true));
   } catch (err) {
-    if (err instanceof ConditionalCheckFailedException || isTransactionCancelled(err)) {
-      // Two replies raced: read the parent again and try once more.
-      log.info("reply raced another; retrying", { channelId, parentId: thread.messageId });
-      return storeReplyOnce(message, thread, userId, now);
+    if (!(err instanceof ConditionalCheckFailedException) && !isTransactionCancelled(err)) {
+      log.error("reply transaction failed", { channelId, ...errorFields(err) });
+      throw err;
     }
-    log.error("reply transaction failed", { channelId, ...errorFields(err) });
-    throw err;
+    log.info("reply raced another; retrying", { channelId, parentId: thread.messageId });
+    counters = await nextCounters(channelId, thread, userId);
+    if (!counters) return null;
+    await ddb.send(replyTransaction(message, thread, counters, now, false));
   }
   return {
     type: "message.thread_updated",
     channelId,
     sk: thread.sk,
     messageId: thread.messageId,
-    replyCount,
+    replyCount: counters.replyCount,
     lastReplyAt: now,
-    replyUserIds,
+    replyUserIds: counters.replyUserIds,
   };
 }
 
@@ -123,63 +157,6 @@ export async function storeMessage(message: Message): Promise<void> {
       ],
     }),
   );
-}
-
-const isTransactionCancelled = (err: unknown) =>
-  err instanceof Error && err.name === "TransactionCanceledException";
-
-/** One more attempt after a race; a second failure surfaces as a 500 (the client retries). */
-async function storeReplyOnce(
-  message: Message,
-  thread: { messageId: string; sk: string },
-  userId: string,
-  now: number,
-): Promise<MessageThreadUpdatedEvent | null> {
-  const { channelId } = message;
-  const { Item } = await ddb.send(
-    new GetCommand({
-      TableName: tables.messages,
-      Key: { channelId, sk: thread.sk },
-      ProjectionExpression: "messageId, parentSk, replyCount, replyUserIds",
-    }),
-  );
-  if (!Item || Item.messageId !== thread.messageId || Item.parentSk) return null;
-  const previous = Array.isArray(Item.replyUserIds) ? (Item.replyUserIds as string[]) : [];
-  const replyUserIds = [...previous.filter((id) => id !== userId), userId].slice(
-    -MAX_THREAD_AVATARS,
-  );
-  const replyCount = (typeof Item.replyCount === "number" ? Item.replyCount : 0) + 1;
-  await ddb.send(
-    new TransactWriteCommand({
-      TransactItems: [
-        { Put: { TableName: tables.messages, Item: storedMessage(message) } },
-        ...mediaPuts(message),
-        {
-          Update: {
-            TableName: tables.messages,
-            Key: { channelId, sk: thread.sk },
-            UpdateExpression: "SET replyCount = :count, lastReplyAt = :now, replyUserIds = :ids",
-            ConditionExpression: "attribute_exists(sk) AND messageId = :id",
-            ExpressionAttributeValues: {
-              ":count": replyCount,
-              ":now": now,
-              ":ids": replyUserIds,
-              ":id": thread.messageId,
-            },
-          },
-        },
-      ],
-    }),
-  );
-  return {
-    type: "message.thread_updated",
-    channelId,
-    sk: thread.sk,
-    messageId: thread.messageId,
-    replyCount,
-    lastReplyAt: now,
-    replyUserIds,
-  };
 }
 
 /**
