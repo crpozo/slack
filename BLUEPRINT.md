@@ -1348,7 +1348,7 @@ Deferred from Phase 34: it moves the guest security boundary, so it gets its own
 
 ## 6. WhatsApp integration (Integración WhatsApp)
 
-> **Status: approved by René on 2026-12-11 (decisions in 6.1). RC-0 and RC-1 done, RC-2 built.**
+> **Status: approved by René on 2026-12-11 (decisions in 6.1). RC-0 and RC-1 done, RC-2 and RC-3 built.**
 > Branch: `feature/whatsapp-integration`.
 
 **WhatsApp as a remote control for this app.** Carlos and René look at WhatsApp more than at the app. So what they would get as a push notification also arrives in their WhatsApp, in one chat with the company's number, and what they answer there is posted in the right channel or DM, under their own name.
@@ -1475,7 +1475,7 @@ No new route, no new Lambda (the stack is near CloudFormation's resource limit, 
 
 | Piece | Change |
 |---|---|
-| `backend/src/lib/postMessage.ts` (new) | The core of the `message` handler (validate, store, thread counters, touch the channel, broadcast, notify) moved out so the handler and the worker post through the same code |
+| `backend/src/lib/postMessage.ts` (new) | What follows validating a message (store, thread counters, touch the channel, broadcast, notify) moved out of the `message` handler, so the handler and the worker post through the same code. Validation stays with each caller: the worker only ever posts plain text |
 | `message` (WebSocket) | Uses `postMessage`; after computing who to push, starts the worker for the linked ones |
 | `whatsapp-worker` | New event kind `notify` (send notifications). In a delivery: linked sender → remote flow; anyone else → inbox as today |
 | `backend/src/lib/whatsappRemote.ts` (new) | Links (parameter → users), the window, formatting a notification, parsing `#channel` / `@person` / commands, resolving a quoted `wamid` |
@@ -1524,7 +1524,9 @@ No `kms:Decrypt` statement: the three SecureStrings use the default `aws/ssm` ke
 | Worker fails after claiming | Claim released; Lambda's async retry or Meta's next delivery handles it |
 | Sender not linked | Customer inbox, as today |
 | No quote and no `#` / `@` | Nothing posted; the bot explains |
-| `#channel` or `@person` not found, or several match | Nothing posted; the bot lists the closest names |
+| `#channel` or `@person` not found, or several match | Nothing posted; the bot lists the person's channels, or the names that match. A unique beginning of a name is enough |
+| `@person` with whom there is no DM yet | Nothing posted, nothing created; the bot says to open it once in the app |
+| The same word as a command, written as an answer to a notification (swipe + `pausa`) | It is an answer: posted, not carried out |
 | Quoted notification unknown (older than 30 days) or sent to someone else | Nothing posted; the bot asks for `#channel` |
 | User no longer in that channel, channel archived or deleted | Nothing posted; the bot says so |
 | Target is a customer's WhatsApp conversation | Refused for now (it would have to go on to the customer: parked, 6.9) |

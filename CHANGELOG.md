@@ -14,7 +14,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
   and what arrives within a minute comes as one message. A secret or a Vault card is announced
   without its content. WhatsApp only lets the number write to you for 24 hours after you last
   wrote to it: write anything there to keep receiving, `pausa` to stop, `reanudar` to resume,
-  `ayuda` for help. Answering from WhatsApp comes next.
+  `ayuda` for help.
+- **Answer from WhatsApp:** swipe on one of those notifications and write: it is posted in that
+  channel, DM or thread, as you, with a small "via WhatsApp" next to the time. To start a
+  conversation, begin with `#channel` or `@person` (`#general ya subí el build`). A message with
+  neither is posted nowhere and the number tells you how; blue ticks mean it was posted.
 - **Vacation days you already agreed, without the approval:** besides requesting vacation, you
   can now **register** days that were agreed outside the app (say, over WhatsApp). In the
   Vacations panel, **Register agreed days** (or "Already agreed" in the vacation form) puts them

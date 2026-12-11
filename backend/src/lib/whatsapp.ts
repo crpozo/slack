@@ -153,6 +153,8 @@ export interface InboundMessage {
   type: string;
   /** A text message's text. */
   text?: string;
+  /** The WhatsApp id of the message this one answers (they swiped on it). */
+  quotedWamid?: string;
 }
 
 /** A delivery report of something we sent (shown from the next phase on). */
@@ -197,6 +199,7 @@ export function parseWebhook(body: unknown): {
         const seconds = Number(message.timestamp);
         const type = str(message.type) ?? "unknown";
         const text = str((message.text as Record<string, unknown> | undefined)?.body);
+        const quoted = str((message.context as Record<string, unknown> | undefined)?.id);
         messages.push({
           wamid,
           phoneNumberId: number,
@@ -205,6 +208,7 @@ export function parseWebhook(body: unknown): {
           at: Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : Date.now(),
           type,
           ...(type === "text" && text !== undefined && { text }),
+          ...(quoted && { quotedWamid: quoted }),
         });
       }
       for (const status of list(value.statuses)) {
@@ -422,6 +426,22 @@ export async function sendWhatsAppText(
   const wamid = data.messages?.[0]?.id;
   if (!wamid) throw new MetaError("WhatsApp accepted the message without an id", 0, 200, false);
   return wamid;
+}
+
+/**
+ * Marks a message they sent us as read (their blue ticks): how a linked
+ * person sees that what they wrote was posted.
+ */
+export async function markWhatsAppRead(
+  opts: { fromPhoneNumberId: string; wamid: string; token: string },
+  fetchImpl: typeof fetch = fetch,
+): Promise<void> {
+  await graphPost(
+    `${opts.fromPhoneNumberId}/messages`,
+    { messaging_product: "whatsapp", status: "read", message_id: opts.wamid },
+    opts.token,
+    fetchImpl,
+  );
 }
 
 export { whatsappContactName };

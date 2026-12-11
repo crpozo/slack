@@ -141,11 +141,16 @@ aws ssm put-parameter --region us-east-1 --type String --overwrite --name /mindf
 WhatsApp lets our number write freely only for 24 hours after the person last wrote to it. So
 each linked person writes `ayuda` to the number once to start, and anything they write later
 reopens the 24 hours. While they are closed nothing is sent; the next time they write, the answer
-says how many notifications they missed. Commands: `pausa`, `reanudar`, `ayuda`. Answering a
-conversation from WhatsApp is the next step (RC-3).
+says how many notifications they missed. Commands: `pausa`, `reanudar`, `ayuda`.
 
-A linked number is the remote control, never a customer: what it writes is not posted in a
-channel. Rows in `slack-<stage>-whatsapp`: `remote#<userId>` (the window, paused, missed),
+Answering: a swipe on a notification and a text posts it in that conversation (in that thread,
+if the notification was a thread's), as an ordinary message of that person marked "via
+WhatsApp". `#channel text` or `@person text` starts one (a unique beginning of the name is
+enough; a DM must already exist). Without a swipe or a prefix nothing is posted and the bot says
+how. What was posted gets WhatsApp's blue ticks instead of an answer. Text only for now.
+
+A linked number is the remote control, never a customer: it gets no conversation of its own,
+and it can't answer a customer's conversation from WhatsApp. Rows in `slack-<stage>-whatsapp`: `remote#<userId>` (the window, paused, missed),
 `batch#<userId>` (what waits for its minute) and `out#<wamid>` (what each WhatsApp message we
 sent was about, a month).
 
