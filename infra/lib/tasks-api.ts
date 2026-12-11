@@ -33,8 +33,11 @@ import {
   META_APP_SECRET_PARAMETER,
   META_GRAPH_VERSION,
   META_IG_USER_ID,
+  META_SYSTEM_USER_TOKEN_PARAMETER,
   META_TOKEN_SECRET_NAME,
   META_VERIFY_TOKEN_PARAMETER,
+  WHATSAPP_LINKED_PHONES_PARAMETER,
+  whatsappWorkerFunctionName,
   WHATSAPP_WEBHOOK_PATH,
   whatsappEnabledParameterName,
   whatsappMembersParameterName,
@@ -583,8 +586,13 @@ export class TasksApi extends Construct {
         WHATSAPP_WABA_ID_PARAMETER: whatsappWabaIdParameterName(stage),
         WHATSAPP_MEMBERS_PARAMETER: whatsappMembersParameterName(stage),
         WHATSAPP_ENABLED_PARAMETER: whatsappEnabledParameterName(stage),
+        // The remote control (BLUEPRINT 6): who is linked, and the token to write to them.
+        WHATSAPP_LINKED_PHONES_PARAMETER,
+        META_SYSTEM_USER_TOKEN_PARAMETER,
+        META_GRAPH_VERSION,
       },
-      Duration.seconds(30),
+      // A flush waits its batch's minute before it sends.
+      Duration.seconds(90),
     );
     // Started asynchronously: Lambda's own default runs a failed delivery twice
     // more (what was posted isn't posted again), which is what's wanted: no invoke
@@ -1106,9 +1114,27 @@ export class TasksApi extends Construct {
       whatsappWabaIdParameterName(stage),
       whatsappMembersParameterName(stage),
       whatsappEnabledParameterName(stage),
+      WHATSAPP_LINKED_PHONES_PARAMETER,
+      META_SYSTEM_USER_TOKEN_PARAMETER,
     ]) {
       grantReadParameter(this.whatsappWorker, name);
     }
+    // The remote control: a linked person's state and batch (read, update), and
+    // starting its own flush. By name: a function can't refer to itself.
+    data.whatsapp.grant(this.whatsappWorker, "dynamodb:GetItem", "dynamodb:UpdateItem");
+    this.whatsappWorker.addToRolePolicy(
+      new PolicyStatement({
+        actions: ["lambda:InvokeFunction"],
+        resources: [
+          Stack.of(this).formatArn({
+            service: "lambda",
+            resource: "function",
+            resourceName: whatsappWorkerFunctionName(stage),
+            arnFormat: ArnFormat.COLON_RESOURCE_NAME,
+          }),
+        ],
+      }),
+    );
     // Phase 82: the social worker reads and writes its table and reads the
     // token Instagram is read with (that one secret); the endpoint only queries the table.
     data.newsSocial.grant(

@@ -84,5 +84,12 @@ export const whatsappEnabledParameterName = (stage: Stage) => `/slack/${stage}/w
 export const META_SYSTEM_USER_TOKEN_PARAMETER = "/mindfultech/meta/system-user-token";
 export const META_APP_SECRET_PARAMETER = "/mindfultech/meta/app-secret";
 export const META_VERIFY_TOKEN_PARAMETER = "/mindfultech/meta/verify-token";
+/**
+ * WhatsApp as a remote control (BLUEPRINT 6): whose phone is whose, as
+ * `email=number` pairs set by hand. Missing or `none`: nobody is notified.
+ */
+export const WHATSAPP_LINKED_PHONES_PARAMETER = "/mindfultech/meta/linked-phones";
+/** The worker's name, for the functions that start it without depending on its construct. */
+export const whatsappWorkerFunctionName = (stage: Stage) => `slack-${stage}-whatsapp-worker`;
 /** The public route Meta calls. */
 export const WHATSAPP_WEBHOOK_PATH = "/webhooks/whatsapp";

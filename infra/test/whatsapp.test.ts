@@ -109,12 +109,19 @@ describe("the WhatsApp bridge (Phase 83)", () => {
     ]);
   });
 
-  it("gives the worker its tables and the four parameters, and no secret", () => {
+  it("gives the worker its tables, its parameters and the token, and nothing in Secrets Manager", () => {
     expect(readable("slack-dev-whatsapp-worker", "secretsmanager:")).toEqual([]);
-    expect(readable("slack-dev-whatsapp-worker", "ssm:")).toEqual(PARAMETERS);
+    expect(readable("slack-dev-whatsapp-worker", "ssm:")).toEqual(
+      [
+        "/mindfultech/meta/linked-phones",
+        "/mindfultech/meta/system-user-token",
+        ...PARAMETERS,
+      ].sort(),
+    );
+    // A flush waits its batch's minute before it sends.
     template.hasResourceProperties("AWS::Lambda::Function", {
       FunctionName: "slack-dev-whatsapp-worker",
-      Timeout: 30,
+      Timeout: 90,
     });
     template.hasResourceProperties("AWS::DynamoDB::Table", {
       TableName: "slack-dev-whatsapp",
@@ -126,11 +133,37 @@ describe("the WhatsApp bridge (Phase 83)", () => {
   it("lets the message handler read which number to send from, and Meta's token only", () => {
     expect(readable("slack-dev-message", "secretsmanager:")).toEqual([]);
     expect(readable("slack-dev-message", "ssm:")).toEqual(
-      ["/mindfultech/meta/system-user-token", ...PARAMETERS, "/slack/dev/vapid"].sort(),
+      [
+        "/mindfultech/meta/linked-phones",
+        "/mindfultech/meta/system-user-token",
+        ...PARAMETERS,
+        "/slack/dev/vapid",
+      ].sort(),
     );
     expect(envOf("slack-dev-message")).toMatchObject({
       WHATSAPP_PHONE_NUMBER_ID_PARAMETER: "/slack/dev/whatsapp-phone-number-id",
       WHATSAPP_ENABLED_PARAMETER: "/slack/dev/whatsapp-enabled",
+      META_SYSTEM_USER_TOKEN_PARAMETER: "/mindfultech/meta/system-user-token",
+      META_GRAPH_VERSION: "v25.0",
+    });
+  });
+
+  it("the remote control: the message handler and the worker may start the worker, and only it", () => {
+    for (const name of ["slack-dev-message", "slack-dev-whatsapp-worker"]) {
+      const invokes = statementsOf(name).filter((s) =>
+        actionsOf(s).includes("lambda:InvokeFunction"),
+      );
+      expect(invokes).toHaveLength(1);
+      expect(JSON.stringify(invokes[0]!.Resource)).toContain(
+        ":lambda:us-east-1:123456789012:function:slack-dev-whatsapp-worker",
+      );
+    }
+    expect(envOf("slack-dev-message")).toMatchObject({
+      WHATSAPP_WORKER_FUNCTION: "slack-dev-whatsapp-worker",
+      WHATSAPP_LINKED_PHONES_PARAMETER: "/mindfultech/meta/linked-phones",
+    });
+    expect(envOf("slack-dev-whatsapp-worker")).toMatchObject({
+      WHATSAPP_LINKED_PHONES_PARAMETER: "/mindfultech/meta/linked-phones",
       META_SYSTEM_USER_TOKEN_PARAMETER: "/mindfultech/meta/system-user-token",
       META_GRAPH_VERSION: "v25.0",
     });

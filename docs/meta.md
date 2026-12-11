@@ -123,6 +123,36 @@ the team answers there goes back to their WhatsApp.
   app as "this number isn't on the test number's list of allowed recipients".
 - Delivery reports (`statuses`) are received and, for now, only logged when they fail.
 
+### WhatsApp as a remote control (BLUEPRINT section 6)
+
+What a linked person would get as a push notification also reaches their own WhatsApp, from our
+number: every message of a DM, every message of a private channel they are in, and the public
+ones that mention them, only while they aren't in front of the app. Notifications for one person
+wait up to a minute and go out as one message. A secret or a Vault card is announced without its
+content. Customers' conversations are not announced.
+
+Who is linked is one parameter for both stages, set by hand (`email=number`, E.164 without `+`,
+separated by commas; `none` or no parameter turns it off; read again within five minutes):
+
+```bash
+aws ssm put-parameter --region us-east-1 --type String --overwrite --name /mindfultech/meta/linked-phones --value "ana@mindfultech.ec=593991234567,carlos@mindfultech.ec=593987654321"
+```
+
+WhatsApp lets our number write freely only for 24 hours after the person last wrote to it. So
+each linked person writes `ayuda` to the number once to start, and anything they write later
+reopens the 24 hours. While they are closed nothing is sent; the next time they write, the answer
+says how many notifications they missed. Commands: `pausa`, `reanudar`, `ayuda`. Answering a
+conversation from WhatsApp is the next step (RC-3).
+
+A linked number is the remote control, never a customer: what it writes is not posted in a
+channel. Rows in `slack-<stage>-whatsapp`: `remote#<userId>` (the window, paused, missed),
+`batch#<userId>` (what waits for its minute) and `out#<wamid>` (what each WhatsApp message we
+sent was about, a month).
+
+To check on `SlackDev` without Meta, start the worker by hand with a notification
+(`{"kind":"notify","userIds":["<userId>"],"notice":{"channelId":"c","sk":"s","head":"*#test* · Ana","body":"Hola"}}`)
+and read its log: ids and counts only, never a text, a number or the token.
+
 ### Parameters (Parameter Store, per stage)
 
 Read at run time and cached five minutes: a change takes effect within five minutes, with no
