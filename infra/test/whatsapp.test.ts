@@ -116,6 +116,8 @@ describe("the WhatsApp bridge (Phase 83)", () => {
         "/mindfultech/meta/linked-phones",
         "/mindfultech/meta/system-user-token",
         ...PARAMETERS,
+        // An answer from WhatsApp is pushed to the others like any message.
+        "/slack/dev/vapid",
       ].sort(),
     );
     // A flush waits its batch's minute before it sends.

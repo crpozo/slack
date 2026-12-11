@@ -4,18 +4,22 @@ import {
   DeleteCommand,
   GetCommand,
   PutCommand,
+  QueryCommand,
   ScanCommand,
+  TransactWriteCommand,
   UpdateCommand,
 } from "@aws-sdk/lib-dynamodb";
 import { WHATSAPP_WINDOW_MS, type Channel, type Message } from "@mindfultech/shared";
 import { mockClient } from "aws-sdk-client-mock";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { handler as worker } from "../src/handlers/whatsapp-worker";
-import { resetWhatsAppConfig } from "../src/lib/whatsapp";
+import { parseWebhook, resetWhatsAppConfig } from "../src/lib/whatsapp";
 import {
   BATCH_SECONDS,
   flushDelayMs,
   formatBatch,
+  HOW_TO_ADDRESS,
+  parseAddress,
   parseCommand,
   parseLinks,
   remoteNotice,
@@ -26,7 +30,16 @@ import {
   type RemoteEvent,
   type RemoteNotice,
 } from "../src/lib/whatsappRemote";
-import { ALICE, BOB, ddbMock, dmRow, GENERAL, privateRow, resetMocks } from "./helpers";
+import {
+  ALICE,
+  BOB,
+  ddbMock,
+  dmRow,
+  GENERAL,
+  mockChannels,
+  privateRow,
+  resetMocks,
+} from "./helpers";
 
 const ssmMock = mockClient(SSMClient);
 const lambdaMock = mockClient(LambdaClient);
@@ -91,7 +104,7 @@ const notice = (extra: Partial<RemoteNotice> = {}): RemoteNotice => ({
 const notify = (userIds: string[], item = notice()) =>
   worker({ kind: "notify", userIds, notice: item }, { functionName: WORKER });
 /** A delivery from Meta: one message from `from` to our number. */
-const delivery = (from: string, text: string, id = "wamid.IN1") => ({
+const delivery = (from: string, text: string, id = "wamid.IN1", quoted?: string) => ({
   body: JSON.stringify({
     object: "whatsapp_business_account",
     entry: [
@@ -111,6 +124,7 @@ const delivery = (from: string, text: string, id = "wamid.IN1") => ({
                   timestamp: String(Math.floor(Date.now() / 1000)),
                   type: "text",
                   text: { body: text },
+                  ...(quoted && { context: { from: "14406911446", id: quoted } }),
                 },
               ],
             },
@@ -502,7 +516,7 @@ describe("the worker: a linked person writes to the number", () => {
     aliceWrote(WHATSAPP_WINDOW_MS + 1, { missed: 3 });
     await worker(delivery(ALICE_PHONE, "hola", "wamid.IN1"));
     expect(sent()[0]?.[1]).toContain("3 avisos");
-    expect(sent()[0]?.[1]).toContain("próxima versión");
+    expect(sent()[0]?.[1]).toContain("*#canal tu mensaje*");
     await worker(delivery(ALICE_PHONE, "hola otra vez", "wamid.IN2"));
     expect(sent()[1]?.[1]).not.toContain("avisos que no");
   });
@@ -521,5 +535,226 @@ describe("the worker: a linked person writes to the number", () => {
     fetchMock.mockRejectedValueOnce(new Error("network"));
     expect(await worker(delivery(ALICE_PHONE, "pausa"))).toMatchObject({ remote: 1 });
     expect(rows.get(`remote#${ALICE.userId}`)).toMatchObject({ paused: true });
+  });
+});
+
+describe("the worker: an answer from WhatsApp is posted in the right conversation", () => {
+  const MESSAGES = "slack-test-messages";
+  const proyecto: Channel = {
+    ...privateRow("ch_proyecto-x", BOB.userId, [ALICE.userId, BOB.userId]),
+    slug: "proyecto-x",
+  };
+  const ventas: Channel = { ...privateRow("ch_ventas", BOB.userId, [BOB.userId]), slug: "ventas" };
+  const dm = dmRow(ALICE.userId, BOB.userId);
+  const customer: Channel = {
+    ...privateRow("wa_customer", "whatsapp", [ALICE.userId]),
+    whatsapp: { waId: CUSTOMER, phoneNumberId: OUR_NUMBER, lastInboundAt: NOW },
+  };
+  /** The notification Alice got as WhatsApp message `wamid`, about these messages. */
+  const notified = (
+    wamid: string,
+    items: Array<{ channelId: string; sk: string; threadSk?: string }>,
+    to = ALICE.userId,
+  ) => rows.set(`out#${wamid}`, { id: `out#${wamid}`, to, items });
+  /** What was stored in the messages table. */
+  const stored = () => [
+    ...ddbMock
+      .commandCalls(PutCommand)
+      .map((call) => call.args[0].input)
+      .filter((input) => input.TableName === MESSAGES)
+      .map((input) => input.Item as Message),
+    ...ddbMock
+      .commandCalls(TransactWriteCommand)
+      .flatMap((call) => call.args[0].input.TransactItems ?? [])
+      .filter((item) => item.Put?.TableName === MESSAGES)
+      .map((item) => item.Put?.Item as Message),
+  ];
+  /** Texts the bot answered with (the read mark is not one). */
+  const answers = () =>
+    fetchMock.mock.calls
+      .map(([, init]) => JSON.parse(String((init as RequestInit).body)) as Record<string, unknown>)
+      .filter((body) => body.type === "text")
+      .map((body) => (body.text as { body: string }).body);
+  const readMarks = () =>
+    fetchMock.mock.calls
+      .map(([, init]) => JSON.parse(String((init as RequestInit).body)) as Record<string, unknown>)
+      .filter((body) => body.status === "read")
+      .map((body) => body.message_id);
+
+  beforeEach(() => {
+    aliceWrote();
+    mockChannels(GENERAL, proyecto, ventas, dm, customer);
+    ddbMock
+      .on(ScanCommand, { TableName: "slack-test-channels" })
+      .resolves({ Items: [GENERAL, proyecto, ventas, dm, customer] });
+    ddbMock.on(ScanCommand, { TableName: "slack-test-users" }).resolves({
+      Items: [
+        { userId: ALICE.userId, email: ALICE.email, displayName: "Alice Liddell" },
+        { userId: BOB.userId, email: BOB.email, displayName: "Bob Esponja" },
+      ],
+    });
+    ddbMock.on(GetCommand, { TableName: "slack-test-users" }).resolves({});
+    ddbMock.on(GetCommand, { TableName: MESSAGES }).resolves({});
+    ddbMock.on(QueryCommand).resolves({ Items: [] });
+    ddbMock.on(PutCommand, { TableName: MESSAGES }).resolves({});
+    ddbMock.on(TransactWriteCommand).resolves({});
+    ddbMock.on(UpdateCommand, { TableName: "slack-test-channels" }).resolves({});
+  });
+
+  it("reads which message a reply answers (context.id) from Meta's delivery", () => {
+    const body = JSON.parse(delivery(ALICE_PHONE, "ok", "wamid.IN1", "wamid.OUT9").body) as unknown;
+    expect(parseWebhook(body).messages[0]).toMatchObject({
+      wamid: "wamid.IN1",
+      text: "ok",
+      quotedWamid: "wamid.OUT9",
+    });
+    const plain = JSON.parse(delivery(ALICE_PHONE, "ok").body) as unknown;
+    expect(parseWebhook(plain).messages[0]).not.toHaveProperty("quotedWamid");
+  });
+
+  it("reads #channel and @person prefixes", () => {
+    expect(parseAddress("#General  ya subí el build")).toEqual({
+      kind: "channel",
+      name: "general",
+      text: "ya subí el build",
+    });
+    expect(parseAddress("@Bob.\nte llamo en 5")).toEqual({
+      kind: "person",
+      name: "bob",
+      text: "te llamo en 5",
+    });
+    expect(parseAddress("#general")).toMatchObject({ text: "" });
+    expect(parseAddress("hola #general")).toBeNull();
+    expect(parseAddress("# general hola")).toBeNull();
+  });
+
+  it("a swipe on a notification posts in its conversation, as them, marked via WhatsApp", async () => {
+    notified("wamid.OUT1", [{ channelId: proyecto.channelId, sk: "0001#m1" }]);
+    expect(
+      await worker(delivery(ALICE_PHONE, "Sí, ya lo aprobé", "wamid.IN1", "wamid.OUT1")),
+    ).toMatchObject({ remote: 1, posted: 0 });
+    expect(stored()).toEqual([
+      expect.objectContaining({
+        channelId: proyecto.channelId,
+        userId: ALICE.userId,
+        userEmail: ALICE.email,
+        text: "Sí, ya lo aprobé",
+        attachments: [],
+        via: "whatsapp",
+        clientId: "wa:wamid.IN1",
+      }),
+    ]);
+    expect(stored()[0]).not.toHaveProperty("parentSk");
+    // Their blue ticks say it was posted; no words.
+    expect(readMarks()).toEqual(["wamid.IN1"]);
+    expect(answers()).toEqual([]);
+  });
+
+  it("an answer to a thread's notification stays in that thread", async () => {
+    notified("wamid.OUT1", [
+      { channelId: proyecto.channelId, sk: "thread#0001#p1#0002#r1", threadSk: "0001#p1" },
+    ]);
+    ddbMock
+      .on(GetCommand, { TableName: MESSAGES })
+      .resolves({ Item: { messageId: "p1", sk: "0001#p1", replyCount: 1, replyUserIds: [] } });
+    await worker(delivery(ALICE_PHONE, "de acuerdo", "wamid.IN1", "wamid.OUT1"));
+    expect(stored()).toHaveLength(1);
+    expect(stored()[0]).toMatchObject({ parentId: "p1", parentSk: "0001#p1", via: "whatsapp" });
+    expect(stored()[0]?.sk.startsWith("thread#0001#p1#")).toBe(true);
+  });
+
+  it("#channel and @person start a conversation; a unique beginning of the name is enough", async () => {
+    await worker(delivery(ALICE_PHONE, "#general ya subí el build", "wamid.IN1"));
+    await worker(delivery(ALICE_PHONE, "#proy ¿lo vemos mañana?", "wamid.IN2"));
+    await worker(delivery(ALICE_PHONE, "@bobesponja te llamo en 5", "wamid.IN3"));
+    await worker(delivery(ALICE_PHONE, "@bob y otra cosa", "wamid.IN4"));
+    expect(stored().map((m) => [m.channelId, m.text])).toEqual([
+      [GENERAL.channelId, "ya subí el build"],
+      [proyecto.channelId, "¿lo vemos mañana?"],
+      [dm.channelId, "te llamo en 5"],
+      [dm.channelId, "y otra cosa"],
+    ]);
+    expect(answers()).toEqual([]);
+  });
+
+  it("posts nothing without a destination, and says how to give one", async () => {
+    await worker(delivery(ALICE_PHONE, "ya subí el build", "wamid.IN1"));
+    await worker(delivery(ALICE_PHONE, "#general", "wamid.IN2"));
+    expect(stored()).toEqual([]);
+    expect(answers()).toEqual([HOW_TO_ADDRESS, HOW_TO_ADDRESS]);
+    expect(readMarks()).toEqual([]);
+  });
+
+  it("posts nothing in a channel that isn't found or that they aren't in, and lists theirs", async () => {
+    await worker(delivery(ALICE_PHONE, "#ventas hola", "wamid.IN1"));
+    await worker(delivery(ALICE_PHONE, "@carla hola", "wamid.IN2"));
+    expect(stored()).toEqual([]);
+    expect(answers()[0]).toContain("No encuentro el canal #ventas");
+    expect(answers()[0]).toContain("#general, #proyecto-x");
+    // Never the name of a channel they can't see, nor a customer's conversation.
+    expect(answers()[0]).not.toContain("wa_customer");
+    expect(answers()[1]).toBe("No encuentro a @carla.");
+  });
+
+  it("asks for a destination when the quoted notification is unknown, someone else's or groups several", async () => {
+    await worker(delivery(ALICE_PHONE, "ok", "wamid.IN1", "wamid.OLD"));
+    notified("wamid.OUT2", [{ channelId: proyecto.channelId, sk: "0001#m1" }], BOB.userId);
+    await worker(delivery(ALICE_PHONE, "ok", "wamid.IN2", "wamid.OUT2"));
+    notified("wamid.OUT3", [
+      { channelId: proyecto.channelId, sk: "0001#m1" },
+      { channelId: dm.channelId, sk: "0002#m2" },
+    ]);
+    await worker(delivery(ALICE_PHONE, "ok", "wamid.IN3", "wamid.OUT3"));
+    expect(stored()).toEqual([]);
+    expect(answers().map((text) => text.slice(0, 20))).toEqual([
+      "No sé a qué conversa",
+      "No sé a qué conversa",
+      "Ese aviso agrupa var",
+    ]);
+    // With the prefix, the same swipe goes where it says.
+    await worker(delivery(ALICE_PHONE, "#proyecto-x ok", "wamid.IN4", "wamid.OUT3"));
+    expect(stored().map((m) => m.channelId)).toEqual([proyecto.channelId]);
+  });
+
+  it("refuses a conversation they lost access to, an archived one and a customer's", async () => {
+    notified("wamid.OUT1", [{ channelId: ventas.channelId, sk: "0001#m1" }]);
+    await worker(delivery(ALICE_PHONE, "ok", "wamid.IN1", "wamid.OUT1"));
+    mockChannels({ ...proyecto, archived: true });
+    notified("wamid.OUT2", [{ channelId: proyecto.channelId, sk: "0001#m1" }]);
+    await worker(delivery(ALICE_PHONE, "ok", "wamid.IN2", "wamid.OUT2"));
+    mockChannels(customer);
+    notified("wamid.OUT3", [{ channelId: customer.channelId, sk: "0001#m1" }]);
+    await worker(delivery(ALICE_PHONE, "ok", "wamid.IN3", "wamid.OUT3"));
+    expect(stored()).toEqual([]);
+    expect(answers()).toEqual([
+      "Ya no puedes escribir en esa conversación (no existe o se archivó).",
+      "Ya no puedes escribir en esa conversación (no existe o se archivó).",
+      "Las conversaciones con clientes se responden desde la app por ahora.",
+    ]);
+  });
+
+  it("stores nothing twice when the same WhatsApp message is processed again", async () => {
+    ddbMock
+      .on(QueryCommand, { TableName: MESSAGES })
+      .resolves({ Items: [{ clientId: "wa:wamid.IN1", userId: ALICE.userId, messageId: "m9" }] });
+    await worker(delivery(ALICE_PHONE, "#general hola", "wamid.IN1"));
+    expect(stored()).toEqual([]);
+    expect(readMarks()).toEqual(["wamid.IN1"]);
+  });
+
+  it("a quoted command is an answer, not a command; a bare one still is", async () => {
+    notified("wamid.OUT1", [{ channelId: proyecto.channelId, sk: "0001#m1" }]);
+    await worker(delivery(ALICE_PHONE, "pausa", "wamid.IN1", "wamid.OUT1"));
+    expect(stored().map((m) => m.text)).toEqual(["pausa"]);
+    expect(rows.get(`remote#${ALICE.userId}`)).not.toHaveProperty("paused");
+  });
+
+  it("still logs no text and no number", async () => {
+    await worker(delivery(ALICE_PHONE, "#general texto-privado-123", "wamid.IN1"));
+    await worker(delivery(ALICE_PHONE, "texto-privado-456", "wamid.IN2"));
+    expect(logged()).toContain("message stored");
+    for (const secret of [TOKEN, ALICE_PHONE, "texto-privado"]) {
+      expect(logged()).not.toContain(secret);
+    }
   });
 });

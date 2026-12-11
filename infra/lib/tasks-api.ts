@@ -587,6 +587,12 @@ export class TasksApi extends Construct {
         WHATSAPP_MEMBERS_PARAMETER: whatsappMembersParameterName(stage),
         WHATSAPP_ENABLED_PARAMETER: whatsappEnabledParameterName(stage),
         // The remote control (BLUEPRINT 6): who is linked, and the token to write to them.
+        // An answer from WhatsApp is posted like any message: its links' index, and
+        // the push (and WhatsApp) of the others.
+        CHANNEL_MEDIA_TABLE: data.channelMedia.tableName,
+        PUSH_SUBSCRIPTIONS_TABLE: data.pushSubscriptions.tableName,
+        VAPID_PARAMETER: vapidParameterName(stage),
+        WHATSAPP_WORKER_FUNCTION: whatsappWorkerFunctionName(stage),
         WHATSAPP_LINKED_PHONES_PARAMETER,
         META_SYSTEM_USER_TOKEN_PARAMETER,
         META_GRAPH_VERSION,
@@ -1122,6 +1128,20 @@ export class TasksApi extends Construct {
     // The remote control: a linked person's state and batch (read, update), and
     // starting its own flush. By name: a function can't refer to itself.
     data.whatsapp.grant(this.whatsappWorker, "dynamodb:GetItem", "dynamodb:UpdateItem");
+    // An answer from WhatsApp is posted as the `message` action posts: where it
+    // goes (the person's channels, the thread's parent), the duplicate check, the
+    // parent's counters, its links' index, and the push to the others.
+    data.channels.grant(this.whatsappWorker, "dynamodb:Scan");
+    data.messages.grant(
+      this.whatsappWorker,
+      "dynamodb:GetItem",
+      "dynamodb:Query",
+      "dynamodb:UpdateItem",
+    );
+    data.channelMedia.grant(this.whatsappWorker, "dynamodb:PutItem");
+    data.users.grant(this.whatsappWorker, "dynamodb:GetItem");
+    data.pushSubscriptions.grant(this.whatsappWorker, "dynamodb:Query", "dynamodb:DeleteItem");
+    grantReadVapid(this.whatsappWorker, stage);
     this.whatsappWorker.addToRolePolicy(
       new PolicyStatement({
         actions: ["lambda:InvokeFunction"],

@@ -1,8 +1,11 @@
 import { PutCommand } from "@aws-sdk/lib-dynamodb";
 import {
   newMessageSk,
+  textTooLong,
+  threadSkPrefix,
   whatsappAuthorId,
   type Message,
+  type MessageThreadUpdatedEvent,
   type ServerEvent,
 } from "@mindfultech/shared";
 import { ulid } from "ulid";
@@ -11,10 +14,12 @@ import { channelAudience, touchChannel } from "../lib/channels";
 import { ddb, tables } from "../lib/ddb";
 import { errorFields, log } from "../lib/logger";
 import { MetaError } from "../lib/meta";
-import { storedMessage } from "../lib/messages";
+import { findSentMessage, storedMessage } from "../lib/messages";
+import { announceMessage, storeMessage, storeReply } from "../lib/postMessage";
 import {
   claimMessage,
   ensureContactChannel,
+  markWhatsAppRead,
   parseWebhook,
   REENGAGEMENT_REQUIRED,
   releaseMessage,
@@ -27,13 +32,15 @@ import {
 import {
   addMissed,
   appendBatch,
+  commandAnswer,
   flushDelayMs,
   formatBatch,
   getRemote,
   linkedUsers,
+  missedNote,
   parseCommand,
   recordNotified,
-  remoteAnswer,
+  routeRemote,
   remoteLinks,
   remoteWindowOpen,
   scheduleFlush,
@@ -42,6 +49,7 @@ import {
   touchInbound,
   type LinkedUser,
   type RemoteEvent,
+  type RemoteRoute,
 } from "../lib/whatsappRemote";
 
 /** What one delivery did, for the logs and the tests. */
@@ -51,7 +59,7 @@ export interface WebhookRun {
   duplicates: number;
   /** For a number that isn't the configured one, or while the bridge is off. */
   discarded: number;
-  /** From a linked person's own phone (the remote control): answered, not posted. */
+  /** From a linked person's own phone (the remote control): a command, or their answer. */
   remote?: number;
 }
 
@@ -151,29 +159,16 @@ async function notify(
   return run;
 }
 
-/**
- * What a linked person wrote to our number from their own phone: it reopens
- * their 24-hour window, and a command is carried out. Answering a
- * conversation from WhatsApp is the next step (RC-3): nothing is posted.
- */
-async function remoteInbound(
-  inbound: InboundMessage,
-  user: LinkedUser,
-  fromPhoneNumberId: string,
-): Promise<void> {
-  const missed = await touchInbound(user.userId, Math.min(inbound.at, Date.now()));
-  const command = inbound.type === "text" ? parseCommand(inbound.text) : null;
-  if (command === "pause") await setPaused(user.userId, true);
-  if (command === "resume") await setPaused(user.userId, false);
-  log.info("whatsapp remote message", { userId: user.userId, command, missed });
-  // Stored: an answer that fails must not make the retry run the command again.
+/** Tells a linked person something on their WhatsApp. Best effort: never throws. */
+async function answer(user: LinkedUser, fromPhoneNumberId: string, lines: string[]): Promise<void> {
+  if (lines.length === 0) return;
   try {
     const token = await whatsappToken.get();
     if (!token) throw new Error("no token");
     await sendWhatsAppText({
       fromPhoneNumberId,
       to: user.waId,
-      text: remoteAnswer(command, missed),
+      text: lines.join("\n\n"),
       token,
     });
   } catch (err) {
@@ -182,6 +177,111 @@ async function remoteInbound(
       metaCode: err instanceof MetaError ? err.code : undefined,
     });
   }
+}
+
+/**
+ * Posts what a linked person wrote as an ordinary message of theirs, marked
+ * `via: "whatsapp"`. Its `clientId` is made of the WhatsApp id, so a second
+ * run for the same message (a retry after the claim was released) finds it
+ * and stores nothing.
+ * @returns `false` when the thread it answered is gone.
+ */
+async function postAs(
+  user: LinkedUser,
+  inbound: InboundMessage,
+  route: Extract<RemoteRoute, { ok: true }>,
+  now: number,
+): Promise<boolean> {
+  const { channel, thread, text } = route;
+  const clientId = `wa:${inbound.wamid}`;
+  if (await findSentMessage(channel.channelId, user.userId, clientId, thread?.sk)) return true;
+  const message: Message = {
+    messageId: ulid(now),
+    channelId: channel.channelId,
+    sk: thread ? `${threadSkPrefix(thread.sk)}${newMessageSk(now)}` : newMessageSk(now),
+    ...(thread && { parentId: thread.messageId, parentSk: thread.sk }),
+    userId: user.userId,
+    userEmail: user.email,
+    text,
+    attachments: [],
+    createdAt: now,
+    reactions: {},
+    clientId,
+    via: "whatsapp",
+  };
+  let parentCounters: MessageThreadUpdatedEvent | null = null;
+  if (thread) {
+    parentCounters = await storeReply(message, thread, user.userId, now);
+    if (!parentCounters) return false;
+  } else {
+    await storeMessage(message);
+  }
+  log.info("message stored", {
+    channelId: channel.channelId,
+    messageId: message.messageId,
+    userId: user.userId,
+    via: "whatsapp",
+  });
+  // Stored: from here on a failure must not make the retry post it again.
+  try {
+    await announceMessage(channel, message, clientId, parentCounters);
+  } catch (err) {
+    log.error("whatsapp remote message not announced", {
+      channelId: channel.channelId,
+      ...errorFields(err),
+    });
+  }
+  return true;
+}
+
+/**
+ * What a linked person wrote to our number from their own phone: it reopens
+ * their 24-hour window; a command is carried out; anything else is posted in
+ * the conversation it names or answers, as them. What can't be placed is
+ * posted nowhere, and they are told why.
+ */
+async function remoteInbound(
+  inbound: InboundMessage,
+  user: LinkedUser,
+  fromPhoneNumberId: string,
+  now: number,
+): Promise<void> {
+  const missed = await touchInbound(user.userId, Math.min(inbound.at, now));
+  const lines = missed > 0 ? [missedNote(missed)] : [];
+  // A command is a message of its own, never an answer to a notification.
+  const command =
+    inbound.type === "text" && !inbound.quotedWamid ? parseCommand(inbound.text) : null;
+  if (command) {
+    if (command !== "help") await setPaused(user.userId, command === "pause");
+    log.info("whatsapp remote command", { userId: user.userId, command });
+    return answer(user, fromPhoneNumberId, [...lines, commandAnswer(command)]);
+  }
+  if (inbound.type !== "text" || textTooLong(inbound.text ?? "")) {
+    return answer(user, fromPhoneNumberId, [
+      ...lines,
+      inbound.type === "text"
+        ? "Ese mensaje es demasiado largo para publicarlo."
+        : "Por ahora solo puedo publicar texto.",
+    ]);
+  }
+  const route = await routeRemote(inbound, user);
+  if (!route.ok) {
+    log.info("whatsapp remote message not placed", { userId: user.userId });
+    return answer(user, fromPhoneNumberId, [...lines, route.answer]);
+  }
+  if (!(await postAs(user, inbound, route, now))) {
+    return answer(user, fromPhoneNumberId, [...lines, "Ese hilo ya no existe."]);
+  }
+  // Their blue ticks say it was posted; words only when there is something else to say.
+  try {
+    const token = await whatsappToken.get();
+    if (token) await markWhatsAppRead({ fromPhoneNumberId, wamid: inbound.wamid, token });
+  } catch (err) {
+    log.warn("whatsapp message not marked read", {
+      metaCode: err instanceof MetaError ? err.code : undefined,
+    });
+  }
+  await answer(user, fromPhoneNumberId, lines);
 }
 
 /** What a message that isn't text reads as, until its content is shown (the next phase). */
@@ -299,7 +399,7 @@ async function delivery(event: { body?: string }): Promise<WebhookRun> {
     try {
       const user = linked.get(message.waId);
       if (user) {
-        await remoteInbound(message, user, message.phoneNumberId);
+        await remoteInbound(message, user, message.phoneNumberId, now);
         run.remote = (run.remote ?? 0) + 1;
       } else {
         await post(message, memberIds, now);

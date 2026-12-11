@@ -6,17 +6,29 @@ import {
   UpdateCommand,
   paginateScan,
 } from "@aws-sdk/lib-dynamodb";
-import { WHATSAPP_WINDOW_MS, type Channel, type Message } from "@mindfultech/shared";
+import {
+  channelSlug,
+  dmChannelId,
+  mentionHandle,
+  WHATSAPP_WINDOW_MS,
+  type Channel,
+  type Message,
+  type Role,
+} from "@mindfultech/shared";
+import { getAccessibleChannel, scanChannels, visibleTo } from "./channels";
 import { ddb, tables } from "./ddb";
 import { requireEnv } from "./env";
 import { errorFields, log } from "./logger";
 import { optionalSecret } from "./secret";
+import { defaultDisplayName, toUserProfile } from "./users";
 
 // ---------------------------------------------------------------------------
 // WhatsApp as a remote control (BLUEPRINT 6, RC-2): what a linked person would
 // get as a push notification also reaches their own WhatsApp, in one chat with
 // our number. Notifications for one person wait up to a minute and go out as
-// one message. Answers from WhatsApp are RC-3; here only the commands.
+// one message. What they answer there is posted in the right conversation,
+// under their own name (RC-3): by the notification they swiped on, or by a
+// `#channel` / `@person` prefix.
 //
 // Nothing in this file logs a message's text, a phone number or the token.
 // ---------------------------------------------------------------------------
@@ -51,20 +63,27 @@ export const remoteLinks = async () => parseLinks(await linkedPhones.get());
 export interface LinkedUser {
   userId: string;
   waId: string;
+  email: string;
+  role: Role;
 }
 
 /** The linked people who have an account (the directory is a handful of rows). */
 export async function linkedUsers(links: Map<string, string>): Promise<LinkedUser[]> {
   if (links.size === 0) return [];
   const found: LinkedUser[] = [];
-  const pages = paginateScan(
-    { client: ddb },
-    { TableName: tables.users, ProjectionExpression: "userId, email" },
-  );
+  const pages = paginateScan({ client: ddb }, { TableName: tables.users });
   for await (const page of pages) {
     for (const item of page.Items ?? []) {
-      const waId = typeof item.email === "string" ? links.get(item.email.toLowerCase()) : undefined;
-      if (waId) found.push({ userId: String(item.userId), waId });
+      const profile = toUserProfile(item);
+      const waId = links.get(profile.email.toLowerCase());
+      if (waId) {
+        found.push({
+          userId: profile.userId,
+          waId,
+          email: profile.email,
+          role: profile.role ?? "member",
+        });
+      }
     }
   }
   return found;
@@ -364,27 +383,175 @@ export const REMOTE_HELP = [
   "• *pausa*: dejar de recibir avisos",
   "• *reanudar*: volver a recibirlos",
   "• *ayuda*: este mensaje",
+  "Para responder un aviso, desliza sobre él y escribe: se publica en esa conversación con tu nombre.",
+  "Para empezar: *#canal tu mensaje* o *@persona tu mensaje*.",
   "WhatsApp solo nos deja escribirte durante 24 horas desde tu último mensaje: escribe cualquier cosa aquí para seguir recibiendo avisos.",
 ].join("\n");
 
-/** What the bot answers to a linked person's message. */
-export function remoteAnswer(command: RemoteCommand | null, missed: number): string {
-  const lines: string[] = [];
-  if (missed > 0) {
-    lines.push(
-      missed === 1
-        ? "Mientras no podíamos escribirte hubo 1 aviso que no te llegó. Míralo en la app."
-        : `Mientras no podíamos escribirte hubo ${missed} avisos que no te llegaron. Míralos en la app.`,
+/** "While we couldn't write to you…": what a person hears once, the next time they write. */
+export const missedNote = (missed: number) =>
+  missed === 1
+    ? "Mientras no podíamos escribirte hubo 1 aviso que no te llegó. Míralo en la app."
+    : `Mientras no podíamos escribirte hubo ${missed} avisos que no te llegaron. Míralos en la app.`;
+
+/** What the bot answers to a command. */
+export function commandAnswer(command: RemoteCommand): string {
+  if (command === "pause") return "Avisos en pausa. Escribe *reanudar* para volver a recibirlos.";
+  if (command === "resume") return "Listo: vuelves a recibir avisos.";
+  return REMOTE_HELP;
+}
+
+// --- Where an answer goes ----------------------------------------------------------
+
+export const HOW_TO_ADDRESS =
+  "Para responder, desliza sobre un aviso y escribe. Para empezar una conversación: *#canal tu mensaje* o *@persona tu mensaje*.";
+
+/** `#canal texto` or `@persona texto`; `null` when the text starts with neither. */
+export function parseAddress(
+  text: string,
+): { kind: "channel" | "person"; name: string; text: string } | null {
+  const match = /^\s*([#@])([\p{L}\p{N}._-]{1,80})(?:\s+([\s\S]*))?$/u.exec(text);
+  if (!match) return null;
+  return {
+    kind: match[1] === "#" ? "channel" : "person",
+    name: (match[2] ?? "").replace(/[.]+$/, "").toLowerCase(),
+    text: (match[3] ?? "").trim(),
+  };
+}
+
+export type RemoteRoute =
+  | { ok: true; channel: Channel; thread?: { messageId: string; sk: string }; text: string }
+  /** Nothing is posted; the person is told why. */
+  | { ok: false; answer: string };
+
+const refuse = (answer: string): RemoteRoute => ({ ok: false, answer });
+const names = (list: string[]) => list.slice(0, 8).join(", ");
+
+/** The channel a `#name` means, among the ones this person may post in. */
+async function channelNamed(name: string, user: LinkedUser, text: string): Promise<RemoteRoute> {
+  const mine = visibleTo(await scanChannels(), user.userId, user.role).filter(
+    (channel) => channel.type !== "dm" && !channel.archived && !channel.whatsapp,
+  );
+  const keysOf = (channel: Channel) => [channelSlug(channel), channel.name.toLowerCase()];
+  const exact = mine.filter((channel) => keysOf(channel).includes(name));
+  const found =
+    exact.length > 0
+      ? exact
+      : mine.filter((channel) => keysOf(channel).some((key) => key.startsWith(name)));
+  if (found.length === 1 && found[0]) return { ok: true, channel: found[0], text };
+  if (found.length > 1) {
+    return refuse(
+      `Hay varios canales que empiezan así: ${names(found.map((c) => `#${channelSlug(c)}`))}. Escribe el nombre completo.`,
     );
   }
-  if (command === "pause")
-    lines.push("Avisos en pausa. Escribe *reanudar* para volver a recibirlos.");
-  else if (command === "resume") lines.push("Listo: vuelves a recibir avisos.");
-  else if (command === "help") lines.push(REMOTE_HELP);
-  else {
-    lines.push(
-      "Responder desde WhatsApp llega en la próxima versión; por ahora contesta en la app. Escribe *ayuda* para ver los comandos.",
+  return refuse(
+    `No encuentro el canal #${name}. Tus canales: ${names(mine.map((c) => `#${channelSlug(c)}`))}.`,
+  );
+}
+
+/** The DM with the person an `@handle` means. It must exist: nothing is created from WhatsApp. */
+async function personNamed(handle: string, user: LinkedUser, text: string): Promise<RemoteRoute> {
+  const people: Array<{ userId: string; name: string; keys: string[] }> = [];
+  for await (const page of paginateScan({ client: ddb }, { TableName: tables.users })) {
+    for (const item of page.Items ?? []) {
+      const profile = toUserProfile(item);
+      if (profile.userId === user.userId) continue;
+      people.push({
+        userId: profile.userId,
+        name: profile.displayName,
+        keys: [mentionHandle(profile.displayName), defaultDisplayName(profile.email).toLowerCase()],
+      });
+    }
+  }
+  const exact = people.filter((person) => person.keys.includes(handle));
+  const found =
+    exact.length > 0
+      ? exact
+      : people.filter((person) => person.keys.some((key) => key.startsWith(handle)));
+  if (found.length > 1) {
+    return refuse(
+      `Hay varias personas que empiezan así: ${names(found.map((p) => `@${p.keys[0]}`))}. Escribe el nombre completo.`,
     );
   }
-  return lines.join("\n\n");
+  const person = found[0];
+  if (!person) return refuse(`No encuentro a @${handle}.`);
+  const channel = await getAccessibleChannel(dmChannelId(user.userId, person.userId), user);
+  if (!channel) {
+    return refuse(
+      `Todavía no tienes un mensaje directo con ${person.name}. Ábrelo una vez en la app y vuelve a escribir.`,
+    );
+  }
+  return { ok: true, channel, text };
+}
+
+/** The conversation of the notification they swiped on (`out#<wamid>`). */
+async function quotedConversation(
+  wamid: string,
+  user: LinkedUser,
+  text: string,
+): Promise<RemoteRoute> {
+  const { Item } = await ddb.send(
+    new GetCommand({ TableName: table(), Key: { id: `out#${wamid}` } }),
+  );
+  const items = Array.isArray(Item?.items)
+    ? (Item.items as Array<Pick<RemoteNotice, "channelId" | "sk" | "threadSk">>)
+    : [];
+  // Unknown (older than a month), or a notification that went to someone else.
+  if (items.length === 0 || Item?.to !== user.userId) {
+    return refuse(
+      "No sé a qué conversación va esa respuesta. Empieza tu mensaje con *#canal* o *@persona*.",
+    );
+  }
+  const first = items[0];
+  const conversations = new Set(items.map((item) => `${item.channelId} ${item.threadSk ?? ""}`));
+  if (!first || conversations.size > 1) {
+    return refuse(
+      "Ese aviso agrupa varias conversaciones. Empieza tu respuesta con *#canal* o *@persona*.",
+    );
+  }
+  const channel = await getAccessibleChannel(first.channelId, user);
+  if (!channel)
+    return refuse("Ya no puedes escribir en esa conversación (no existe o se archivó).");
+  if (!first.threadSk) return { ok: true, channel, text };
+  // A reply to a thread's notification stays in that thread, while its parent exists.
+  const parent = await ddb.send(
+    new GetCommand({
+      TableName: tables.messages,
+      Key: { channelId: first.channelId, sk: first.threadSk },
+      ProjectionExpression: "messageId, sk",
+    }),
+  );
+  return typeof parent.Item?.messageId === "string"
+    ? { ok: true, channel, thread: { messageId: parent.Item.messageId, sk: first.threadSk }, text }
+    : { ok: true, channel, text };
+}
+
+/**
+ * Where what a linked person wrote goes: the conversation its `#channel` or
+ * `@person` prefix names, else the one of the notification it answers. With
+ * neither, nowhere: guessing could post it in the wrong place.
+ */
+export async function routeRemote(
+  inbound: { text?: string; quotedWamid?: string },
+  user: LinkedUser,
+): Promise<RemoteRoute> {
+  const text = (inbound.text ?? "").trim();
+  if (!text) return refuse("Por ahora solo puedo publicar texto.");
+  const address = parseAddress(text);
+  let route: RemoteRoute;
+  if (address) {
+    if (!address.text) return refuse(HOW_TO_ADDRESS);
+    route =
+      address.kind === "channel"
+        ? await channelNamed(address.name, user, address.text)
+        : await personNamed(address.name, user, address.text);
+  } else if (inbound.quotedWamid) {
+    route = await quotedConversation(inbound.quotedWamid, user, text);
+  } else {
+    return refuse(HOW_TO_ADDRESS);
+  }
+  if (route.ok && route.channel.whatsapp) {
+    return refuse("Las conversaciones con clientes se responden desde la app por ahora.");
+  }
+  return route;
 }
