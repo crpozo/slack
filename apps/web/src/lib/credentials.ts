@@ -190,6 +190,18 @@ const KEYWORD_LABEL = new RegExp(
 const strip = (token: string) =>
   token.replace(/^["'`(<[]+/, "").replace(/(?<!["'`)>\],.;!?])["'`)>\],.;!?]+$/, "");
 
+/**
+ * An SSH public key, whole: its type, the key and (often) a comment
+ * ("ssh-ed25519 AAAA… rene@laptop"). One thing, and public: made to be handed out.
+ */
+const SSH_PUBLIC_KEY =
+  /^(?:ssh-(?:rsa|ed25519|dss)|ecdsa-sha2-nistp\d+|sk-(?:ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com)\s+[A-Za-z0-9+/]{40,}={0,3}(?:\s+\S.*)?$/;
+export const isSshPublicKey = (text: string) => SSH_PUBLIC_KEY.test(text.trim());
+
+/** A private key in PEM armour (several lines): the one kind of secret that isn't one line. */
+const PRIVATE_KEY = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/;
+export const hasPrivateKey = (text: string) => PRIVATE_KEY.test(text);
+
 export type CredentialKind =
   "email-password" | "user-password" | "keyword" | "token" | "inline" | "url";
 
@@ -197,6 +209,9 @@ export type CredentialKind =
 export function credentialKind(text: string): CredentialKind | null {
   const trimmed = text.trim();
   if (!trimmed) return null;
+  // Phase 90: a private key is a secret whatever its shape; a public key never is.
+  if (hasPrivateKey(trimmed)) return "token";
+  if (isSshPublicKey(trimmed)) return null;
   // A password is one line. Several lines are notes, Markdown, code, a list:
   // sending those as a secret hides a whole message over one word in it.
   if (/[\r\n]/.test(trimmed)) return null;
@@ -309,6 +324,8 @@ function labelFor(token: string): string | null {
  * and anything else stays one part: a single value is shown as before.
  */
 export function secretParts(text: string): SecretPart[] {
+  // Phase 90: a key is one thing to copy, never its words one by one.
+  if (hasPrivateKey(text)) return [{ label: "Private key", value: text.trim() }];
   const parts: SecretPart[] = [];
   const lines = text
     .split(/\r?\n/)
@@ -328,6 +345,10 @@ export function secretParts(text: string): SecretPart[] {
       !USERNAMES.includes(line.toLowerCase())
     ) {
       parts.push({ label: null, value: line, heading: true });
+      continue;
+    }
+    if (isSshPublicKey(line)) {
+      parts.push({ label: "SSH key", value: line });
       continue;
     }
     const labeled = LABELED.exec(line);

@@ -250,3 +250,25 @@ describe("a pasted terminal prompt isn't a credential (Phase 89)", () => {
     expect(detectCredentials("admin@empresa.com Xk9#vRQ2pLm")).toBe(true);
   });
 });
+
+describe("keys (Phase 90)", () => {
+  const PUBLIC =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJnUhfPAzAuwWENnKLelpZwScSprrj0cn5RzXm0Lk04Q rene@laptop";
+  const PRIVATE =
+    "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmU\nAAAAC3NzaC1lZDI1NTE5\n-----END OPENSSH PRIVATE KEY-----";
+
+  it("an SSH public key stays in one piece, with its type and comment", () => {
+    expect(secretParts(PUBLIC)).toEqual([{ label: "SSH key", value: PUBLIC }]);
+    expect(secretParts(`Servidor de staging:\n${PUBLIC}\nroot Xk9#vRQ2pLm`)[1]).toEqual({
+      label: "SSH key",
+      value: PUBLIC,
+    });
+  });
+
+  it("a public key isn't a secret; a private key always is, in one piece", () => {
+    expect(detectCredentials(PUBLIC)).toBe(false);
+    expect(detectCredentials("ssh-rsa " + "A".repeat(80) + "==")).toBe(false);
+    expect(detectCredentials(PRIVATE)).toBe(true);
+    expect(secretParts(PRIVATE)).toEqual([{ label: "Private key", value: PRIVATE }]);
+  });
+});

@@ -17,6 +17,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 
 ### Fixed
 
+- **Keys in a secret stay whole:** an SSH public key ("ssh-ed25519 AAAA… name@host") was shown
+  as three "passwords" (its type, the key, its comment), each with its own copy button. It's
+  now one part, **SSH key**, copied in one click. A public key alone is no longer sent as a
+  secret (it's made to be handed out), and a private key (`-----BEGIN … PRIVATE KEY-----`) now
+  always is, as one part.
+
 - **A pasted terminal prompt is no longer sent as a secret:** a message with a shell's
   `user@host` ("carlos@Carlos-MacBook-Pro folder %", "deploy@web-server-2:~/app$") was taken for
   a password and went out masked, to be deleted in 24 hours. It's now read as what it is; a real
