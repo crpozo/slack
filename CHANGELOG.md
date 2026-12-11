@@ -7,6 +7,14 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 
 ### Added
 
+- **Your notifications, on WhatsApp too:** if your phone is linked (an admin sets it), what you
+  would get as a push notification also arrives in your WhatsApp, from the company's number, while
+  you aren't in front of the app: every message of a DM, every message of a private channel you
+  are in, and the public ones that mention you. Each says where and who (`#proyecto-x · Carlos`),
+  and what arrives within a minute comes as one message. A secret or a Vault card is announced
+  without its content. WhatsApp only lets the number write to you for 24 hours after you last
+  wrote to it: write anything there to keep receiving, `pausa` to stop, `reanudar` to resume,
+  `ayuda` for help. Answering from WhatsApp comes next.
 - **Vacation days you already agreed, without the approval:** besides requesting vacation, you
   can now **register** days that were agreed outside the app (say, over WhatsApp). In the
   Vacations panel, **Register agreed days** (or "Already agreed" in the vacation form) puts them

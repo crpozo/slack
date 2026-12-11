@@ -1348,7 +1348,7 @@ Deferred from Phase 34: it moves the guest security boundary, so it gets its own
 
 ## 6. WhatsApp integration (Integración WhatsApp)
 
-> **Status: approved by René on 2026-12-11 (decisions in 6.1). RC-0 done, RC-1 in progress.**
+> **Status: approved by René on 2026-12-11 (decisions in 6.1). RC-0 and RC-1 done, RC-2 built.**
 > Branch: `feature/whatsapp-integration`.
 
 **WhatsApp as a remote control for this app.** Carlos and René look at WhatsApp more than at the app. So what they would get as a push notification also arrives in their WhatsApp, in one chat with the company's number, and what they answer there is posted in the right channel or DM, under their own name.
@@ -1403,9 +1403,9 @@ Lambda whatsapp-worker, per recipient
    linked? paused? → skip
    window closed (no message from them in 24 h) → count it in remote#<userId>.missed, skip
    add the notification to batch#<userId>
-   first one of the batch → one-time schedule: run the worker again in 60 s { kind: "flush", userId }
+   first one of the batch → Invoke whatsapp-worker itself (async) { kind: "flush", userId, at: now + 60 s }
 
-Lambda whatsapp-worker, 60 s later (flush)
+Lambda whatsapp-worker, the flush run: waits until `at` (never more than 60 s), then
    take batch#<userId> (conditional delete: a second flush finds nothing)
    POST graph.facebook.com/v25.0/<phone-number-id>/messages   (Bearer token from SSM), ONE message:
         *#proyecto-x* · Carlos
@@ -1428,7 +1428,7 @@ Lambda whatsapp-worker
    ├─ no  → customer inbox, as today (Phase 83)
    └─ yes → remote flow:
         remote#<userId>.lastInboundAt = now          (reopens the 24-hour window)
-        missed > 0 → answer "You missed 3 in #proyecto-x, 1 from Carlos"
+        missed > 0 → answer how many notifications they missed (per conversation: RC-4)
         command (pausa, reanudar, ayuda)             → do it, answer
         quotes a message (context.id)                → out#<that wamid> → channel (and thread)
                                                        grouped message with several conversations → ask which
@@ -1439,7 +1439,7 @@ Lambda whatsapp-worker
         mark the WhatsApp message as read            (blue ticks = it was posted)
 ```
 
-The 60 seconds are counted from the first notification of a batch, so nothing waits longer than that. The wait is a one-time EventBridge Scheduler schedule that deletes itself after it runs: nothing always on, no Lambda sleeping, free at this volume (one IAM role added to the stack).
+The 60 seconds are counted from the first notification of a batch, so nothing waits longer than that. The wait is the flush run itself: the worker starts another run of itself without waiting for it, and that run waits its minute before it sends. Nothing is always on, and a minute of an idle 256 MB Lambda is about USD 0.0002, inside the free tier at this volume. (An EventBridge Scheduler schedule was the first choice: its SDK client pulled newer versions of the packages every other AWS client shares, which broke the backend's type check, and it added an IAM role to a stack that counts its resources. The run that waits needs neither.)
 
 ### 6.3 What the user sees
 
@@ -1460,8 +1460,8 @@ No new table, no index.
 |---|---|---|
 | `msg#<wamid>` | **Deduplication** (exists). Written with `attribute_not_exists(id)` before anything is posted; a second delivery of the same `wamid` fails the condition and is skipped. Deleted if posting fails, so the retry can take it. | 7 days |
 | `out#<wamid>` | **Routing of replies.** For each WhatsApp message sent: `{ to, items: [{ channelId, sk, threadSk? }] }`. A reply that quotes that `wamid` goes to its conversation when all items share one; otherwise the bot asks. `to` must be the user who is answering. (Exists for the inbox with `{ channelId, sk }`.) | 30 days |
-| `batch#<userId>` | **New.** Notifications waiting for the 60-second flush: `{ openedAt, items: [...] }`. Created by the first one (which also creates the schedule), appended by the rest, deleted by the flush. | 1 hour |
-| `remote#<userId>` | **New.** One per linked person: `{ waId, lastInboundAt, paused, missed: { <channelId>: count } }`. `lastInboundAt` is the 24-hour window. | None |
+| `batch#<userId>` | **New.** Notifications waiting for the 60-second flush: `{ openedAt, items: [...] }`. Created by the first one (which also starts the flush run), appended by the rest, deleted by the flush. | 1 hour |
+| `remote#<userId>` | **New.** One per linked person: `{ lastInboundAt, paused, missed }`. `lastInboundAt` is the 24-hour window; `missed` counts what wasn't sent while it was closed (per conversation from RC-4). The phone itself is only in the parameter. | None |
 
 **`slack-<stage>-messages`**: a message posted from WhatsApp is an ordinary message of that user plus `via: "whatsapp"` and `clientId: "wa:<wamid>"`. The `clientId` gives a second guard against posting twice (`findSentMessage`, the same check a retried send from the app uses).
 
@@ -1509,7 +1509,7 @@ Minimum IAM (changes only):
 |---|---|---|
 | `whatsapp-webhook` | `ssm:GetParameter` on `/mindfultech/meta/app-secret` and `/verify-token` | The two Secrets Manager secrets and their reference parameters |
 | `message` | `ssm:GetParameter` on the token (RC-1) and on `linked-phones` (RC-2); `lambda:InvokeFunction` on `whatsapp-worker` (RC-2) | The old token secret (RC-1) |
-| `whatsapp-worker` | From RC-2: `ssm:GetParameter` on the token and on `linked-phones`; `scheduler:CreateSchedule` on its own schedule group and `iam:PassRole` on the schedule's role. `whatsapp` table: `GetItem`, `UpdateItem` (it has `PutItem`, `DeleteItem`). `messages`: `GetItem`, `Query`, `UpdateItem`, and the thread transaction (it has `PutItem`). `users`: `GetItem` (it has `Scan`). Push to the others: `Query` and `DeleteItem` on push subscriptions and the VAPID parameter | Nothing |
+| `whatsapp-worker` | From RC-2: `ssm:GetParameter` on the token and on `linked-phones`; `lambda:InvokeFunction` on itself (the flush run); timeout 30 s → 90 s. `whatsapp` table: `GetItem`, `UpdateItem` (it has `PutItem`, `DeleteItem`). `messages`: `GetItem`, `Query`, `UpdateItem`, and the thread transaction (it has `PutItem`). `users`: `GetItem` (it has `Scan`). Push to the others: `Query` and `DeleteItem` on push subscriptions and the VAPID parameter | Nothing |
 
 No `kms:Decrypt` statement: the three SecureStrings use the default `aws/ssm` key (checked 2026-12-11), which the account's principals may use through SSM.
 
@@ -1534,7 +1534,7 @@ No `kms:Decrypt` statement: the three SecureStrings use the default `aws/ssm` ke
 | Notification: Meta says the window closed (131047) though ours said open | Window marked closed; counted in `missed` |
 | Notification: token invalid, number not registered, rate limit, timeout | Logged with Meta's code; that notification is lost (the web push still went out) |
 | Notification for a secret or a Vault card | Sent without its content |
-| The flush runs twice, or its schedule can't be created | Twice: the second finds no batch. Not created: the batch is sent at once, ungrouped |
+| The flush runs twice, or can't be started | Twice: the second finds no batch. Not started: the batch is sent at once, ungrouped |
 | Reply quotes a grouped message with several conversations | Nothing posted; the bot asks for `#channel` or `@person` |
 | A linked person writes `pausa` | No notifications until `reanudar`; answers still work |
 
@@ -1560,7 +1560,7 @@ Each is one PR to `main`, tried on `SlackDev` first.
 
 Existing and kept green: `backend/test/whatsapp.test.ts` (signature valid, tampered, missing; `GET` challenge; parser with Meta's sample payloads; claims; inbox), `infra/test/whatsapp.test.ts` (public route, exact IAM, stack size).
 
-New: parser with Meta's sample of a reply (`context.id`); routing (quote, quote of someone else's notification, expired quote, `#channel`, `@person`, ambiguous, none); access lost; duplicate delivery posts once; commands; window open, closed, reopened, 131047; notification text for DM, channel, thread, files, secret, long text; who gets one (the push rule, active in the app, paused, unlinked); grouping (one message for several notifications, flush twice, schedule failure, reply to a grouped message); `postMessage` through both callers; IAM assertions for 6.6.
+New: parser with Meta's sample of a reply (`context.id`); routing (quote, quote of someone else's notification, expired quote, `#channel`, `@person`, ambiguous, none); access lost; duplicate delivery posts once; commands; window open, closed, reopened, 131047; notification text for DM, channel, thread, files, secret, long text; who gets one (the push rule, active in the app, paused, unlinked); grouping (one message for several notifications, flush twice, flush not started, reply to a grouped message); `postMessage` through both callers; IAM assertions for 6.6.
 
 ### 6.11 Meta setup (short guide, completed in RC-1)
 

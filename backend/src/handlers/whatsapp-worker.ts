@@ -10,16 +10,39 @@ import { deliver, listConnections } from "../lib/broadcast";
 import { channelAudience, touchChannel } from "../lib/channels";
 import { ddb, tables } from "../lib/ddb";
 import { errorFields, log } from "../lib/logger";
+import { MetaError } from "../lib/meta";
 import { storedMessage } from "../lib/messages";
 import {
   claimMessage,
   ensureContactChannel,
   parseWebhook,
+  REENGAGEMENT_REQUIRED,
   releaseMessage,
   resolveMembers,
+  sendWhatsAppText,
   whatsappConfig,
+  whatsappToken,
   type InboundMessage,
 } from "../lib/whatsapp";
+import {
+  addMissed,
+  appendBatch,
+  flushDelayMs,
+  formatBatch,
+  getRemote,
+  linkedUsers,
+  parseCommand,
+  recordNotified,
+  remoteAnswer,
+  remoteLinks,
+  remoteWindowOpen,
+  scheduleFlush,
+  setPaused,
+  takeBatch,
+  touchInbound,
+  type LinkedUser,
+  type RemoteEvent,
+} from "../lib/whatsappRemote";
 
 /** What one delivery did, for the logs and the tests. */
 export interface WebhookRun {
@@ -28,6 +51,137 @@ export interface WebhookRun {
   duplicates: number;
   /** For a number that isn't the configured one, or while the bridge is off. */
   discarded: number;
+  /** From a linked person's own phone (the remote control): answered, not posted. */
+  remote?: number;
+}
+
+/** What a notification or a flush did. */
+export interface RemoteRun {
+  /** People whose batch got the notification. */
+  queued?: number;
+  /** Not sent: paused, or their 24-hour window is closed. */
+  skipped?: number;
+  /** Notifications that went out in one WhatsApp message. */
+  sent?: number;
+}
+
+/**
+ * Sends a person's batch as one WhatsApp message. A second flush finds no
+ * batch. A failure is logged with Meta's code and not retried: the web push
+ * went out anyway.
+ */
+async function flush(userId: string): Promise<RemoteRun> {
+  const items = await takeBatch(userId);
+  if (items.length === 0) return { sent: 0 };
+  const [config, token, links] = await Promise.all([
+    whatsappConfig(),
+    whatsappToken.get(),
+    remoteLinks(),
+  ]);
+  const to = (await linkedUsers(links)).find((user) => user.userId === userId)?.waId;
+  if (!config.enabled || !config.phoneNumberId || !token || !to) {
+    log.warn("whatsapp notifications dropped", { userId, count: items.length, reason: "off" });
+    return { sent: 0 };
+  }
+  const now = Date.now();
+  try {
+    const wamid = await sendWhatsAppText({
+      fromPhoneNumberId: config.phoneNumberId,
+      to,
+      text: formatBatch(items),
+      token,
+    });
+    await recordNotified(wamid, userId, items, now).catch((err: unknown) =>
+      log.warn("whatsapp notification not recorded", errorFields(err)),
+    );
+    log.info("whatsapp notifications sent", { userId, count: items.length });
+    return { sent: items.length };
+  } catch (err) {
+    const code = err instanceof MetaError ? err.code : undefined;
+    // Meta's own check of the 24 hours: ours was wrong, so it is closed from now on.
+    const closed = code === REENGAGEMENT_REQUIRED;
+    await addMissed(userId, items.length, closed).catch(() => undefined);
+    log.warn("whatsapp notifications not sent", {
+      userId,
+      count: items.length,
+      metaCode: code,
+      ...(code === undefined && errorFields(err)),
+    });
+    return { sent: 0 };
+  }
+}
+
+/**
+ * A message's notification for the people who aren't in front of the app:
+ * each linked one who isn't paused and whose window is open gets it in their
+ * batch; the first of a batch starts the run that sends it a minute later.
+ */
+async function notify(
+  event: Extract<RemoteEvent, { kind: "notify" }>,
+  worker: string,
+): Promise<RemoteRun> {
+  const run = { queued: 0, skipped: 0 };
+  const config = await whatsappConfig();
+  if (!config.enabled) return run;
+  const wanted = new Set(event.userIds);
+  const users = (await linkedUsers(await remoteLinks())).filter((user) => wanted.has(user.userId));
+  for (const { userId } of users) {
+    const now = Date.now();
+    const state = await getRemote(userId);
+    if (state.paused) {
+      run.skipped += 1;
+      continue;
+    }
+    if (!remoteWindowOpen(state, now)) {
+      await addMissed(userId, 1);
+      run.skipped += 1;
+      continue;
+    }
+    const first = await appendBatch(userId, event.notice, now);
+    run.queued += 1;
+    if (!first) continue;
+    try {
+      await scheduleFlush(userId, now, worker);
+    } catch (err) {
+      // No schedule, no waiting: this one goes out on its own.
+      log.warn("whatsapp flush not scheduled", { userId, ...errorFields(err) });
+      await flush(userId);
+    }
+  }
+  return run;
+}
+
+/**
+ * What a linked person wrote to our number from their own phone: it reopens
+ * their 24-hour window, and a command is carried out. Answering a
+ * conversation from WhatsApp is the next step (RC-3): nothing is posted.
+ */
+async function remoteInbound(
+  inbound: InboundMessage,
+  user: LinkedUser,
+  fromPhoneNumberId: string,
+): Promise<void> {
+  const missed = await touchInbound(user.userId, Math.min(inbound.at, Date.now()));
+  const command = inbound.type === "text" ? parseCommand(inbound.text) : null;
+  if (command === "pause") await setPaused(user.userId, true);
+  if (command === "resume") await setPaused(user.userId, false);
+  log.info("whatsapp remote message", { userId: user.userId, command, missed });
+  // Stored: an answer that fails must not make the retry run the command again.
+  try {
+    const token = await whatsappToken.get();
+    if (!token) throw new Error("no token");
+    await sendWhatsAppText({
+      fromPhoneNumberId,
+      to: user.waId,
+      text: remoteAnswer(command, missed),
+      token,
+    });
+  } catch (err) {
+    log.warn("whatsapp remote answer not sent", {
+      userId: user.userId,
+      metaCode: err instanceof MetaError ? err.code : undefined,
+    });
+  }
 }
 
 /** What a message that isn't text reads as, until its content is shown (the next phase). */
@@ -94,7 +248,7 @@ async function post(inbound: InboundMessage, memberIds: string[], now: number): 
  * so the retry takes it. A message for a number that isn't the configured
  * one is logged and dropped, as is everything while the bridge is off.
  */
-export const handler = async (event: { body?: string }): Promise<WebhookRun> => {
+async function delivery(event: { body?: string }): Promise<WebhookRun> {
   const run: WebhookRun = { posted: 0, duplicates: 0, discarded: 0 };
   let payload: unknown;
   try {
@@ -127,7 +281,13 @@ export const handler = async (event: { body?: string }): Promise<WebhookRun> => 
   });
   if (mine.length === 0) return run;
 
-  const memberIds = await resolveMembers(config.members);
+  // A linked person's own phone is the remote control; any other number is a customer.
+  const linked = new Map(
+    (await linkedUsers(await remoteLinks())).map((user) => [user.waId, user] as const),
+  );
+  const memberIds = mine.some((message) => !linked.has(message.waId))
+    ? await resolveMembers(config.members)
+    : [];
   let failure: unknown;
   for (const message of mine) {
     const now = Date.now();
@@ -137,8 +297,14 @@ export const handler = async (event: { body?: string }): Promise<WebhookRun> => 
       continue;
     }
     try {
-      await post(message, memberIds, now);
-      run.posted += 1;
+      const user = linked.get(message.waId);
+      if (user) {
+        await remoteInbound(message, user, message.phoneNumberId);
+        run.remote = (run.remote ?? 0) + 1;
+      } else {
+        await post(message, memberIds, now);
+        run.posted += 1;
+      }
     } catch (err) {
       failure = err;
       log.error("whatsapp message not posted", { wamid: message.wamid, ...errorFields(err) });
@@ -150,4 +316,26 @@ export const handler = async (event: { body?: string }): Promise<WebhookRun> => 
   // Thrown after the rest were handled: Lambda runs the delivery again for what failed.
   if (failure) throw failure instanceof Error ? failure : new Error("whatsapp delivery failed");
   return run;
-};
+}
+
+/**
+ * The worker's three kinds of run: a webhook delivery (above), and the remote
+ * control's own (BLUEPRINT 6): a notification from the message handler, and
+ * the flush this function starts for itself.
+ */
+export async function handler(event: { body?: string }): Promise<WebhookRun>;
+export async function handler(
+  event: RemoteEvent,
+  context?: { functionName?: string },
+): Promise<RemoteRun>;
+export async function handler(
+  event: { body?: string } | RemoteEvent,
+  context?: { functionName?: string },
+): Promise<WebhookRun | RemoteRun> {
+  if (!("kind" in event)) return delivery(event);
+  if (event.kind === "notify") return notify(event, context?.functionName ?? "");
+  // The batch's minute: later notifications for this person join it meanwhile.
+  const wait = flushDelayMs(event.at, Date.now());
+  if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+  return flush(event.userId);
+}
