@@ -1,4 +1,6 @@
+import { ConditionalCheckFailedException } from "@aws-sdk/client-dynamodb";
 import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
+import { PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { GetParameterCommand, ParameterNotFound, SSMClient } from "@aws-sdk/client-ssm";
 import {
   DeleteCommand,
@@ -13,12 +15,13 @@ import { WHATSAPP_WINDOW_MS, type Channel, type Message } from "@mindfultech/sha
 import { mockClient } from "aws-sdk-client-mock";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { handler as worker } from "../src/handlers/whatsapp-worker";
-import { parseWebhook, resetWhatsAppConfig } from "../src/lib/whatsapp";
+import { MAX_WHATSAPP_MEDIA_BYTES, parseWebhook, resetWhatsAppConfig } from "../src/lib/whatsapp";
 import {
   BATCH_SECONDS,
   flushDelayMs,
   formatBatch,
   HOW_TO_ADDRESS,
+  KEEP_RECEIVING,
   parseAddress,
   parseCommand,
   parseLinks,
@@ -43,6 +46,7 @@ import {
 
 const ssmMock = mockClient(SSMClient);
 const lambdaMock = mockClient(LambdaClient);
+const s3Mock = mockClient(S3Client);
 
 const TOKEN = "EAAtest-token-value";
 const OUR_NUMBER = "1510038015524325";
@@ -145,6 +149,8 @@ beforeEach(() => {
   resetMocks();
   ssmMock.reset();
   lambdaMock.reset();
+  s3Mock.reset();
+  s3Mock.on(PutObjectCommand).resolves({});
   resetWhatsAppConfig();
   resetRemote();
   Object.assign(process.env, {
@@ -155,6 +161,8 @@ beforeEach(() => {
     WHATSAPP_MEMBERS_PARAMETER: "/slack/test/whatsapp-members",
     WHATSAPP_ENABLED_PARAMETER: "/slack/test/whatsapp-enabled",
     WHATSAPP_LINKED_PHONES_PARAMETER: "/mindfultech/meta/linked-phones",
+    WHATSAPP_NUDGE_TEMPLATE_PARAMETER: "/mindfultech/meta/nudge-template",
+    ATTACHMENTS_BUCKET: "slack-test-attachments",
     META_SYSTEM_USER_TOKEN_PARAMETER: "/mindfultech/meta/system-user-token",
   });
   parameters = {
@@ -204,10 +212,23 @@ beforeEach(() => {
     } else if (expression.startsWith("SET lastInboundAt")) {
       row.lastInboundAt = values[":at"];
       delete row.missed;
+      delete row.missedIn;
+      delete row.nudgedAt;
+    } else if (expression.startsWith("SET nudgedAt")) {
+      if (old.nudgedAt !== undefined) {
+        throw new ConditionalCheckFailedException({ message: "nudged", $metadata: {} });
+      }
+      row.nudgedAt = values[":now"];
     } else if (expression.startsWith("SET paused")) {
       row.paused = values[":paused"];
     } else if (expression.startsWith("ADD missed")) {
       row.missed = ((old.missed as number) ?? 0) + (values[":n"] as number);
+      if (values[":where"]) {
+        row.missedIn = new Set([
+          ...((old.missedIn as Set<string>) ?? []),
+          ...(values[":where"] as Set<string>),
+        ]);
+      }
       if (expression.includes("REMOVE lastInboundAt")) delete row.lastInboundAt;
     } else {
       throw new Error(`unexpected update: ${expression}`);
@@ -267,10 +288,14 @@ describe("what a notification says", () => {
       channelId: "c-proyecto",
       sk: "0001#m1",
       head: "*#proyecto-x* · Bob",
+      where: "#proyecto-x",
       body: "¿Revisaste el PR?",
     });
     const dm = dmRow(ALICE.userId, BOB.userId);
-    expect(remoteNotice(dm, message({ channelId: dm.channelId }), "Bob").head).toBe("*Bob* (DM)");
+    expect(remoteNotice(dm, message({ channelId: dm.channelId }), "Bob")).toMatchObject({
+      head: "*Bob* (DM)",
+      where: "Bob",
+    });
     const reply = remoteNotice(proyecto, message({ parentSk: "0001#parent", sk: "t#1" }), "Bob");
     expect(reply).toMatchObject({ head: "*#proyecto-x* · Bob (hilo)", threadSk: "0001#parent" });
   });
@@ -330,6 +355,7 @@ describe("the message handler's side", () => {
             channelId: GENERAL.channelId,
             sk: "0001#m1",
             head: `*#${GENERAL.name}* · Bob`,
+            where: `#${GENERAL.name}`,
             body: "¿Revisaste el PR?",
           },
         },
@@ -523,7 +549,6 @@ describe("the worker: a linked person writes to the number", () => {
 
   it("handles Meta's retry of the same message once", async () => {
     await worker(delivery(ALICE_PHONE, "pausa"));
-    const { ConditionalCheckFailedException } = await import("@aws-sdk/client-dynamodb");
     ddbMock
       .on(PutCommand, { TableName: TABLE })
       .rejects(new ConditionalCheckFailedException({ message: "exists", $metadata: {} }));
@@ -756,5 +781,309 @@ describe("the worker: an answer from WhatsApp is posted in the right conversatio
     for (const secret of [TOKEN, ALICE_PHONE, "texto-privado"]) {
       expect(logged()).not.toContain(secret);
     }
+  });
+});
+
+describe("RC-4: what was missed, the nudge and failed notifications", () => {
+  /** Every body sent to Meta's messages endpoint. */
+  const bodies = () =>
+    fetchMock.mock.calls.map(
+      ([, init]) => JSON.parse(String((init as RequestInit).body)) as Record<string, unknown>,
+    );
+  const templates = () => bodies().filter((body) => body.type === "template");
+  const failed = (wamid: string, code: number) => ({
+    body: JSON.stringify({
+      object: "whatsapp_business_account",
+      entry: [
+        {
+          id: "1999405527699760",
+          changes: [
+            {
+              field: "messages",
+              value: {
+                messaging_product: "whatsapp",
+                metadata: { display_phone_number: "14406911446", phone_number_id: OUR_NUMBER },
+                statuses: [{ id: wamid, status: "failed", errors: [{ code }] }],
+              },
+            },
+          ],
+        },
+      ],
+    }),
+  });
+
+  it("says where the missed notifications were, the next time they write", async () => {
+    aliceWrote(WHATSAPP_WINDOW_MS + 1);
+    await notify([ALICE.userId], notice({ where: "#proyecto-x" }));
+    await notify([ALICE.userId], notice({ where: "#proyecto-x" }));
+    await notify([ALICE.userId], notice({ where: "Bob" }));
+    expect(sent()).toEqual([]);
+    await worker(delivery(ALICE_PHONE, "ayuda"));
+    expect(sent()[0]?.[1]).toContain("hubo 3 avisos que no te llegaron (#proyecto-x, Bob)");
+    expect(rows.get(`remote#${ALICE.userId}`)).not.toHaveProperty("missedIn");
+  });
+
+  it("near the end of the 24 hours, a notification says how to keep them open", async () => {
+    aliceWrote(WHATSAPP_WINDOW_MS - 2 * 60 * 60_000);
+    await notify([ALICE.userId]);
+    await worker({ kind: "flush", userId: ALICE.userId });
+    expect(sent()[0]?.[1]).toBe(`*#proyecto-x* · Bob\n¿Revisaste el PR?\n\n${KEEP_RECEIVING}`);
+    // With hours to spare, it doesn't.
+    aliceWrote();
+    await notify([ALICE.userId]);
+    await worker({ kind: "flush", userId: ALICE.userId });
+    expect(sent()[1]?.[1]).not.toContain(KEEP_RECEIVING);
+  });
+
+  it("counts a notification Meta reports as failed, and closes the window on 131047", async () => {
+    aliceWrote();
+    await notify([ALICE.userId], notice({ where: "#proyecto-x" }));
+    await worker({ kind: "flush", userId: ALICE.userId });
+    await worker(failed("wamid.OUT1", 131026));
+    expect(rows.get(`remote#${ALICE.userId}`)).toMatchObject({
+      missed: 1,
+      lastInboundAt: NOW - 60_000,
+    });
+    await worker(failed("wamid.OUT1", 131047));
+    const state = rows.get(`remote#${ALICE.userId}`);
+    expect(state).toMatchObject({ missed: 2 });
+    expect(state).not.toHaveProperty("lastInboundAt");
+    // A failed message that isn't one of our notifications changes nothing.
+    await worker(failed("wamid.UNKNOWN", 131026));
+    expect(rows.get(`remote#${ALICE.userId}`)).toMatchObject({ missed: 2 });
+  });
+
+  it("sends no template unless one is configured", async () => {
+    aliceWrote(WHATSAPP_WINDOW_MS + 1);
+    await notify([ALICE.userId]);
+    parameters["/mindfultech/meta/nudge-template"] = "none";
+    resetRemote();
+    await notify([ALICE.userId]);
+    expect(bodies()).toEqual([]);
+  });
+
+  it("nudges once per closed window with the approved template, and again after they wrote", async () => {
+    parameters["/mindfultech/meta/nudge-template"] = "slack_mensajes_nuevos";
+    aliceWrote(WHATSAPP_WINDOW_MS + 1);
+    await notify([ALICE.userId]);
+    await notify([ALICE.userId]);
+    expect(templates()).toEqual([
+      {
+        messaging_product: "whatsapp",
+        recipient_type: "individual",
+        to: ALICE_PHONE,
+        type: "template",
+        template: { name: "slack_mensajes_nuevos", language: { code: "es" } },
+      },
+    ]);
+    // Paused: never.
+    rows.set(`remote#${BOB.userId}`, { id: `remote#${BOB.userId}`, paused: true });
+    // They write (the window reopens), it closes again: one more.
+    await worker(delivery(ALICE_PHONE, "ayuda"));
+    vi.setSystemTime(Date.now() + WHATSAPP_WINDOW_MS + 1);
+    parameters["/mindfultech/meta/nudge-template"] = "slack_mensajes_nuevos:es_EC";
+    resetRemote();
+    await notify([ALICE.userId]);
+    expect(templates()).toHaveLength(2);
+    expect(templates()[1]).toMatchObject({
+      template: { name: "slack_mensajes_nuevos", language: { code: "es_EC" } },
+    });
+  });
+});
+
+describe("RC-4: photos, voice notes and documents from WhatsApp", () => {
+  const MESSAGES = "slack-test-messages";
+  const proyecto: Channel = {
+    ...privateRow("ch_proyecto-x", BOB.userId, [ALICE.userId, BOB.userId]),
+    slug: "proyecto-x",
+  };
+  /** A delivery of a message that carries a file. */
+  const media = (
+    type: string,
+    file: Record<string, unknown>,
+    opts: { id?: string; quoted?: string } = {},
+  ) => ({
+    body: JSON.stringify({
+      object: "whatsapp_business_account",
+      entry: [
+        {
+          id: "1999405527699760",
+          changes: [
+            {
+              field: "messages",
+              value: {
+                messaging_product: "whatsapp",
+                metadata: { display_phone_number: "14406911446", phone_number_id: OUR_NUMBER },
+                contacts: [{ profile: { name: "Alice" }, wa_id: ALICE_PHONE }],
+                messages: [
+                  {
+                    from: ALICE_PHONE,
+                    id: opts.id ?? "wamid.IN1",
+                    timestamp: String(Math.floor(Date.now() / 1000)),
+                    type,
+                    [type]: file,
+                    ...(opts.quoted && { context: { id: opts.quoted } }),
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    }),
+  });
+  /** Meta's two steps for a file: its address by id, then its bytes. */
+  const serveMedia = (mimeType: string, bytes: number, declared = bytes) =>
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (String(url).includes("lookaside.test")) {
+        expect((init?.headers as Record<string, string>).authorization).toBe(`Bearer ${TOKEN}`);
+        return Promise.resolve(new Response(new Uint8Array(bytes), { status: 200 }));
+      }
+      if (init?.method === "POST") {
+        return Promise.resolve(new Response(JSON.stringify({ messages: [{ id: "wamid.OUT" }] })));
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            url: "https://lookaside.test/file",
+            mime_type: mimeType,
+            file_size: declared,
+          }),
+        ),
+      );
+    });
+  const stored = () =>
+    ddbMock
+      .commandCalls(TransactWriteCommand)
+      .flatMap((call) => call.args[0].input.TransactItems ?? [])
+      .filter((item) => item.Put?.TableName === MESSAGES)
+      .map((item) => item.Put?.Item as Message)
+      .concat(
+        ddbMock
+          .commandCalls(PutCommand)
+          .map((call) => call.args[0].input)
+          .filter((input) => input.TableName === MESSAGES)
+          .map((input) => input.Item as Message),
+      );
+  const texts = () =>
+    fetchMock.mock.calls
+      .filter(([, init]) => (init as RequestInit | undefined)?.method === "POST")
+      .map(([, init]) => JSON.parse(String((init as RequestInit).body)) as Record<string, unknown>)
+      .filter((body) => body.type === "text")
+      .map((body) => (body.text as { body: string }).body);
+
+  beforeEach(() => {
+    aliceWrote();
+    mockChannels(GENERAL, proyecto);
+    ddbMock
+      .on(ScanCommand, { TableName: "slack-test-channels" })
+      .resolves({ Items: [GENERAL, proyecto] });
+    ddbMock.on(GetCommand, { TableName: "slack-test-users" }).resolves({});
+    ddbMock.on(GetCommand, { TableName: MESSAGES }).resolves({});
+    ddbMock.on(QueryCommand).resolves({ Items: [] });
+    ddbMock.on(PutCommand, { TableName: MESSAGES }).resolves({});
+    ddbMock.on(TransactWriteCommand).resolves({});
+    ddbMock.on(UpdateCommand, { TableName: "slack-test-channels" }).resolves({});
+  });
+
+  it("reads a file's id, type, name and caption from Meta's delivery", () => {
+    const body = JSON.parse(
+      media("document", {
+        id: "MEDIA1",
+        mime_type: "application/pdf",
+        filename: "c.pdf",
+        caption: "#general va",
+      }).body,
+    ) as unknown;
+    expect(parseWebhook(body).messages[0]).toMatchObject({
+      type: "document",
+      media: { id: "MEDIA1", mimeType: "application/pdf", filename: "c.pdf" },
+      caption: "#general va",
+    });
+    expect(parseWebhook(body).messages[0]).not.toHaveProperty("text");
+  });
+
+  it("a photo with '#channel text' under it is posted there with the photo attached", async () => {
+    serveMedia("image/jpeg", 1234);
+    await worker(
+      media("image", { id: "MEDIA1", mime_type: "image/jpeg", caption: "#general mira esto" }),
+    );
+    const put = s3Mock.commandCalls(PutObjectCommand)[0]?.args[0].input;
+    expect(put).toMatchObject({ Bucket: "slack-test-attachments", ContentType: "image/jpeg" });
+    expect(put?.Key).toMatch(
+      new RegExp(`^attachments/${GENERAL.channelId}/wa-[0-9A-Z]+-foto\\.jpg$`),
+    );
+    expect(stored()).toHaveLength(1);
+    expect(stored()[0]).toMatchObject({
+      channelId: GENERAL.channelId,
+      userId: ALICE.userId,
+      text: "mira esto",
+      via: "whatsapp",
+      attachments: [{ key: put?.Key, name: "foto.jpg", size: 1234, contentType: "image/jpeg" }],
+    });
+    expect(texts()).toEqual([]);
+  });
+
+  it("a voice note sent as an answer to a notification lands in that conversation", async () => {
+    rows.set("out#wamid.OUT1", {
+      id: "out#wamid.OUT1",
+      to: ALICE.userId,
+      items: [{ channelId: proyecto.channelId, sk: "0001#m1" }],
+    });
+    serveMedia("audio/ogg; codecs=opus", 500);
+    await worker(
+      media(
+        "audio",
+        { id: "MEDIA2", mime_type: "audio/ogg; codecs=opus", voice: true },
+        { quoted: "wamid.OUT1" },
+      ),
+    );
+    expect(stored()[0]).toMatchObject({
+      channelId: proyecto.channelId,
+      text: "",
+      attachments: [{ name: "nota-de-voz.ogg", size: 500, contentType: "audio/ogg" }],
+    });
+  });
+
+  it("downloads nothing for a file with no destination", async () => {
+    serveMedia("image/jpeg", 10);
+    await worker(media("image", { id: "MEDIA1", mime_type: "image/jpeg" }));
+    expect(s3Mock.commandCalls(PutObjectCommand)).toHaveLength(0);
+    expect(stored()).toEqual([]);
+    expect(texts()).toEqual([HOW_TO_ADDRESS]);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("lookaside"))).toBe(false);
+  });
+
+  it("posts nothing when the file is too large or can't be downloaded, and says so", async () => {
+    serveMedia("video/mp4", 10, MAX_WHATSAPP_MEDIA_BYTES + 1);
+    await worker(
+      media("video", { id: "MEDIA1", mime_type: "video/mp4", caption: "#general demo" }),
+    );
+    fetchMock.mockImplementation((url: string, init?: RequestInit) =>
+      Promise.resolve(
+        init?.method === "POST"
+          ? new Response(JSON.stringify({ messages: [{ id: "wamid.OUT" }] }))
+          : new Response(JSON.stringify({ error: { code: 100, message: "gone" } }), {
+              status: 400,
+            }),
+      ),
+    );
+    await worker(
+      media(
+        "image",
+        { id: "MEDIA2", mime_type: "image/jpeg", caption: "#general x" },
+        { id: "wamid.IN2" },
+      ),
+    );
+    expect(stored()).toEqual([]);
+    expect(s3Mock.commandCalls(PutObjectCommand)).toHaveLength(0);
+    expect(texts()[0]).toContain("demasiado grande");
+    expect(texts()[1]).toContain("No pude descargar");
+  });
+
+  it("says what it can post when the message is neither text nor a file", async () => {
+    await worker(media("location", { latitude: 1, longitude: 2 }));
+    expect(stored()).toEqual([]);
+    expect(texts()[0]).toContain("solo texto, fotos, notas de voz");
   });
 });
