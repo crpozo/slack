@@ -15,7 +15,7 @@ import type { Data } from "./data";
 import { LAMBDA_ARCHITECTURE, LAMBDA_BUNDLING, LAMBDA_MEMORY_MB, LAMBDA_RUNTIME } from "./lambda";
 import {
   META_GRAPH_VERSION,
-  META_TOKEN_SECRET_NAME,
+  META_SYSTEM_USER_TOKEN_PARAMETER,
   removalPolicyFor,
   vapidParameterName,
   whatsappEnabledParameterName,
@@ -24,7 +24,7 @@ import {
   whatsappWabaIdParameterName,
   type Stage,
 } from "./stage";
-import { grantReadParameter, grantReadSecret, grantReadVapid } from "./vapid";
+import { grantReadParameter, grantReadVapid } from "./vapid";
 
 const HANDLERS_DIR = fileURLToPath(new URL("../../backend/src/handlers/", import.meta.url));
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
@@ -137,7 +137,7 @@ export class Api extends Construct {
         WHATSAPP_WABA_ID_PARAMETER: whatsappWabaIdParameterName(stage),
         WHATSAPP_MEMBERS_PARAMETER: whatsappMembersParameterName(stage),
         WHATSAPP_ENABLED_PARAMETER: whatsappEnabledParameterName(stage),
-        META_TOKEN_SECRET_NAME,
+        META_SYSTEM_USER_TOKEN_PARAMETER,
         META_GRAPH_VERSION,
       }),
       history: fn("history"),
@@ -248,7 +248,7 @@ export class Api extends Construct {
     data.pushSubscriptions.grant(handlers.message, "dynamodb:Query", "dynamodb:DeleteItem");
     grantReadVapid(handlers.message, stage);
     // Phase 83: which number to send from and whether the bridge is on (four
-    // parameters), Meta's token (that one secret) and the sent message's row.
+    // parameters), the system user's token (one SecureString) and the sent message's row.
     for (const name of [
       whatsappPhoneNumberIdParameterName(stage),
       whatsappWabaIdParameterName(stage),
@@ -257,7 +257,7 @@ export class Api extends Construct {
     ]) {
       grantReadParameter(handlers.message, name);
     }
-    grantReadSecret(handlers.message, META_TOKEN_SECRET_NAME);
+    grantReadParameter(handlers.message, META_SYSTEM_USER_TOKEN_PARAMETER);
     data.whatsapp.grant(handlers.message, "dynamodb:PutItem");
     messages.grant(handlers.history, "dynamodb:Query");
     channels.grant(

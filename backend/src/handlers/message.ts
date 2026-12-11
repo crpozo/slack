@@ -32,13 +32,14 @@ import { findSentMessage, storedMessage } from "../lib/messages";
 import { notifyOffline } from "../lib/notify";
 import { badRequest, ok, reply, replyError } from "../lib/response";
 import { signAttachments } from "../lib/s3";
-import { MetaError, metaToken } from "../lib/meta";
+import { MetaError } from "../lib/meta";
 import {
   RECIPIENT_NOT_ALLOWED,
   recordSent,
   REENGAGEMENT_REQUIRED,
   sendWhatsAppText,
   whatsappConfig,
+  whatsappToken,
 } from "../lib/whatsapp";
 
 /**
@@ -274,7 +275,7 @@ async function sendToWhatsApp(
       "More than 24 hours since their last message: only a template can be sent",
     );
   }
-  const token = await metaToken.get();
+  const token = await whatsappToken.get();
   if (!token) return refuse("WHATSAPP_UNAVAILABLE", "WhatsApp isn't configured");
   try {
     const wamid = await sendWhatsAppText({

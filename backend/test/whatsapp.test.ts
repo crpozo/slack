@@ -23,7 +23,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { handler as sendMessage } from "../src/handlers/message";
 import { handler as webhook } from "../src/handlers/whatsapp-webhook";
 import { handler as worker } from "../src/handlers/whatsapp-worker";
-import { metaToken } from "../src/lib/meta";
 import {
   parseWebhook,
   resetWhatsAppConfig,
@@ -134,7 +133,6 @@ beforeEach(() => {
   ssmMock.reset();
   lambdaMock.reset();
   resetWhatsAppConfig();
-  metaToken.reset();
   Object.assign(process.env, {
     WHATSAPP_TABLE: "slack-test-whatsapp",
     WHATSAPP_WORKER_FUNCTION: "slack-test-whatsapp-worker",
@@ -142,18 +140,18 @@ beforeEach(() => {
     WHATSAPP_WABA_ID_PARAMETER: "/slack/test/whatsapp-waba-id",
     WHATSAPP_MEMBERS_PARAMETER: "/slack/test/whatsapp-members",
     WHATSAPP_ENABLED_PARAMETER: "/slack/test/whatsapp-enabled",
-    META_APP_SECRET_NAME: "mindfultech/meta/app-secret",
-    META_WEBHOOK_VERIFY_TOKEN_NAME: "mindfultech/meta/webhook-verify-token",
-    META_TOKEN_SECRET_NAME: "mindfultech/whatsapp/token",
+    META_APP_SECRET_PARAMETER: "/mindfultech/meta/app-secret",
+    META_VERIFY_TOKEN_PARAMETER: "/mindfultech/meta/verify-token",
+    META_SYSTEM_USER_TOKEN_PARAMETER: "/mindfultech/meta/system-user-token",
   });
   parameters = {
     "/slack/test/whatsapp-phone-number-id": OUR_NUMBER,
-    "/slack/test/whatsapp-waba-id": "998887046627903",
+    "/slack/test/whatsapp-waba-id": "1999405527699760",
     "/slack/test/whatsapp-members": "none",
     "/slack/test/whatsapp-enabled": "true",
-    "/aws/reference/secretsmanager/mindfultech/meta/app-secret": APP_SECRET,
-    "/aws/reference/secretsmanager/mindfultech/meta/webhook-verify-token": VERIFY_TOKEN,
-    "/aws/reference/secretsmanager/mindfultech/whatsapp/token": TOKEN,
+    "/mindfultech/meta/app-secret": APP_SECRET,
+    "/mindfultech/meta/verify-token": VERIFY_TOKEN,
+    "/mindfultech/meta/system-user-token": TOKEN,
   };
   mockParameters();
   lambdaMock.on(InvokeCommand).resolves({});
@@ -220,7 +218,7 @@ describe("the webhook's signature (X-Hub-Signature-256)", () => {
   });
 
   it("POST: without the app secret nothing is accepted (Meta delivers it again later)", async () => {
-    delete parameters["/aws/reference/secretsmanager/mindfultech/meta/app-secret"];
+    delete parameters["/mindfultech/meta/app-secret"];
     const result = await webhook(
       httpEvent("POST", { body, headers: { "x-hub-signature-256": sign(body) } }),
     );
@@ -278,7 +276,7 @@ describe("the webhook's verification (GET)", () => {
   });
 
   it("answers 503 while the verify token isn't readable, and 405 to other methods", async () => {
-    delete parameters["/aws/reference/secretsmanager/mindfultech/meta/webhook-verify-token"];
+    delete parameters["/mindfultech/meta/verify-token"];
     expect(await webhook(httpEvent("GET", { query: query() }))).toMatchObject({ statusCode: 503 });
     expect(await webhook(httpEvent("PUT" as "POST"))).toMatchObject({ statusCode: 405 });
   });
@@ -290,7 +288,7 @@ describe("the configuration, read at run time", () => {
     expect(await whatsappConfig()).toEqual({
       enabled: true,
       phoneNumberId: OUR_NUMBER,
-      wabaId: "998887046627903",
+      wabaId: "1999405527699760",
       members: ["ana@mindfultech.ec", "user-bob"],
     });
   });
@@ -672,7 +670,7 @@ describe("the platform → WhatsApp (the message action)", () => {
   it("sends the text from the configured number, then stores and shows it", async () => {
     expect((await send()).statusCode).toBe(200);
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe(`https://graph.facebook.com/v23.0/${OUR_NUMBER}/messages`);
+    expect(url).toBe(`https://graph.facebook.com/v25.0/${OUR_NUMBER}/messages`);
     expect(url).not.toContain(TOKEN);
     expect((init.headers as Record<string, string>).authorization).toBe(`Bearer ${TOKEN}`);
     expect(JSON.parse(String(init.body))).toEqual({
@@ -785,7 +783,7 @@ describe("the platform → WhatsApp (the message action)", () => {
     await send();
     expect(lastError()).toMatchObject({ code: "WHATSAPP_UNAVAILABLE" });
     parameters["/slack/test/whatsapp-enabled"] = "true";
-    delete parameters["/aws/reference/secretsmanager/mindfultech/whatsapp/token"];
+    delete parameters["/mindfultech/meta/system-user-token"];
     resetWhatsAppConfig();
     await send();
     expect(lastError()).toMatchObject({ code: "WHATSAPP_UNAVAILABLE" });
