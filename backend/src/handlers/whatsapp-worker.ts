@@ -4,6 +4,7 @@ import {
   textTooLong,
   threadSkPrefix,
   whatsappAuthorId,
+  type Attachment,
   type Message,
   type MessageThreadUpdatedEvent,
   type ServerEvent,
@@ -16,14 +17,17 @@ import { errorFields, log } from "../lib/logger";
 import { MetaError } from "../lib/meta";
 import { findSentMessage, storedMessage } from "../lib/messages";
 import { announceMessage, storeMessage, storeReply } from "../lib/postMessage";
+import { putAttachment } from "../lib/s3";
 import {
   claimMessage,
   ensureContactChannel,
+  fetchWhatsAppMedia,
   markWhatsAppRead,
   parseWebhook,
   REENGAGEMENT_REQUIRED,
   releaseMessage,
   resolveMembers,
+  sendWhatsAppTemplate,
   sendWhatsAppText,
   whatsappConfig,
   whatsappToken,
@@ -32,12 +36,16 @@ import {
 import {
   addMissed,
   appendBatch,
+  claimNudge,
   commandAnswer,
   flushDelayMs,
   formatBatch,
   getRemote,
+  KEEP_RECEIVING,
   linkedUsers,
   missedNote,
+  notifiedBy,
+  nudgeConfig,
   parseCommand,
   recordNotified,
   routeRemote,
@@ -47,6 +55,7 @@ import {
   setPaused,
   takeBatch,
   touchInbound,
+  windowEndsSoon,
   type LinkedUser,
   type RemoteEvent,
   type RemoteRoute,
@@ -92,11 +101,16 @@ async function flush(userId: string): Promise<RemoteRun> {
     return { sent: 0 };
   }
   const now = Date.now();
+  const places = items.map((item) => item.where);
   try {
+    // Near the end of their 24 hours, the message says how to keep them open.
+    const state = await getRemote(userId).catch(() => ({}));
     const wamid = await sendWhatsAppText({
       fromPhoneNumberId: config.phoneNumberId,
       to,
-      text: formatBatch(items),
+      text: windowEndsSoon(state, now)
+        ? `${formatBatch(items)}\n\n${KEEP_RECEIVING}`
+        : formatBatch(items),
       token,
     });
     await recordNotified(wamid, userId, items, now).catch((err: unknown) =>
@@ -108,7 +122,7 @@ async function flush(userId: string): Promise<RemoteRun> {
     const code = err instanceof MetaError ? err.code : undefined;
     // Meta's own check of the 24 hours: ours was wrong, so it is closed from now on.
     const closed = code === REENGAGEMENT_REQUIRED;
-    await addMissed(userId, items.length, closed).catch(() => undefined);
+    await addMissed(userId, items.length, places, closed).catch(() => undefined);
     log.warn("whatsapp notifications not sent", {
       userId,
       count: items.length,
@@ -116,6 +130,32 @@ async function flush(userId: string): Promise<RemoteRun> {
       ...(code === undefined && errorFields(err)),
     });
     return { sent: 0 };
+  }
+}
+
+/**
+ * The one message WhatsApp lets us send to someone whose 24 hours are over:
+ * an approved template that asks them to write. Once per closed window, and
+ * only if a template is configured. Best effort: never throws.
+ */
+async function nudge(
+  userId: string,
+  to: string,
+  fromPhoneNumberId: string | null,
+  now: number,
+): Promise<void> {
+  try {
+    const template = await nudgeConfig();
+    if (!template || !fromPhoneNumberId) return;
+    const token = await whatsappToken.get();
+    if (!token || !(await claimNudge(userId, now))) return;
+    await sendWhatsAppTemplate({ fromPhoneNumberId, to, ...template, token });
+    log.info("whatsapp nudge sent", { userId });
+  } catch (err) {
+    log.warn("whatsapp nudge not sent", {
+      userId,
+      metaCode: err instanceof MetaError ? err.code : undefined,
+    });
   }
 }
 
@@ -133,7 +173,7 @@ async function notify(
   if (!config.enabled) return run;
   const wanted = new Set(event.userIds);
   const users = (await linkedUsers(await remoteLinks())).filter((user) => wanted.has(user.userId));
-  for (const { userId } of users) {
+  for (const { userId, waId } of users) {
     const now = Date.now();
     const state = await getRemote(userId);
     if (state.paused) {
@@ -141,8 +181,9 @@ async function notify(
       continue;
     }
     if (!remoteWindowOpen(state, now)) {
-      await addMissed(userId, 1);
+      await addMissed(userId, 1, [event.notice.where]);
       run.skipped += 1;
+      await nudge(userId, waId, config.phoneNumberId, now);
       continue;
     }
     const first = await appendBatch(userId, event.notice, now);
@@ -179,6 +220,48 @@ async function answer(user: LinkedUser, fromPhoneNumberId: string, lines: string
   }
 }
 
+const EXTENSIONS: Record<string, string> = {
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/webp": "webp",
+  "audio/ogg": "ogg",
+  "audio/mpeg": "mp3",
+  "audio/mp4": "m4a",
+  "audio/aac": "aac",
+  "video/mp4": "mp4",
+  "application/pdf": "pdf",
+};
+const NAMES: Record<string, string> = {
+  image: "foto",
+  sticker: "sticker",
+  audio: "nota-de-voz",
+  video: "video",
+  document: "documento",
+};
+
+/**
+ * Downloads the file of a WhatsApp message and stores it with the
+ * conversation's attachments. Throws `MetaError` (code 413: too large).
+ */
+async function importMedia(
+  inbound: InboundMessage,
+  channelId: string,
+  now: number,
+): Promise<Attachment> {
+  const token = await whatsappToken.get();
+  if (!token || !inbound.media) throw new MetaError("no token", 0, 0, false);
+  const { bytes, contentType } = await fetchWhatsAppMedia(inbound.media.id, token);
+  const extension = EXTENSIONS[contentType] ?? contentType.split("/")[1]?.replace(/\W/g, "");
+  const name = (
+    inbound.media.filename ?? `${NAMES[inbound.type] ?? "archivo"}.${extension || "bin"}`
+  )
+    .replace(/[\\/]|\p{Cc}/gu, "_")
+    .slice(0, 200);
+  const key = `attachments/${channelId}/wa-${ulid(now)}-${name.replace(/[^\w.-]/g, "_")}`;
+  await putAttachment(key, bytes, contentType);
+  return { key, name, size: bytes.length, contentType };
+}
+
 /**
  * Posts what a linked person wrote as an ordinary message of theirs, marked
  * `via: "whatsapp"`. Its `clientId` is made of the WhatsApp id, so a second
@@ -195,6 +278,8 @@ async function postAs(
   const { channel, thread, text } = route;
   const clientId = `wa:${inbound.wamid}`;
   if (await findSentMessage(channel.channelId, user.userId, clientId, thread?.sk)) return true;
+  // Only now, with a place to post it: the file they sent, into the conversation's files.
+  const attachments = inbound.media ? [await importMedia(inbound, channel.channelId, now)] : [];
   const message: Message = {
     messageId: ulid(now),
     channelId: channel.channelId,
@@ -203,7 +288,7 @@ async function postAs(
     userId: user.userId,
     userEmail: user.email,
     text,
-    attachments: [],
+    attachments,
     createdAt: now,
     reactions: {},
     clientId,
@@ -246,8 +331,8 @@ async function remoteInbound(
   fromPhoneNumberId: string,
   now: number,
 ): Promise<void> {
-  const missed = await touchInbound(user.userId, Math.min(inbound.at, now));
-  const lines = missed > 0 ? [missedNote(missed)] : [];
+  const { missed, where } = await touchInbound(user.userId, Math.min(inbound.at, now));
+  const lines = missed > 0 ? [missedNote(missed, where)] : [];
   // A command is a message of its own, never an answer to a notification.
   const command =
     inbound.type === "text" && !inbound.quotedWamid ? parseCommand(inbound.text) : null;
@@ -256,21 +341,35 @@ async function remoteInbound(
     log.info("whatsapp remote command", { userId: user.userId, command });
     return answer(user, fromPhoneNumberId, [...lines, commandAnswer(command)]);
   }
-  if (inbound.type !== "text" || textTooLong(inbound.text ?? "")) {
+  // Text, or a file (photo, voice note, video, document) with what they wrote under it.
+  const text = inbound.type === "text" ? inbound.text : inbound.caption;
+  if ((inbound.type !== "text" && !inbound.media) || textTooLong(text ?? "")) {
     return answer(user, fromPhoneNumberId, [
       ...lines,
-      inbound.type === "text"
+      inbound.type === "text" || inbound.media
         ? "Ese mensaje es demasiado largo para publicarlo."
-        : "Por ahora solo puedo publicar texto.",
+        : "Ese tipo de mensaje no se puede publicar: solo texto, fotos, notas de voz, videos y documentos.",
     ]);
   }
-  const route = await routeRemote(inbound, user);
+  const route = await routeRemote({ ...inbound, text }, user, Boolean(inbound.media));
   if (!route.ok) {
     log.info("whatsapp remote message not placed", { userId: user.userId });
     return answer(user, fromPhoneNumberId, [...lines, route.answer]);
   }
-  if (!(await postAs(user, inbound, route, now))) {
-    return answer(user, fromPhoneNumberId, [...lines, "Ese hilo ya no existe."]);
+  try {
+    if (!(await postAs(user, inbound, route, now))) {
+      return await answer(user, fromPhoneNumberId, [...lines, "Ese hilo ya no existe."]);
+    }
+  } catch (err) {
+    // The file couldn't be brought in: nothing was posted, and a retry wouldn't do better.
+    if (!(err instanceof MetaError)) throw err;
+    log.warn("whatsapp file not imported", { userId: user.userId, metaCode: err.code });
+    return answer(user, fromPhoneNumberId, [
+      ...lines,
+      err.code === 413
+        ? "Ese archivo es demasiado grande (máximo 25 MB). Súbelo desde la app."
+        : "No pude descargar ese archivo de WhatsApp. Intenta de nuevo o súbelo desde la app.",
+    ]);
   }
   // Their blue ticks say it was posted; words only when there is something else to say.
   try {
@@ -364,6 +463,20 @@ async function delivery(event: { body?: string }): Promise<WebhookRun> {
         wamid: status.wamid,
         errorCode: status.errorCode,
       });
+      // One of our notifications: it counts as missed, so its person hears of it.
+      try {
+        const notified = await notifiedBy(status.wamid);
+        if (notified) {
+          await addMissed(
+            notified.to,
+            notified.count,
+            notified.where,
+            status.errorCode === REENGAGEMENT_REQUIRED,
+          );
+        }
+      } catch (err) {
+        log.warn("whatsapp failed notification not counted", errorFields(err));
+      }
     }
   }
   if (messages.length === 0) return run;

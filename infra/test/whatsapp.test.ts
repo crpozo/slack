@@ -114,6 +114,7 @@ describe("the WhatsApp bridge (Phase 83)", () => {
     expect(readable("slack-dev-whatsapp-worker", "ssm:")).toEqual(
       [
         "/mindfultech/meta/linked-phones",
+        "/mindfultech/meta/nudge-template",
         "/mindfultech/meta/system-user-token",
         ...PARAMETERS,
         // An answer from WhatsApp is pushed to the others like any message.
@@ -147,6 +148,17 @@ describe("the WhatsApp bridge (Phase 83)", () => {
       WHATSAPP_ENABLED_PARAMETER: "/slack/dev/whatsapp-enabled",
       META_SYSTEM_USER_TOKEN_PARAMETER: "/mindfultech/meta/system-user-token",
       META_GRAPH_VERSION: "v25.0",
+    });
+  });
+
+  it("the remote control: the worker stores a file sent from WhatsApp, and can't list or delete", () => {
+    const s3 = statementsOf("slack-dev-whatsapp-worker").filter((s) =>
+      actionsOf(s).some((a) => a.startsWith("s3:")),
+    );
+    expect(s3.flatMap(actionsOf).sort()).toEqual(["s3:GetObject", "s3:PutObject"]);
+    expect(JSON.stringify(s3.map((s) => s.Resource))).toContain("/attachments/*");
+    expect(envOf("slack-dev-whatsapp-worker")).toMatchObject({
+      WHATSAPP_NUDGE_TEMPLATE_PARAMETER: "/mindfultech/meta/nudge-template",
     });
   });
 

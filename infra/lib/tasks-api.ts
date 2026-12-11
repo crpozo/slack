@@ -37,6 +37,7 @@ import {
   META_TOKEN_SECRET_NAME,
   META_VERIFY_TOKEN_PARAMETER,
   WHATSAPP_LINKED_PHONES_PARAMETER,
+  WHATSAPP_NUDGE_TEMPLATE_PARAMETER,
   whatsappWorkerFunctionName,
   WHATSAPP_WEBHOOK_PATH,
   whatsappEnabledParameterName,
@@ -594,6 +595,9 @@ export class TasksApi extends Construct {
         VAPID_PARAMETER: vapidParameterName(stage),
         WHATSAPP_WORKER_FUNCTION: whatsappWorkerFunctionName(stage),
         WHATSAPP_LINKED_PHONES_PARAMETER,
+        WHATSAPP_NUDGE_TEMPLATE_PARAMETER,
+        // A photo or voice note sent from WhatsApp is stored with the conversation's files.
+        ATTACHMENTS_BUCKET: props.attachments.bucketName,
         META_SYSTEM_USER_TOKEN_PARAMETER,
         META_GRAPH_VERSION,
       },
@@ -1121,6 +1125,7 @@ export class TasksApi extends Construct {
       whatsappMembersParameterName(stage),
       whatsappEnabledParameterName(stage),
       WHATSAPP_LINKED_PHONES_PARAMETER,
+      WHATSAPP_NUDGE_TEMPLATE_PARAMETER,
       META_SYSTEM_USER_TOKEN_PARAMETER,
     ]) {
       grantReadParameter(this.whatsappWorker, name);
@@ -1142,6 +1147,14 @@ export class TasksApi extends Construct {
     data.users.grant(this.whatsappWorker, "dynamodb:GetItem");
     data.pushSubscriptions.grant(this.whatsappWorker, "dynamodb:Query", "dynamodb:DeleteItem");
     grantReadVapid(this.whatsappWorker, stage);
+    // A file sent from WhatsApp: stored under the attachments prefix, and its
+    // download address signed for the people it is shown to. No list, no delete.
+    this.whatsappWorker.addToRolePolicy(
+      new PolicyStatement({
+        actions: ["s3:PutObject", "s3:GetObject"],
+        resources: [props.attachments.arnForObjects("attachments/*")],
+      }),
+    );
     this.whatsappWorker.addToRolePolicy(
       new PolicyStatement({
         actions: ["lambda:InvokeFunction"],

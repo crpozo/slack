@@ -1348,7 +1348,7 @@ Deferred from Phase 34: it moves the guest security boundary, so it gets its own
 
 ## 6. WhatsApp integration (Integración WhatsApp)
 
-> **Status: approved by René on 2026-12-11 (decisions in 6.1). RC-0 and RC-1 done, RC-2 and RC-3 built.**
+> **Status: approved by René on 2026-12-11 (decisions in 6.1). RC-0 and RC-1 done, RC-2, RC-3 and RC-4 built.**
 > Branch: `feature/whatsapp-integration`.
 
 **WhatsApp as a remote control for this app.** Carlos and René look at WhatsApp more than at the app. So what they would get as a push notification also arrives in their WhatsApp, in one chat with the company's number, and what they answer there is posted in the right channel or DM, under their own name.
@@ -1461,7 +1461,7 @@ No new table, no index.
 | `msg#<wamid>` | **Deduplication** (exists). Written with `attribute_not_exists(id)` before anything is posted; a second delivery of the same `wamid` fails the condition and is skipped. Deleted if posting fails, so the retry can take it. | 7 days |
 | `out#<wamid>` | **Routing of replies.** For each WhatsApp message sent: `{ to, items: [{ channelId, sk, threadSk? }] }`. A reply that quotes that `wamid` goes to its conversation when all items share one; otherwise the bot asks. `to` must be the user who is answering. (Exists for the inbox with `{ channelId, sk }`.) | 30 days |
 | `batch#<userId>` | **New.** Notifications waiting for the 60-second flush: `{ openedAt, items: [...] }`. Created by the first one (which also starts the flush run), appended by the rest, deleted by the flush. | 1 hour |
-| `remote#<userId>` | **New.** One per linked person: `{ lastInboundAt, paused, missed }`. `lastInboundAt` is the 24-hour window; `missed` counts what wasn't sent while it was closed (per conversation from RC-4). The phone itself is only in the parameter. | None |
+| `remote#<userId>` | **New.** One per linked person: `{ lastInboundAt, paused, missed, missedIn, nudgedAt }`. `lastInboundAt` is the 24-hour window; `missed` counts what wasn't sent while it was closed and `missedIn` is the set of places it was (`#proyecto-x`, `Carlos`); `nudgedAt` says the template of this closed window was sent. The phone itself is only in the parameter. | None |
 
 **`slack-<stage>-messages`**: a message posted from WhatsApp is an ordinary message of that user plus `via: "whatsapp"` and `clientId: "wa:<wamid>"`. The `clientId` gives a second guard against posting twice (`findSentMessage`, the same check a retried send from the app uses).
 
@@ -1501,6 +1501,7 @@ Region `us-east-1`, same CDK app. The stack never creates or overwrites a parame
 | `/slack/<stage>/whatsapp-enabled` | String | same | Exists |
 | `/slack/<stage>/whatsapp-members` | String | `whatsapp-worker` | Exists (inbox) |
 | `/mindfultech/meta/linked-phones` | String | `whatsapp-worker`, `message` | **New (RC-2), set by hand.** `email=593991234567, email=593987654321` (E.164 without `+`); `none` turns the remote control off |
+| `/mindfultech/meta/nudge-template` | String | `whatsapp-worker` | **New (RC-4), optional, set by hand** once the template is approved: `slack_mensajes_nuevos` (or `name:language`); missing or `none`: no nudge |
 | Secrets Manager `mindfultech/whatsapp/token` | secret | `news-social-worker` only | Stays until Instagram has a token with `instagram_manage_insights` (D5) |
 
 Minimum IAM (changes only):
@@ -1530,7 +1531,10 @@ No `kms:Decrypt` statement: the three SecureStrings use the default `aws/ssm` ke
 | Quoted notification unknown (older than 30 days) or sent to someone else | Nothing posted; the bot asks for `#channel` |
 | User no longer in that channel, channel archived or deleted | Nothing posted; the bot says so |
 | Target is a customer's WhatsApp conversation | Refused for now (it would have to go on to the customer: parked, 6.9) |
-| Not text (photo, voice note, document) | Until RC-4: nothing posted; the bot says text only |
+| A photo, voice note, video or document | Posted as an attachment of the message (its caption is the text, and may carry the `#channel`). Downloaded only once it has a destination; over 25 MB, or not downloadable: nothing posted, the bot says so |
+| Anything else (location, contact, reaction) | Nothing posted; the bot says what it can post |
+| A notification Meta later reports as failed (`statuses`) | Counted as missed for its person; 131047 also closes the window |
+| Window closed and a nudge template is configured | One template per closed window; none while paused; none without `/mindfultech/meta/nudge-template` |
 | Posted, but the confirmation (read mark) fails | Ignored: the message is in the app |
 | Notification: window closed | Not sent; counted in `missed` |
 | Notification: Meta says the window closed (131047) though ours said open | Window marked closed; counted in `missed` |

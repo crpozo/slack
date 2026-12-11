@@ -147,12 +147,28 @@ Answering: a swipe on a notification and a text posts it in that conversation (i
 if the notification was a thread's), as an ordinary message of that person marked "via
 WhatsApp". `#channel text` or `@person text` starts one (a unique beginning of the name is
 enough; a DM must already exist). Without a swipe or a prefix nothing is posted and the bot says
-how. What was posted gets WhatsApp's blue ticks instead of an answer. Text only for now.
+how. What was posted gets WhatsApp's blue ticks instead of an answer. A photo, voice note, video
+or document is posted as an attachment (up to 25 MB); what is written under it is the text, and
+may start with the `#channel`.
 
 A linked number is the remote control, never a customer: it gets no conversation of its own,
 and it can't answer a customer's conversation from WhatsApp. Rows in `slack-<stage>-whatsapp`: `remote#<userId>` (the window, paused, missed),
 `batch#<userId>` (what waits for its minute) and `out#<wamid>` (what each WhatsApp message we
 sent was about, a month).
+
+**The nudge (optional).** Outside the 24 hours WhatsApp only lets us send an approved template.
+Create a Utility template in WhatsApp Manager, Spanish (`es`), no variables, no buttons, named
+`slack_mensajes_nuevos`: "Tienes mensajes nuevos en el Slack de MindfulTech. Responde a este
+mensaje para verlos." Once Meta approves it:
+
+```bash
+aws ssm put-parameter --region us-east-1 --type String --overwrite --name /mindfultech/meta/nudge-template --value slack_mensajes_nuevos
+```
+
+From then on, a linked person whose 24 hours are over gets that template once when something
+arrives (not again until they write and the window closes again; never while paused). It is the
+only message here Meta charges for. `--value none` turns it off. A template in another language
+is `name:language` (`slack_mensajes_nuevos:es_EC`).
 
 To check on `SlackDev` without Meta, start the worker by hand with a notification
 (`{"kind":"notify","userIds":["<userId>"],"notice":{"channelId":"c","sk":"s","head":"*#test* · Ana","body":"Hola"}}`)

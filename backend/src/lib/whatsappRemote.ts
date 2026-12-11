@@ -1,3 +1,4 @@
+import { ConditionalCheckFailedException } from "@aws-sdk/client-dynamodb";
 import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
 import {
   DeleteCommand,
@@ -43,6 +44,7 @@ const linkedPhones = optionalSecret("WHATSAPP_LINKED_PHONES", "WHATSAPP_LINKED_P
 /** Tests only. */
 export function resetRemote(): void {
   linkedPhones.reset();
+  nudgeTemplate.reset();
 }
 
 /** Lowercased email → number (digits only). Entries that aren't `email=number` are ignored. */
@@ -99,6 +101,8 @@ export interface RemoteNotice {
   threadSk?: string;
   /** "*#proyecto-x* · Carlos" */
   head: string;
+  /** "#proyecto-x", or the sender of a DM: how a missed one is summed up. */
+  where?: string;
   body: string;
 }
 
@@ -133,6 +137,7 @@ export function remoteNotice(channel: Channel, message: Message, senderName: str
     sk: message.sk,
     ...(message.parentSk && { threadSk: message.parentSk }),
     head,
+    where: dm ? senderName : `#${channel.name}`,
     body,
   };
 }
@@ -209,6 +214,10 @@ export interface RemoteState {
   paused?: boolean;
   /** Notifications not sent because the window was closed. */
   missed?: number;
+  /** Where those were: "#proyecto-x", "Carlos". */
+  missedIn?: Set<string>;
+  /** When the template that asks them to write was sent, since they last wrote. */
+  nudgedAt?: number;
 }
 
 export async function getRemote(userId: string): Promise<RemoteState> {
@@ -224,18 +233,36 @@ export const remoteWindowOpen = (state: RemoteState, now: number) =>
   now - state.lastInboundAt < WHATSAPP_WINDOW_MS - WINDOW_MARGIN_MS;
 
 /** They wrote: the window reopens. @returns how many notifications they missed while it was closed. */
-export async function touchInbound(userId: string, at: number): Promise<number> {
+export async function touchInbound(
+  userId: string,
+  at: number,
+): Promise<{ missed: number; where: string[] }> {
   const { Attributes } = await ddb.send(
     new UpdateCommand({
       TableName: table(),
       Key: remoteKey(userId),
-      UpdateExpression: "SET lastInboundAt = :at REMOVE missed",
+      UpdateExpression: "SET lastInboundAt = :at REMOVE missed, missedIn, nudgedAt",
       ExpressionAttributeValues: { ":at": at },
       ReturnValues: "UPDATED_OLD",
     }),
   );
-  return typeof Attributes?.missed === "number" ? Attributes.missed : 0;
+  return {
+    missed: typeof Attributes?.missed === "number" ? Attributes.missed : 0,
+    where:
+      Attributes?.missedIn instanceof Set
+        ? [...(Attributes.missedIn as Set<string>)].sort((a, b) => a.localeCompare(b, "es"))
+        : [],
+  };
 }
+
+/** How long before the window's end a notification says so. */
+export const WINDOW_WARNING_MS = 3 * 60 * 60_000;
+export const KEEP_RECEIVING = "_Responde cualquier cosa para seguir recibiendo avisos._";
+
+/** Whether their 24 hours end within `WINDOW_WARNING_MS`. */
+export const windowEndsSoon = (state: RemoteState, now: number) =>
+  typeof state.lastInboundAt === "number" &&
+  state.lastInboundAt + WHATSAPP_WINDOW_MS - now < WINDOW_WARNING_MS;
 
 export async function setPaused(userId: string, paused: boolean): Promise<void> {
   await ddb.send(
@@ -249,15 +276,62 @@ export async function setPaused(userId: string, paused: boolean): Promise<void> 
 }
 
 /** Counts notifications that weren't sent; `closed` also shuts the window (Meta said so). */
-export async function addMissed(userId: string, count: number, closed = false): Promise<void> {
+export async function addMissed(
+  userId: string,
+  count: number,
+  where: Array<string | undefined> = [],
+  closed = false,
+): Promise<void> {
+  const places = new Set(where.filter((place): place is string => Boolean(place)));
   await ddb.send(
     new UpdateCommand({
       TableName: table(),
       Key: remoteKey(userId),
-      UpdateExpression: closed ? "ADD missed :n REMOVE lastInboundAt" : "ADD missed :n",
-      ExpressionAttributeValues: { ":n": count },
+      UpdateExpression:
+        (places.size > 0 ? "ADD missed :n, missedIn :where" : "ADD missed :n") +
+        (closed ? " REMOVE lastInboundAt" : ""),
+      ExpressionAttributeValues: { ":n": count, ...(places.size > 0 && { ":where": places }) },
     }),
   );
+}
+
+// --- The nudge: one template when their window is closed --------------------------
+
+/**
+ * `/mindfultech/meta/nudge-template`: the name of an approved Utility template
+ * with no variables (`name` or `name:language`, Spanish by default). Missing
+ * or `none`: no nudge. It is the only message here Meta charges for.
+ */
+const nudgeTemplate = optionalSecret(
+  "WHATSAPP_NUDGE_TEMPLATE",
+  "WHATSAPP_NUDGE_TEMPLATE_PARAMETER",
+);
+
+export async function nudgeConfig(): Promise<{ name: string; language: string } | null> {
+  const raw = (await nudgeTemplate.get())?.trim() ?? "";
+  const [name = "", language = "es"] = raw.split(":").map((part) => part.trim());
+  return /^[a-z0-9_]{1,512}$/.test(name) && name !== "none"
+    ? { name, language: language || "es" }
+    : null;
+}
+
+/** Takes the one nudge of this closed window. `false`: it was sent already. */
+export async function claimNudge(userId: string, now: number): Promise<boolean> {
+  try {
+    await ddb.send(
+      new UpdateCommand({
+        TableName: table(),
+        Key: remoteKey(userId),
+        UpdateExpression: "SET nudgedAt = :now",
+        ConditionExpression: "attribute_not_exists(nudgedAt)",
+        ExpressionAttributeValues: { ":now": now },
+      }),
+    );
+    return true;
+  } catch (err) {
+    if (err instanceof ConditionalCheckFailedException) return false;
+    throw err;
+  }
 }
 
 // --- The batch (`batch#<userId>`) -------------------------------------------------
@@ -339,10 +413,11 @@ export async function recordNotified(
       Item: {
         id: `out#${wamid}`,
         to,
-        items: items.map(({ channelId, sk, threadSk }) => ({
+        items: items.map(({ channelId, sk, threadSk, where }) => ({
           channelId,
           sk,
           ...(threadSk && { threadSk }),
+          ...(where && { where }),
         })),
         expiresAt: Math.floor(now / 1000) + 30 * 24 * 60 * 60,
       },
@@ -389,10 +464,28 @@ export const REMOTE_HELP = [
 ].join("\n");
 
 /** "While we couldn't write to you…": what a person hears once, the next time they write. */
-export const missedNote = (missed: number) =>
-  missed === 1
-    ? "Mientras no podíamos escribirte hubo 1 aviso que no te llegó. Míralo en la app."
-    : `Mientras no podíamos escribirte hubo ${missed} avisos que no te llegaron. Míralos en la app.`;
+export function missedNote(missed: number, where: string[] = []): string {
+  const places = where.length > 0 ? ` (${where.slice(0, 8).join(", ")})` : "";
+  return missed === 1
+    ? `Mientras no podíamos escribirte hubo 1 aviso que no te llegó${places}. Míralo en la app.`
+    : `Mientras no podíamos escribirte hubo ${missed} avisos que no te llegaron${places}. Míralos en la app.`;
+}
+
+/** What a failed notification was about and who it was for (`out#<wamid>`), if it was one. */
+export async function notifiedBy(
+  wamid: string,
+): Promise<{ to: string; count: number; where: string[] } | null> {
+  const { Item } = await ddb.send(
+    new GetCommand({ TableName: table(), Key: { id: `out#${wamid}` } }),
+  );
+  if (typeof Item?.to !== "string" || !Array.isArray(Item.items)) return null;
+  const items = Item.items as Array<{ where?: string }>;
+  return {
+    to: Item.to,
+    count: items.length,
+    where: items.flatMap((item) => (item.where ? [item.where] : [])),
+  };
+}
 
 /** What the bot answers to a command. */
 export function commandAnswer(command: RemoteCommand): string {
@@ -534,13 +627,15 @@ async function quotedConversation(
 export async function routeRemote(
   inbound: { text?: string; quotedWamid?: string },
   user: LinkedUser,
+  /** It carries a file: the text (its caption) may be empty. */
+  withFile = false,
 ): Promise<RemoteRoute> {
   const text = (inbound.text ?? "").trim();
-  if (!text) return refuse("Por ahora solo puedo publicar texto.");
+  if (!text && !withFile) return refuse(HOW_TO_ADDRESS);
   const address = parseAddress(text);
   let route: RemoteRoute;
   if (address) {
-    if (!address.text) return refuse(HOW_TO_ADDRESS);
+    if (!address.text && !withFile) return refuse(HOW_TO_ADDRESS);
     route =
       address.kind === "channel"
         ? await channelNamed(address.name, user, address.text)
