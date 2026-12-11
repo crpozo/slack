@@ -249,7 +249,9 @@ export async function touchInbound(
   return {
     missed: typeof Attributes?.missed === "number" ? Attributes.missed : 0,
     where:
-      Attributes?.missedIn instanceof Set ? [...(Attributes.missedIn as Set<string>)].sort() : [],
+      Attributes?.missedIn instanceof Set
+        ? [...(Attributes.missedIn as Set<string>)].sort((a, b) => a.localeCompare(b, "es"))
+        : [],
   };
 }
 
