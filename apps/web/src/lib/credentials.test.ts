@@ -229,3 +229,24 @@ describe("vaultDraftOf (Phase 72)", () => {
     expect(vaultDraftOf("password: abc12345\ntoken: zzz99999", "x")).toBeNull();
   });
 });
+
+describe("a pasted terminal prompt isn't a credential (Phase 89)", () => {
+  it("leaves user@host alone, with zsh's % or bash's $", () => {
+    for (const text of [
+      "el proyecto esta aca (base) carlos@Carlos-MacBook-Pro staff-portal-mobile %",
+      "corre esto en deploy@web-server-2:~/app$ npm run build",
+      "entra con ssh ubuntu@Build-Runner-01 y revisa los logs",
+      "me sale (venv) ana@Anas-MBP repo % git status",
+    ]) {
+      expect(detectCredentials(text), text).toBe(false);
+    }
+  });
+
+  it("still catches a real password next to one, and passwords with an @", () => {
+    expect(detectCredentials("carlos@Carlos-MacBook-Pro app % y la clave es Xk9#vRQ2pLm")).toBe(
+      true,
+    );
+    expect(detectCredentials("usa Verano@2024! para entrar")).toBe(true);
+    expect(detectCredentials("admin@empresa.com Xk9#vRQ2pLm")).toBe(true);
+  });
+});

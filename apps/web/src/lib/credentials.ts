@@ -59,7 +59,13 @@ const NOT_A_CREDENTIAL = [
   /^[A-Z][A-Z0-9]{1,9}-\d+$/, // issue keys (PROJ-123)
   /^[a-z]+(_[a-z0-9]+)+$/, // snake_case identifiers
   /^[\d\s.,:/+-]+$/, // numbers, dates, times, phone numbers
+  // A terminal's "user@host": a lowercase login and a machine's name of
+  // hyphenated words ("carlos@Carlos-MacBook-Pro", "deploy@web-server-2").
+  /^[a-z_][a-z0-9_.-]*@[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+$/,
 ];
+
+/** A shell prompt in the text: "user@host folder %" (zsh), "user@host:~/x$" (bash). */
+const SHELL_PROMPT = /(?:^|\s)([\w.-]+@[\w.-]+)(?::\S*|\s+\S+)?\s*[%$#](?:\s|$)/g;
 
 /** Bits of randomness per character (Shannon entropy). */
 function entropyPerChar(token: string): number {
@@ -245,7 +251,12 @@ export function credentialKind(text: string): CredentialKind | null {
   if (label && explicitValue(label)) return "keyword";
 
   // A sentence with a password among its words.
-  if (trimmed.split(/\s+/).some(isPasswordInSentence)) return "inline";
+  // Never the "user@host" of a pasted terminal prompt.
+  const prompts = [...trimmed.matchAll(SHELL_PROMPT)].map((m) => m[1]!);
+  const inPrompt = (word: string) => prompts.some((p) => word.startsWith(p));
+  if (trimmed.split(/\s+/).some((word) => !inPrompt(word) && isPasswordInSentence(word))) {
+    return "inline";
+  }
   return null;
 }
 

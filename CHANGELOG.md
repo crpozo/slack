@@ -17,6 +17,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 
 ### Fixed
 
+- **A pasted terminal prompt is no longer sent as a secret:** a message with a shell's
+  `user@host` ("carlos@Carlos-MacBook-Pro folder %", "deploy@web-server-2:~/app$") was taken for
+  a password and went out masked, to be deleted in 24 hours. It's now read as what it is; a real
+  password in the same message is still caught.
+
 - **Vacations can be requested and registered again:** asking for vacation (or registering
   agreed days, or changing someone's allowance) ended in "Something went wrong": the balance
   check was written in a way the database refuses. The days are now checked against your
