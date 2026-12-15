@@ -14,6 +14,7 @@ import { create } from "zustand";
 import { formatCallDuration } from "./call";
 import { getUserMediaWithFallback, mediaErrorText } from "./media";
 import { PeerLink, type LinkSignal, type LinkState } from "./peerLink";
+import { silentMicText, watchMic, type MicWatch } from "./micWatch";
 import { mixScreenAudio, SCREEN_CAPTURE, type ScreenAudio } from "./screenAudio";
 import type { DistributiveOmit } from "./ws";
 
@@ -57,6 +58,8 @@ export interface GroupCallView {
   phase: "joining" | "joined";
   media: CallMedia;
   micOn: boolean;
+  /** Your microphone is on and isn't picking up any sound: the others hear nothing. */
+  micSilent: boolean;
   camOn: boolean;
   sharing: boolean;
   localCamera: MediaStream | null;
@@ -121,6 +124,9 @@ interface RoomSession {
   screen: MediaStreamTrack | null;
   /** The shared screen's sound mixed with the microphone, sent in its place while sharing. */
   screenAudio: ScreenAudio | null;
+  /** Tells when the microphone is on and gives no sound at all (see `micWatch`). */
+  micWatch: MicWatch | null;
+  micSilent: boolean;
   links: Map<string, PeerLink>;
   /** Their candidates that arrived before their offer. */
   pendingIce: Map<string, RTCIceCandidateInit[]>;
@@ -191,6 +197,8 @@ export class GroupCallManager {
       camera: null,
       screen: null,
       screenAudio: null,
+      micWatch: null,
+      micSilent: false,
       links: new Map(),
       pendingIce: new Map(),
       joinTimer: undefined,
@@ -206,6 +214,15 @@ export class GroupCallManager {
         return;
       }
       session.mic = stream.getAudioTracks()[0] ?? null;
+      session.micWatch = watchMic(session.mic, (silent) => {
+        if (this.session !== session) return;
+        session.micSilent = silent;
+        trace(silent ? "microphone silent" : "microphone heard again", {
+          device: session.mic?.label ?? "",
+        });
+        if (silent) this.deps?.notify(silentMicText(session.mic));
+        this.publish();
+      });
       session.camera = stream.getVideoTracks()[0] ?? null;
     } catch (err) {
       this.finish(mediaErrorText(err, media === "video" ? "camera or microphone" : "microphone"));
@@ -599,6 +616,7 @@ export class GroupCallManager {
     session.links.forEach((l) => l.close());
     for (const track of [session.mic, session.camera, session.screen]) track?.stop();
     session.screenAudio?.close();
+    session.micWatch?.close();
     this.publish();
     if (notice) this.deps?.notify(notice);
   }
@@ -662,6 +680,7 @@ export class GroupCallManager {
         phase: s.phase,
         media: s.media,
         micOn: s.mic?.enabled ?? true,
+        micSilent: s.micSilent,
         camOn: !!s.camera,
         sharing: !!s.screen,
         localCamera: s.cameraPreview?.stream ?? null,

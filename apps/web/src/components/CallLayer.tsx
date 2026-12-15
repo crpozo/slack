@@ -672,6 +672,7 @@ function ActiveCall({ call }: Readonly<{ call: CallView }>) {
           {statusText(call, elapsed)}
           {connected && !call.peer.micOn && " · Muted"}
           {call.peer.sharing && " · Sharing screen"}
+          {call.micSilent && " · No sound from your microphone"}
         </p>
       </header>
 
@@ -862,6 +863,7 @@ function FloatingCall({ call }: Readonly<{ call: CallView }>) {
         <p className="shrink-0 text-xs tabular-nums text-white/70" aria-live="polite">
           {statusText(call, elapsed)}
           {connected && !call.peer.micOn && " · Muted"}
+          {call.micSilent && " · No sound from your mic"}
         </p>
       </div>
       <CompactControls.Provider value>

@@ -390,6 +390,7 @@ export function Grid({ call }: Readonly<{ call: GroupCallView }>) {
       stream={call.localCamera}
       camOn={call.camOn}
       micOn={call.micOn}
+      status={call.micSilent ? "no sound from your microphone" : undefined}
     />,
     ...call.peers.map((p) => (
       <Tile
