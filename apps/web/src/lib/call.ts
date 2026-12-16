@@ -18,6 +18,7 @@ import {
   mediaErrorText,
   saveMediaPrefs,
 } from "./media";
+import { endPhoneRoute, startPhoneRoute } from "./audioRoute";
 import { CallRecorder, type CallRecording } from "./callRecorder";
 import { VoiceClipRecorder, type NotesClip } from "./clipRecorder";
 import { mixScreenAudio, SCREEN_CAPTURE, type ScreenAudio } from "./screenAudio";
@@ -654,15 +655,17 @@ export class CallManager {
    * renegotiated. The choice is also saved as the preferred device. With the
    * camera off it is only saved, and used when the camera is turned back on.
    */
-  async switchDevice(kind: "audio" | "video", deviceId: string): Promise<void> {
+  async switchDevice(kind: "audio" | "video", deviceId: string, remember = true): Promise<void> {
     const session = this.session;
     if (!session || session.phase === "incoming") return;
-    const prefs = loadMediaPrefs();
-    saveMediaPrefs(
-      kind === "audio"
-        ? { ...prefs, audioInputId: deviceId }
-        : { ...prefs, videoInputId: deviceId },
-    );
+    if (remember) {
+      const prefs = loadMediaPrefs();
+      saveMediaPrefs(
+        kind === "audio"
+          ? { ...prefs, audioInputId: deviceId }
+          : { ...prefs, videoInputId: deviceId },
+      );
+    }
 
     const current = kind === "audio" ? session.mic : session.camera;
     if (!current) {
@@ -903,6 +906,8 @@ export class CallManager {
       }
       session.mic = stream.getAudioTracks()[0] ?? null;
       session.camera = stream.getVideoTracks()[0] ?? null;
+      // On a phone a voice call sounds on the earpiece, like a phone call.
+      startPhoneRoute(video ? "video" : "audio", (id) => this.switchDevice("audio", id, false));
       return true;
     } catch (err) {
       const what = video ? "camera or microphone" : "microphone";
@@ -1310,6 +1315,7 @@ export class CallManager {
   private finish(session: Session, notice: string | null): void {
     if (!this.isCurrent(session)) return;
     this.session = null;
+    endPhoneRoute();
     const { recorder, clips } = session.notes;
     session.notes.recorder = null;
     session.notes.clips = null;

@@ -12,7 +12,8 @@ import {
 } from "@mindfultech/shared";
 import { create } from "zustand";
 import { formatCallDuration } from "./call";
-import { getUserMediaWithFallback, mediaErrorText } from "./media";
+import { endPhoneRoute, startPhoneRoute } from "./audioRoute";
+import { getDeviceTrack, getUserMediaWithFallback, mediaErrorText } from "./media";
 import { PeerLink, type LinkSignal, type LinkState } from "./peerLink";
 import { mixScreenAudio, SCREEN_CAPTURE, type ScreenAudio } from "./screenAudio";
 import type { DistributiveOmit } from "./ws";
@@ -207,6 +208,8 @@ export class GroupCallManager {
       }
       session.mic = stream.getAudioTracks()[0] ?? null;
       session.camera = stream.getVideoTracks()[0] ?? null;
+      // On a phone a voice call sounds on the earpiece, like a phone call.
+      startPhoneRoute(media, (id) => this.switchMic(id));
     } catch (err) {
       this.finish(mediaErrorText(err, media === "video" ? "camera or microphone" : "microphone"));
       return;
@@ -556,6 +559,25 @@ export class GroupCallManager {
     if (publish) this.publish();
   }
 
+  /** Captures the microphone from another device (a phone's earpiece or loudspeaker route). */
+  private async switchMic(deviceId: string): Promise<void> {
+    const session = this.session;
+    const current = session?.mic;
+    if (!session || !current || current.getSettings().deviceId === deviceId) return;
+    const track = await getDeviceTrack("audio", deviceId);
+    if (this.session !== session || session.mic !== current) {
+      track.stop(); // the call ended meanwhile
+      return;
+    }
+    track.enabled = current.enabled; // keep muted calls muted
+    // While a screen is shared with its sound, the microphone goes out through the mix.
+    if (session.screenAudio) session.screenAudio.setMic(track);
+    else await this.replaceEverywhere("audio", track);
+    session.mic = track;
+    current.stop();
+    this.publish();
+  }
+
   private async replaceEverywhere(
     kind: "audio" | "camera" | "screen",
     track: MediaStreamTrack | null,
@@ -595,6 +617,7 @@ export class GroupCallManager {
     const session = this.session;
     if (!session) return;
     this.session = null;
+    endPhoneRoute();
     clearTimeout(session.joinTimer);
     session.links.forEach((l) => l.close());
     for (const track of [session.mic, session.camera, session.screen]) track?.stop();

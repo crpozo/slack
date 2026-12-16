@@ -11,6 +11,7 @@ import {
 import { createPortal } from "react-dom";
 import { useLocation, useNavigate } from "react-router-dom";
 import { create } from "zustand";
+import { useSpeakerControl } from "../lib/audioRoute";
 import { calls, useCall, type CallView } from "../lib/call";
 import { useGroupCall } from "../lib/groupCall";
 import {
@@ -50,6 +51,7 @@ import {
   PictureInPictureIcon,
   ScreenShareIcon,
   SparklesIcon,
+  SpeakerIcon,
   VideoIcon,
   VideoOffIcon,
 } from "./icons";
@@ -267,6 +269,17 @@ function ControlButton({
     >
       {children}
     </button>
+  );
+}
+
+/** On a phone: moves the call between the earpiece and the loudspeaker. */
+function SpeakerButton() {
+  const speaker = useSpeakerControl();
+  if (!speaker) return null;
+  return (
+    <ControlButton label={speaker.label} highlight={speaker.on} onClick={speaker.toggle}>
+      <SpeakerIcon />
+    </ControlButton>
   );
 }
 
@@ -692,6 +705,7 @@ function ActiveCall({ call }: Readonly<{ call: CallView }>) {
           </ControlButton>
           <DeviceMenu kind="audio" currentId={call.micDeviceId} />
         </div>
+        <SpeakerButton />
         <div className="flex">
           <ControlButton
             label={call.camOn ? "Turn camera off" : "Turn camera on"}
@@ -873,6 +887,7 @@ function FloatingCall({ call }: Readonly<{ call: CallView }>) {
           >
             {call.micOn ? <MicIcon /> : <MicOffIcon />}
           </ControlButton>
+          <SpeakerButton />
           <ControlButton
             label={call.camOn ? "Turn camera off" : "Turn camera on"}
             highlight={!call.camOn}

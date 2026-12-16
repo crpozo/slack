@@ -6,6 +6,7 @@ import {
 } from "@mindfultech/shared";
 import { useEffect, useState, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { useSpeakerControl } from "../lib/audioRoute";
 import { useCall } from "../lib/call";
 import { groupCalls, useGroupCall, type GroupCallView, type GroupPeerView } from "../lib/groupCall";
 import { supportsScreenShare } from "../lib/media";
@@ -21,6 +22,7 @@ import {
   MicOffIcon,
   PhoneIcon,
   PhoneOffIcon,
+  SpeakerIcon,
   ScreenShareIcon,
   VideoIcon,
   VideoOffIcon,
@@ -229,6 +231,8 @@ export function Controls({
   small = false,
   canInvite = false,
 }: Readonly<{ call: GroupCallView; small?: boolean; canInvite?: boolean }>) {
+  // On a phone: moves the call between the earpiece and the loudspeaker.
+  const speaker = useSpeakerControl();
   return (
     <>
       <ControlButton
@@ -239,6 +243,16 @@ export function Controls({
       >
         {call.micOn ? <MicIcon /> : <MicOffIcon />}
       </ControlButton>
+      {speaker && (
+        <ControlButton
+          label={speaker.label}
+          highlight={speaker.on}
+          small={small}
+          onClick={speaker.toggle}
+        >
+          <SpeakerIcon />
+        </ControlButton>
+      )}
       <ControlButton
         label={call.camOn ? "Turn camera off" : "Turn camera on"}
         highlight={!call.camOn}

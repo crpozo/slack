@@ -7,6 +7,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 
 ### Added
 
+- **Calls on a phone start on the earpiece, with a speaker button:** a voice call made or taken
+  from a phone no longer blasts out of the loudspeaker. It sounds on the earpiece, like a phone
+  call, and the call's controls have a **speaker** button to move it to the loudspeaker and back
+  (also in the floating window and in group calls). Video calls still start on the loudspeaker,
+  and with headphones connected the phone decides as before. Works where the browser lets a page
+  choose the route (Chrome on Android); Safari on iPhone doesn't, so nothing changes there.
+
 - **Vacation days you already agreed, without the approval:** besides requesting vacation, you
   can now **register** days that were agreed outside the app (say, over WhatsApp). In the
   Vacations panel, **Register agreed days** (or "Already agreed" in the vacation form) puts them
