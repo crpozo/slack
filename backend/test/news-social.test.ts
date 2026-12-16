@@ -128,7 +128,7 @@ describe("the Graph API client", () => {
     const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(page([])));
     await graphGet(IG, { fields: "id" }, TOKEN, fetchMock);
     const [call] = calls(fetchMock);
-    expect(call?.url).toBe(`https://graph.facebook.com/v23.0/${IG}?fields=id`);
+    expect(call?.url).toBe(`https://graph.facebook.com/v25.0/${IG}?fields=id`);
     expect(call?.url).not.toContain(TOKEN);
     expect(call?.auth.authorization).toBe(`Bearer ${TOKEN}`);
     process.env.META_GRAPH_VERSION = "v24.0";

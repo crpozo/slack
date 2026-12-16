@@ -452,6 +452,12 @@ export interface Message {
    * only, never accepted from the `message` action.
    */
   whatsapp?: WhatsAppMessageInfo;
+  /**
+   * Written by its author from their own WhatsApp (the remote control,
+   * BLUEPRINT 6): an ordinary message of theirs, marked. Set by the server
+   * only, never accepted from the `message` action.
+   */
+  via?: "whatsapp";
   /** DynamoDB TTL (epoch **seconds**): set by the server on secret messages only. */
   expiresAt?: number;
   /**

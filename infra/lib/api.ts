@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { CLIENT_ACTIONS } from "@mindfultech/shared";
-import { Duration } from "aws-cdk-lib";
+import { ArnFormat, Duration, Stack } from "aws-cdk-lib";
 import { ApiMapping, DomainName, WebSocketApi, WebSocketStage } from "aws-cdk-lib/aws-apigatewayv2";
 import { WebSocketLambdaAuthorizer } from "aws-cdk-lib/aws-apigatewayv2-authorizers";
 import { WebSocketLambdaIntegration } from "aws-cdk-lib/aws-apigatewayv2-integrations";
@@ -15,7 +15,9 @@ import type { Data } from "./data";
 import { LAMBDA_ARCHITECTURE, LAMBDA_BUNDLING, LAMBDA_MEMORY_MB, LAMBDA_RUNTIME } from "./lambda";
 import {
   META_GRAPH_VERSION,
-  META_TOKEN_SECRET_NAME,
+  META_SYSTEM_USER_TOKEN_PARAMETER,
+  WHATSAPP_LINKED_PHONES_PARAMETER,
+  whatsappWorkerFunctionName,
   removalPolicyFor,
   vapidParameterName,
   whatsappEnabledParameterName,
@@ -24,7 +26,7 @@ import {
   whatsappWabaIdParameterName,
   type Stage,
 } from "./stage";
-import { grantReadParameter, grantReadSecret, grantReadVapid } from "./vapid";
+import { grantReadParameter, grantReadVapid } from "./vapid";
 
 const HANDLERS_DIR = fileURLToPath(new URL("../../backend/src/handlers/", import.meta.url));
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
@@ -137,8 +139,11 @@ export class Api extends Construct {
         WHATSAPP_WABA_ID_PARAMETER: whatsappWabaIdParameterName(stage),
         WHATSAPP_MEMBERS_PARAMETER: whatsappMembersParameterName(stage),
         WHATSAPP_ENABLED_PARAMETER: whatsappEnabledParameterName(stage),
-        META_TOKEN_SECRET_NAME,
+        META_SYSTEM_USER_TOKEN_PARAMETER,
         META_GRAPH_VERSION,
+        // The remote control (BLUEPRINT 6): the worker sends the notifications.
+        WHATSAPP_WORKER_FUNCTION: whatsappWorkerFunctionName(stage),
+        WHATSAPP_LINKED_PHONES_PARAMETER,
       }),
       history: fn("history"),
       // Opening a DM checks the other person's Cognito account still exists.
@@ -248,7 +253,7 @@ export class Api extends Construct {
     data.pushSubscriptions.grant(handlers.message, "dynamodb:Query", "dynamodb:DeleteItem");
     grantReadVapid(handlers.message, stage);
     // Phase 83: which number to send from and whether the bridge is on (four
-    // parameters), Meta's token (that one secret) and the sent message's row.
+    // parameters), the system user's token (one SecureString) and the sent message's row.
     for (const name of [
       whatsappPhoneNumberIdParameterName(stage),
       whatsappWabaIdParameterName(stage),
@@ -257,7 +262,23 @@ export class Api extends Construct {
     ]) {
       grantReadParameter(handlers.message, name);
     }
-    grantReadSecret(handlers.message, META_TOKEN_SECRET_NAME);
+    grantReadParameter(handlers.message, META_SYSTEM_USER_TOKEN_PARAMETER);
+    // The remote control: whether anyone is linked, and starting the worker (by
+    // name: it lives in the other API's construct).
+    grantReadParameter(handlers.message, WHATSAPP_LINKED_PHONES_PARAMETER);
+    handlers.message.addToRolePolicy(
+      new PolicyStatement({
+        actions: ["lambda:InvokeFunction"],
+        resources: [
+          Stack.of(this).formatArn({
+            service: "lambda",
+            resource: "function",
+            resourceName: whatsappWorkerFunctionName(stage),
+            arnFormat: ArnFormat.COLON_RESOURCE_NAME,
+          }),
+        ],
+      }),
+    );
     data.whatsapp.grant(handlers.message, "dynamodb:PutItem");
     messages.grant(handlers.history, "dynamodb:Query");
     channels.grant(

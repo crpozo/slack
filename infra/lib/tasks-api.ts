@@ -30,11 +30,15 @@ import {
   githubActionsTokenParameterName,
   insightsOwnersParameterName,
   githubTokenParameterName,
-  META_APP_SECRET_NAME,
+  META_APP_SECRET_PARAMETER,
   META_GRAPH_VERSION,
   META_IG_USER_ID,
+  META_SYSTEM_USER_TOKEN_PARAMETER,
   META_TOKEN_SECRET_NAME,
-  META_WEBHOOK_VERIFY_TOKEN_NAME,
+  META_VERIFY_TOKEN_PARAMETER,
+  WHATSAPP_LINKED_PHONES_PARAMETER,
+  WHATSAPP_NUDGE_TEMPLATE_PARAMETER,
+  whatsappWorkerFunctionName,
   WHATSAPP_WEBHOOK_PATH,
   whatsappEnabledParameterName,
   whatsappMembersParameterName,
@@ -583,16 +587,30 @@ export class TasksApi extends Construct {
         WHATSAPP_WABA_ID_PARAMETER: whatsappWabaIdParameterName(stage),
         WHATSAPP_MEMBERS_PARAMETER: whatsappMembersParameterName(stage),
         WHATSAPP_ENABLED_PARAMETER: whatsappEnabledParameterName(stage),
+        // The remote control (BLUEPRINT 6): who is linked, and the token to write to them.
+        // An answer from WhatsApp is posted like any message: its links' index, and
+        // the push (and WhatsApp) of the others.
+        CHANNEL_MEDIA_TABLE: data.channelMedia.tableName,
+        PUSH_SUBSCRIPTIONS_TABLE: data.pushSubscriptions.tableName,
+        VAPID_PARAMETER: vapidParameterName(stage),
+        WHATSAPP_WORKER_FUNCTION: whatsappWorkerFunctionName(stage),
+        WHATSAPP_LINKED_PHONES_PARAMETER,
+        WHATSAPP_NUDGE_TEMPLATE_PARAMETER,
+        // A photo or voice note sent from WhatsApp is stored with the conversation's files.
+        ATTACHMENTS_BUCKET: props.attachments.bucketName,
+        META_SYSTEM_USER_TOKEN_PARAMETER,
+        META_GRAPH_VERSION,
       },
-      Duration.seconds(30),
+      // A flush waits its batch's minute before it sends.
+      Duration.seconds(90),
     );
     // Started asynchronously: Lambda's own default runs a failed delivery twice
     // more (what was posted isn't posted again), which is what's wanted: no invoke
     // config of its own.
     this.whatsappWebhook = lambda("WhatsAppWebhookFn", "whatsapp-webhook", {
       WHATSAPP_WORKER_FUNCTION: this.whatsappWorker.functionName,
-      META_APP_SECRET_NAME,
-      META_WEBHOOK_VERIFY_TOKEN_NAME,
+      META_APP_SECRET_PARAMETER,
+      META_VERIFY_TOKEN_PARAMETER,
     });
     new Rule(this, "NewsSocialSchedule", {
       ruleName: `slack-${stage}-news-social`,
@@ -1083,9 +1101,9 @@ export class TasksApi extends Construct {
       "dynamodb:Query",
     );
     // Phase 83, the webhook: Meta's app secret and our verify token (those two
-    // secrets) and starting the worker. Nothing else: no table, no parameter.
-    grantReadSecret(this.whatsappWebhook, META_APP_SECRET_NAME);
-    grantReadSecret(this.whatsappWebhook, META_WEBHOOK_VERIFY_TOKEN_NAME);
+    // SecureString parameters) and starting the worker. Nothing else: no table.
+    grantReadParameter(this.whatsappWebhook, META_APP_SECRET_PARAMETER);
+    grantReadParameter(this.whatsappWebhook, META_VERIFY_TOKEN_PARAMETER);
     this.whatsappWorker.grantInvoke(this.whatsappWebhook);
     // The worker: its own rows (claim, release), the contact's channel (read,
     // create, update), the message, who the members are (the directory), the
@@ -1106,11 +1124,52 @@ export class TasksApi extends Construct {
       whatsappWabaIdParameterName(stage),
       whatsappMembersParameterName(stage),
       whatsappEnabledParameterName(stage),
+      WHATSAPP_LINKED_PHONES_PARAMETER,
+      WHATSAPP_NUDGE_TEMPLATE_PARAMETER,
+      META_SYSTEM_USER_TOKEN_PARAMETER,
     ]) {
       grantReadParameter(this.whatsappWorker, name);
     }
-    // Phase 82: the social worker reads and writes its table and reads Meta's
-    // token (that one secret); the endpoint only queries the table.
+    // The remote control: a linked person's state and batch (read, update), and
+    // starting its own flush. By name: a function can't refer to itself.
+    data.whatsapp.grant(this.whatsappWorker, "dynamodb:GetItem", "dynamodb:UpdateItem");
+    // An answer from WhatsApp is posted as the `message` action posts: where it
+    // goes (the person's channels, the thread's parent), the duplicate check, the
+    // parent's counters, its links' index, and the push to the others.
+    data.channels.grant(this.whatsappWorker, "dynamodb:Scan");
+    data.messages.grant(
+      this.whatsappWorker,
+      "dynamodb:GetItem",
+      "dynamodb:Query",
+      "dynamodb:UpdateItem",
+    );
+    data.channelMedia.grant(this.whatsappWorker, "dynamodb:PutItem");
+    data.users.grant(this.whatsappWorker, "dynamodb:GetItem");
+    data.pushSubscriptions.grant(this.whatsappWorker, "dynamodb:Query", "dynamodb:DeleteItem");
+    grantReadVapid(this.whatsappWorker, stage);
+    // A file sent from WhatsApp: stored under the attachments prefix, and its
+    // download address signed for the people it is shown to. No list, no delete.
+    this.whatsappWorker.addToRolePolicy(
+      new PolicyStatement({
+        actions: ["s3:PutObject", "s3:GetObject"],
+        resources: [props.attachments.arnForObjects("attachments/*")],
+      }),
+    );
+    this.whatsappWorker.addToRolePolicy(
+      new PolicyStatement({
+        actions: ["lambda:InvokeFunction"],
+        resources: [
+          Stack.of(this).formatArn({
+            service: "lambda",
+            resource: "function",
+            resourceName: whatsappWorkerFunctionName(stage),
+            arnFormat: ArnFormat.COLON_RESOURCE_NAME,
+          }),
+        ],
+      }),
+    );
+    // Phase 82: the social worker reads and writes its table and reads the
+    // token Instagram is read with (that one secret); the endpoint only queries the table.
     data.newsSocial.grant(
       this.newsSocialWorker,
       "dynamodb:Query",

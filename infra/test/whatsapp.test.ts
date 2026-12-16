@@ -92,35 +92,39 @@ describe("the WhatsApp bridge (Phase 83)", () => {
   });
 
   it("gives the webhook the two secrets it checks with and the worker to start: no table", () => {
-    expect(readable("slack-dev-whatsapp-webhook", "secretsmanager:")).toEqual([
-      "mindfultech/meta/app-secret-*",
-      "mindfultech/meta/webhook-verify-token-*",
-    ]);
+    // SecureString parameters since RC-1: nothing in Secrets Manager.
+    expect(readable("slack-dev-whatsapp-webhook", "secretsmanager:")).toEqual([]);
     expect(readable("slack-dev-whatsapp-webhook", "ssm:")).toEqual([
-      "/aws/reference/secretsmanager/mindfultech/meta/app-secret",
-      "/aws/reference/secretsmanager/mindfultech/meta/webhook-verify-token",
+      "/mindfultech/meta/app-secret",
+      "/mindfultech/meta/verify-token",
     ]);
     const actions = statementsOf("slack-dev-whatsapp-webhook").flatMap(actionsOf);
-    expect([...new Set(actions)].sort()).toEqual([
-      "lambda:InvokeFunction",
-      "secretsmanager:GetSecretValue",
-      "ssm:GetParameter",
-    ]);
+    expect([...new Set(actions)].sort()).toEqual(["lambda:InvokeFunction", "ssm:GetParameter"]);
     expect(Object.keys(envOf("slack-dev-whatsapp-webhook")).sort()).toEqual([
       "LOG_LEVEL",
-      "META_APP_SECRET_NAME",
-      "META_WEBHOOK_VERIFY_TOKEN_NAME",
+      "META_APP_SECRET_PARAMETER",
+      "META_VERIFY_TOKEN_PARAMETER",
       "STAGE",
       "WHATSAPP_WORKER_FUNCTION",
     ]);
   });
 
-  it("gives the worker its tables and the four parameters, and no secret", () => {
+  it("gives the worker its tables, its parameters and the token, and nothing in Secrets Manager", () => {
     expect(readable("slack-dev-whatsapp-worker", "secretsmanager:")).toEqual([]);
-    expect(readable("slack-dev-whatsapp-worker", "ssm:")).toEqual(PARAMETERS);
+    expect(readable("slack-dev-whatsapp-worker", "ssm:")).toEqual(
+      [
+        "/mindfultech/meta/linked-phones",
+        "/mindfultech/meta/nudge-template",
+        "/mindfultech/meta/system-user-token",
+        ...PARAMETERS,
+        // An answer from WhatsApp is pushed to the others like any message.
+        "/slack/dev/vapid",
+      ].sort(),
+    );
+    // A flush waits its batch's minute before it sends.
     template.hasResourceProperties("AWS::Lambda::Function", {
       FunctionName: "slack-dev-whatsapp-worker",
-      Timeout: 30,
+      Timeout: 90,
     });
     template.hasResourceProperties("AWS::DynamoDB::Table", {
       TableName: "slack-dev-whatsapp",
@@ -130,12 +134,11 @@ describe("the WhatsApp bridge (Phase 83)", () => {
   });
 
   it("lets the message handler read which number to send from, and Meta's token only", () => {
-    expect(readable("slack-dev-message", "secretsmanager:")).toEqual([
-      "mindfultech/whatsapp/token-*",
-    ]);
+    expect(readable("slack-dev-message", "secretsmanager:")).toEqual([]);
     expect(readable("slack-dev-message", "ssm:")).toEqual(
       [
-        "/aws/reference/secretsmanager/mindfultech/whatsapp/token",
+        "/mindfultech/meta/linked-phones",
+        "/mindfultech/meta/system-user-token",
         ...PARAMETERS,
         "/slack/dev/vapid",
       ].sort(),
@@ -143,8 +146,40 @@ describe("the WhatsApp bridge (Phase 83)", () => {
     expect(envOf("slack-dev-message")).toMatchObject({
       WHATSAPP_PHONE_NUMBER_ID_PARAMETER: "/slack/dev/whatsapp-phone-number-id",
       WHATSAPP_ENABLED_PARAMETER: "/slack/dev/whatsapp-enabled",
-      META_TOKEN_SECRET_NAME: "mindfultech/whatsapp/token",
-      META_GRAPH_VERSION: "v23.0",
+      META_SYSTEM_USER_TOKEN_PARAMETER: "/mindfultech/meta/system-user-token",
+      META_GRAPH_VERSION: "v25.0",
+    });
+  });
+
+  it("the remote control: the worker stores a file sent from WhatsApp, and can't list or delete", () => {
+    const s3 = statementsOf("slack-dev-whatsapp-worker").filter((s) =>
+      actionsOf(s).some((a) => a.startsWith("s3:")),
+    );
+    expect(s3.flatMap(actionsOf).sort()).toEqual(["s3:GetObject", "s3:PutObject"]);
+    expect(JSON.stringify(s3.map((s) => s.Resource))).toContain("/attachments/*");
+    expect(envOf("slack-dev-whatsapp-worker")).toMatchObject({
+      WHATSAPP_NUDGE_TEMPLATE_PARAMETER: "/mindfultech/meta/nudge-template",
+    });
+  });
+
+  it("the remote control: the message handler and the worker may start the worker, and only it", () => {
+    for (const name of ["slack-dev-message", "slack-dev-whatsapp-worker"]) {
+      const invokes = statementsOf(name).filter((s) =>
+        actionsOf(s).includes("lambda:InvokeFunction"),
+      );
+      expect(invokes).toHaveLength(1);
+      expect(JSON.stringify(invokes[0]!.Resource)).toContain(
+        ":lambda:us-east-1:123456789012:function:slack-dev-whatsapp-worker",
+      );
+    }
+    expect(envOf("slack-dev-message")).toMatchObject({
+      WHATSAPP_WORKER_FUNCTION: "slack-dev-whatsapp-worker",
+      WHATSAPP_LINKED_PHONES_PARAMETER: "/mindfultech/meta/linked-phones",
+    });
+    expect(envOf("slack-dev-whatsapp-worker")).toMatchObject({
+      WHATSAPP_LINKED_PHONES_PARAMETER: "/mindfultech/meta/linked-phones",
+      META_SYSTEM_USER_TOKEN_PARAMETER: "/mindfultech/meta/system-user-token",
+      META_GRAPH_VERSION: "v25.0",
     });
   });
 
@@ -160,12 +195,12 @@ describe("the WhatsApp bridge (Phase 83)", () => {
     );
   });
 
-  it("reads Secrets Manager from exactly three functions, each its own secrets", () => {
+  it("reads Secrets Manager from one function only: Instagram's worker, until its token moves", () => {
     const readers = Object.values(policiesOf(template)).filter((p) =>
       (p.Properties.PolicyDocument.Statement as Statement[]).some((s) =>
         actionsOf(s).some((a) => a.startsWith("secretsmanager:")),
       ),
     );
-    expect(readers).toHaveLength(3);
+    expect(readers).toHaveLength(1);
   });
 });

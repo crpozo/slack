@@ -16,8 +16,8 @@ import {
 } from "@mindfultech/shared";
 import { ddb, tables } from "./ddb";
 import { requireEnv } from "./env";
-import { graphPost, MetaError } from "./meta";
-import { optionalSecret, secretsManagerSecret } from "./secret";
+import { GRAPH_TIMEOUT_MS, graphGet, graphPost, MetaError } from "./meta";
+import { optionalSecret } from "./secret";
 
 // ---------------------------------------------------------------------------
 // WhatsApp bridge (Phase 83): WhatsApp Cloud API on one side, a private
@@ -25,9 +25,11 @@ import { optionalSecret, secretsManagerSecret } from "./secret";
 //
 // Everything that says WHICH number we are is configuration, read at run
 // time and cached five minutes: Parameter Store for the number's id, the
-// account's id, who sees the conversations and the on/off switch; Secrets
-// Manager for the token, the app secret and the webhook's verify token.
+// account's id, who sees the conversations and the on/off switch, as plain
+// Strings; the system user's token, the app secret and the webhook's verify
+// token as SecureStrings (`/mindfultech/meta/*`, one set for both stages).
 // Changing the number is changing those parameters: no code, no deploy.
+// None of the three secrets is ever logged, nor a delivery's whole body.
 // ---------------------------------------------------------------------------
 
 /** `/slack/<stage>/whatsapp-phone-number-id`: OUR number's id on Meta. */
@@ -43,11 +45,16 @@ const members = optionalSecret("WHATSAPP_MEMBERS", "WHATSAPP_MEMBERS_PARAMETER")
 const enabled = optionalSecret("WHATSAPP_ENABLED", "WHATSAPP_ENABLED_PARAMETER");
 
 /** Meta's app secret: signs every webhook delivery (`X-Hub-Signature-256`). */
-export const metaAppSecret = secretsManagerSecret("META_APP_SECRET", "META_APP_SECRET_NAME");
+export const metaAppSecret = optionalSecret("META_APP_SECRET", "META_APP_SECRET_PARAMETER");
 /** The token Meta sends back when the webhook is registered. */
-export const webhookVerifyToken = secretsManagerSecret(
+export const webhookVerifyToken = optionalSecret(
   "META_WEBHOOK_VERIFY_TOKEN",
-  "META_WEBHOOK_VERIFY_TOKEN_NAME",
+  "META_VERIFY_TOKEN_PARAMETER",
+);
+/** The system user's token every call to the WhatsApp Cloud API carries. */
+export const whatsappToken = optionalSecret(
+  "META_SYSTEM_USER_TOKEN",
+  "META_SYSTEM_USER_TOKEN_PARAMETER",
 );
 
 export interface WhatsAppConfig {
@@ -92,6 +99,7 @@ export function resetWhatsAppConfig(): void {
     enabled,
     metaAppSecret,
     webhookVerifyToken,
+    whatsappToken,
   ]) {
     secret.reset();
   }
@@ -145,7 +153,16 @@ export interface InboundMessage {
   type: string;
   /** A text message's text. */
   text?: string;
+  /** The WhatsApp id of the message this one answers (they swiped on it). */
+  quotedWamid?: string;
+  /** A photo, voice note, video or document: Meta's id of the file, to download it. */
+  media?: { id: string; mimeType?: string; filename?: string };
+  /** What they wrote under a photo, video or document. */
+  caption?: string;
 }
+
+/** The kinds of message that carry a file. */
+const MEDIA_TYPES = new Set(["image", "audio", "video", "document", "sticker"]);
 
 /** A delivery report of something we sent (shown from the next phase on). */
 export interface StatusUpdate {
@@ -189,6 +206,14 @@ export function parseWebhook(body: unknown): {
         const seconds = Number(message.timestamp);
         const type = str(message.type) ?? "unknown";
         const text = str((message.text as Record<string, unknown> | undefined)?.body);
+        const quoted = str((message.context as Record<string, unknown> | undefined)?.id);
+        const file = MEDIA_TYPES.has(type)
+          ? (message[type] as Record<string, unknown> | undefined)
+          : undefined;
+        const mediaId = str(file?.id);
+        const mimeType = str(file?.mime_type);
+        const filename = str(file?.filename);
+        const caption = str(file?.caption);
         messages.push({
           wamid,
           phoneNumberId: number,
@@ -197,6 +222,11 @@ export function parseWebhook(body: unknown): {
           at: Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : Date.now(),
           type,
           ...(type === "text" && text !== undefined && { text }),
+          ...(quoted && { quotedWamid: quoted }),
+          ...(mediaId && {
+            media: { id: mediaId, ...(mimeType && { mimeType }), ...(filename && { filename }) },
+          }),
+          ...(caption && { caption }),
         });
       }
       for (const status of list(value.statuses)) {
@@ -414,6 +444,88 @@ export async function sendWhatsAppText(
   const wamid = data.messages?.[0]?.id;
   if (!wamid) throw new MetaError("WhatsApp accepted the message without an id", 0, 200, false);
   return wamid;
+}
+
+/**
+ * Sends an approved template (the only thing WhatsApp lets us send outside
+ * the 24 hours), with no variables. @returns WhatsApp's id of the message.
+ */
+export async function sendWhatsAppTemplate(
+  opts: { fromPhoneNumberId: string; to: string; name: string; language: string; token: string },
+  fetchImpl: typeof fetch = fetch,
+): Promise<string> {
+  const { data } = await graphPost<{ messages?: Array<{ id?: string }> }>(
+    `${opts.fromPhoneNumberId}/messages`,
+    {
+      messaging_product: "whatsapp",
+      recipient_type: "individual",
+      to: opts.to,
+      type: "template",
+      template: { name: opts.name, language: { code: opts.language } },
+    },
+    opts.token,
+    fetchImpl,
+  );
+  const wamid = data.messages?.[0]?.id;
+  if (!wamid) throw new MetaError("WhatsApp accepted the template without an id", 0, 200, false);
+  return wamid;
+}
+
+/** The largest file taken from WhatsApp (its own limit is 16 MB for media, more for documents). */
+export const MAX_WHATSAPP_MEDIA_BYTES = 25 * 1024 * 1024;
+
+/**
+ * Downloads a file someone sent us: Meta gives a short-lived address for its
+ * id, readable only with the token. Throws `MetaError`; code `413` (ours)
+ * when it is larger than `MAX_WHATSAPP_MEDIA_BYTES`.
+ */
+export async function fetchWhatsAppMedia(
+  mediaId: string,
+  token: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ bytes: Uint8Array; contentType: string }> {
+  const { data } = await graphGet<{ url?: string; mime_type?: string; file_size?: number }>(
+    mediaId,
+    {},
+    token,
+    fetchImpl,
+  );
+  if (!data.url) throw new MetaError("WhatsApp gave no address for the file", 0, 200, false);
+  const tooBig = () => new MetaError("file too large", 413, 413, false);
+  if ((data.file_size ?? 0) > MAX_WHATSAPP_MEDIA_BYTES) throw tooBig();
+  let response: Response;
+  try {
+    response = await fetchImpl(data.url, {
+      headers: { authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(3 * GRAPH_TIMEOUT_MS),
+    });
+  } catch {
+    throw new MetaError("the file couldn't be downloaded", 0, 0, false);
+  }
+  if (!response.ok) throw new MetaError(`HTTP ${response.status}`, 0, response.status, false);
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (bytes.length === 0) throw new MetaError("the file is empty", 0, 200, false);
+  if (bytes.length > MAX_WHATSAPP_MEDIA_BYTES) throw tooBig();
+  const contentType = (data.mime_type ?? response.headers.get("content-type") ?? "")
+    .split(";")[0]
+    ?.trim();
+  return { bytes, contentType: contentType || "application/octet-stream" };
+}
+
+/**
+ * Marks a message they sent us as read (their blue ticks): how a linked
+ * person sees that what they wrote was posted.
+ */
+export async function markWhatsAppRead(
+  opts: { fromPhoneNumberId: string; wamid: string; token: string },
+  fetchImpl: typeof fetch = fetch,
+): Promise<void> {
+  await graphPost(
+    `${opts.fromPhoneNumberId}/messages`,
+    { messaging_product: "whatsapp", status: "read", message_id: opts.wamid },
+    opts.token,
+    fetchImpl,
+  );
 }
 
 export { whatsappContactName };

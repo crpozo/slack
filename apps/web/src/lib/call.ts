@@ -21,6 +21,7 @@ import {
 import { endPhoneRoute, startPhoneRoute } from "./audioRoute";
 import { CallRecorder, type CallRecording } from "./callRecorder";
 import { VoiceClipRecorder, type NotesClip } from "./clipRecorder";
+import { silentMicText, watchMic, type MicWatch } from "./micWatch";
 import { mixScreenAudio, SCREEN_CAPTURE, type ScreenAudio } from "./screenAudio";
 import { startRinging, stopRinging } from "./sounds";
 import type { DistributiveOmit } from "./ws";
@@ -147,6 +148,8 @@ export interface CallView {
   media: CallMedia;
   phase: CallPhase;
   micOn: boolean;
+  /** Your microphone is on and isn't picking up any sound: the others hear nothing. */
+  micSilent: boolean;
   camOn: boolean;
   sharing: boolean;
   /** Your camera, for the local preview tile. */
@@ -212,6 +215,9 @@ interface Session {
   screenOwned: boolean;
   /** The shared screen's sound mixed with the microphone, sent in its place while sharing. */
   screenAudio: ScreenAudio | null;
+  /** Tells when the microphone is on and gives no sound at all (see `micWatch`). */
+  micWatch: MicWatch | null;
+  micSilent: boolean;
   audioSender: RTCRtpSender | null;
   videoSender: RTCRtpSender | null;
   screenSender: RTCRtpSender | null;
@@ -692,6 +698,7 @@ export class CallManager {
       if (session.screenAudio) session.screenAudio.setMic(track);
       else await session.audioSender?.replaceTrack(track);
       session.mic = track;
+      session.micWatch?.setTrack(track);
       this.syncRecorder(session); // record the new microphone
     } else {
       await session.videoSender?.replaceTrack(track);
@@ -862,6 +869,8 @@ export class CallManager {
       screen: null,
       screenOwned: false,
       screenAudio: null,
+      micWatch: null,
+      micSilent: false,
       audioSender: null,
       videoSender: null,
       screenSender: null,
@@ -905,6 +914,7 @@ export class CallManager {
         return false;
       }
       session.mic = stream.getAudioTracks()[0] ?? null;
+      session.micWatch = watchMic(session.mic, (silent) => this.micTurnedSilent(session, silent));
       session.camera = stream.getVideoTracks()[0] ?? null;
       // On a phone a voice call sounds on the earpiece, like a phone call.
       startPhoneRoute(video ? "video" : "audio", (id) => this.switchDevice("audio", id, false));
@@ -919,6 +929,18 @@ export class CallManager {
       }
       return false;
     }
+  }
+
+  /** The microphone stopped giving any sound, or gives it again: say so, once each time. */
+  private micTurnedSilent(session: Session, silent: boolean): void {
+    if (!this.isCurrent(session)) return;
+    session.micSilent = silent;
+    trace(silent ? "microphone silent" : "microphone heard again", {
+      callId: session.callId,
+      device: session.mic?.label ?? "",
+    });
+    if (silent) this.deps?.notify(silentMicText(session.mic));
+    this.publish();
   }
 
   private localStream(session: Session): MediaStream {
@@ -1348,6 +1370,7 @@ export class CallManager {
     this.clearReconnect(session);
     for (const track of [session.mic, session.camera, session.screen]) track?.stop();
     session.screenAudio?.close();
+    session.micWatch?.close();
     session.control?.close();
     session.pc?.close();
     useCall.setState({ call: null });
@@ -1537,6 +1560,7 @@ export class CallManager {
         media: s.media,
         phase: s.phase,
         micOn: s.mic?.enabled ?? true,
+        micSilent: s.micSilent,
         camOn: !!s.camera,
         sharing: !!s.screen,
         localCamera: s.cameraPreview?.stream ?? null,

@@ -45,6 +45,26 @@ export function presignPut(key: string, contentType: string, size: number): Prom
   );
 }
 
+/**
+ * Stores a file the server itself received (a photo or voice note a linked
+ * person sent from WhatsApp), as a client's upload would be stored.
+ */
+export async function putAttachment(
+  key: string,
+  body: Uint8Array,
+  contentType: string,
+): Promise<void> {
+  await s3.send(
+    new PutObjectCommand({
+      Bucket: requireEnv("ATTACHMENTS_BUCKET"),
+      Key: key,
+      Body: body,
+      ContentType: contentType,
+      CacheControl: ATTACHMENT_CACHE_CONTROL,
+    }),
+  );
+}
+
 /** Start of the signing window `at` falls in (see `PRESIGN_GET_WINDOW_SECONDS`). */
 export function signingWindowStart(at = Date.now()): Date {
   const windowMs = PRESIGN_GET_WINDOW_SECONDS * 1000;

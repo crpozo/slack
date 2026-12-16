@@ -51,7 +51,7 @@ describe("AI News' social sources (Phase 82)", () => {
       Timeout: 60,
       Environment: {
         Variables: {
-          META_GRAPH_VERSION: "v23.0",
+          META_GRAPH_VERSION: "v25.0",
           META_IG_USER_ID: "17841460003423969",
           META_TOKEN_SECRET_NAME: "mindfultech/whatsapp/token",
         },

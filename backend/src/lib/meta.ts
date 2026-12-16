@@ -8,15 +8,16 @@ import { secretsManagerSecret } from "./secret";
 // ---------------------------------------------------------------------------
 
 /** The Graph API version every call uses (`META_GRAPH_VERSION`, set by the stack). */
-export const DEFAULT_GRAPH_VERSION = "v23.0";
+export const DEFAULT_GRAPH_VERSION = "v25.0";
 export const graphVersion = () => process.env.META_GRAPH_VERSION?.trim() || DEFAULT_GRAPH_VERSION;
 export const graphUrl = (path: string) =>
   `https://graph.facebook.com/${graphVersion()}/${path.replace(/^\/+/, "")}`;
 
 /**
- * Meta's system-user token: the Secrets Manager secret named by
- * `META_TOKEN_SECRET_NAME` (or `META_ACCESS_TOKEN` for local runs), cached a
- * few minutes per container.
+ * The token Instagram is read with (AI News, Business Discovery): the Secrets
+ * Manager secret named by `META_TOKEN_SECRET_NAME` (or `META_ACCESS_TOKEN` for
+ * local runs), cached a few minutes per container. WhatsApp has its own, in
+ * Parameter Store (`whatsappToken`, lib/whatsapp.ts).
  */
 export const metaToken = secretsManagerSecret("META_ACCESS_TOKEN", "META_TOKEN_SECRET_NAME");
 

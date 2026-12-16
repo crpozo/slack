@@ -530,6 +530,15 @@ function EditedMark({ editedAt }: Readonly<{ editedAt?: number }>) {
   );
 }
 
+/** "via WhatsApp": its author wrote it from their own WhatsApp (the remote control). */
+function ViaWhatsAppMark() {
+  return (
+    <span className="text-xs text-ink-secondary" title="Written from WhatsApp">
+      via WhatsApp
+    </span>
+  );
+}
+
 /**
  * Read receipt of your newest message in a DM: shown once the other person's
  * watermark covers it (derived from the channel's reads, never per message).
@@ -749,6 +758,7 @@ export const MessageItem = memo(function MessageItem({
               >
                 {time}
               </time>
+              {message.via === "whatsapp" && <ViaWhatsAppMark />}
               {message.isEdited && <EditedMark editedAt={message.editedAt} />}
             </div>
           )}
@@ -829,6 +839,7 @@ export const MessageItem = memo(function MessageItem({
           {/* Phase 58: a voice message's text, on demand (once it's stored on the server). */}
           {!message.status && !tombstone && <VoiceTranscript message={message} />}
 
+          {grouped && message.via === "whatsapp" && <ViaWhatsAppMark />}
           {grouped && message.isEdited && <EditedMark editedAt={message.editedAt} />}
           {onOpenThread && sent && <ThreadSummary message={message} onOpen={onOpenThread} />}
 
