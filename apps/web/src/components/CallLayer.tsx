@@ -623,7 +623,7 @@ function Stage({
           stream={call.remoteStream}
           muted
           label={`Video from ${name}`}
-          className="h-full w-full object-contain"
+          className="h-full w-full object-cover"
         />
       ) : (
         <div className="flex h-full flex-col items-center justify-center gap-3">
