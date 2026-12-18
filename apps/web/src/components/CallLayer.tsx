@@ -166,34 +166,24 @@ function DocumentPipCall({ call }: Readonly<{ call: CallView }>) {
   );
 }
 
-const CALL_LAYOUT_KEY = "slack.call.expanded";
-/** A call fills the chat column unless this device last chose the split view. */
-function savedCallExpanded(): boolean {
-  try {
-    return localStorage.getItem(CALL_LAYOUT_KEY) !== "0";
-  } catch {
-    return true;
-  }
-}
-
 /**
  * Call view size in the chat column: expanded to the whole column (ChannelView
- * hides the messages and composer meanwhile), which is how a call starts, or
- * `split` (chat visible below). The choice is remembered on the device.
+ * hides the messages and composer meanwhile), or `split` (chat visible below).
+ * Every call starts expanded, like Google Meet; the split view lasts for the
+ * call it was chosen in.
  */
 export const useCallLayout = create<{ expanded: boolean; setExpanded: (v: boolean) => void }>(
   (set) => ({
-    expanded: savedCallExpanded(),
-    setExpanded: (expanded) => {
-      try {
-        localStorage.setItem(CALL_LAYOUT_KEY, expanded ? "1" : "0");
-      } catch {
-        // Not remembered: it still applies to this call.
-      }
-      set({ expanded });
-    },
+    expanded: true,
+    setExpanded: (expanded) => set({ expanded }),
   }),
 );
+useCall.subscribe((s, prev) => {
+  if (s.call && !prev.call) useCallLayout.setState({ expanded: true });
+});
+useGroupCall.subscribe((s, prev) => {
+  if (s.call && !prev.call) useCallLayout.setState({ expanded: true });
+});
 
 /** Whether the call view fills the chat column of `channelId` right now. */
 export function useCallExpanded(channelId: string): boolean {
