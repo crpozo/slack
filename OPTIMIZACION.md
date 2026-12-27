@@ -3,7 +3,7 @@
 Rama `perf/10x`, creada desde `main` (68cd530, lo desplegado). Empezó el 26-12-2026 a las 20:41; plazo: 3 horas de trabajo, que con la pausa de 21:01 a 21:52 acaban a las 00:32.
 Si la sesión se corta, se sigue desde aquí: cada fila dice en qué está.
 
-**Lo que nota la gente (René):** abrir la app instalada en el móvil y, a veces, cambiar de canal.
+**Lo que se nota:** abrir la app instalada en el móvil y, a veces, cambiar de canal.
 
 ## Reglas (también para cada subagente)
 
@@ -22,7 +22,7 @@ Si la sesión se corta, se sigue desde aquí: cada fila dice en qué está.
 - `node perf/screens.mjs <dist> 3 "noticias otro día,tareas,tablero"` abre las demás pantallas.
 - `ANTES=<carpeta anterior> node perf/lambdas.mjs <carpeta>` empaqueta las funciones del servidor y compara su carga.
 - `node perf/ws-handlers.mjs --tls channel` mide una función del WebSocket con conexiones nuevas.
-- La red es **simulada**: 250 ms por fichero sin caché, 120 ms por fichero con hash, 480 ms Google Fonts, 700 ms conectar el WebSocket, 220 ms por respuesta, 10 Mbit/s. En producción, desde el ordenador de René: `index.html` 0,84 s la primera vez (0,36 a 0,39 s los siguientes), Google Fonts 0,35 s.
+- La red es **simulada**: 250 ms por fichero sin caché, 120 ms por fichero con hash, 480 ms Google Fonts, 700 ms conectar el WebSocket, 220 ms por respuesta, 10 Mbit/s. En producción, medido desde un ordenador: `index.html` 0,84 s la primera vez (0,36 a 0,39 s los siguientes), Google Fonts 0,35 s.
 - Sin datos reales de usuarios: la sesión de AWS (SSO) está caducada y la app no tiene analítica de tiempos.
 
 ## Medida de partida (medianas)
@@ -79,11 +79,16 @@ Si la sesión se corta, se sigue desde aquí: cada fila dice en qué está.
 - **AI News**: la copia que ya tenía el navegador, igual para todo el equipo; sin noticias de más de 48 h y siempre sustituida por la lista nueva.
 - **Tareas**: solo el identificador del primer tablero; se borra al cerrar sesión.
 
-## Necesita un sí
+## Al publicar
 
-- Publicar. Tras cada despliegue, la primera apertura puede enseñar la versión anterior y el aviso «New version available».
-- Más memoria para las funciones (512 → 1769 MB): unas 3,5 veces más CPU. Cambia la factura; hay que mirarla.
-- Mantener calientes las funciones de apertura (precio estimado sin verificar: céntimos al mes con un aviso cada 5 minutos, unos 22 $ con concurrencia aprovisionada).
+Fusionar en `main` despliega a producción. Tras cada despliegue, la primera apertura puede enseñar la versión anterior y el aviso «New version available».
+
+## Descartado por coste (27-12-2026)
+
+La app la usan 2 personas: no compensa pagar más. Si algún día la usa mucha más gente, por este orden:
+
+- Más memoria para las funciones de apertura (512 → 1769 MB): unas 3,5 veces más CPU.
+- Mantener calientes las funciones de apertura.
 - Leer las noticias en segundo plano, y un índice para el catálogo de habilidades.
 
 ## Riesgo por mirar pronto
