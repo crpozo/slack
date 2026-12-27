@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 import { addDays, DATE_RE, dayOfWeek, daysBetween, isDateString } from "./dates";
 
 // ---------------------------------------------------------------------------

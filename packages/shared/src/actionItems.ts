@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 import { dateInZone } from "./calendar";
 import { transcriptClock } from "./callNotes";
 import { UserIdSchema, type Message } from "./protocol";

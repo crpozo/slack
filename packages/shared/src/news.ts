@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 // ---------------------------------------------------------------------------
 // AI News (Phase 35b; several sources since Phase 41): the latest AI stories
 // from a few publishers' feeds, read live by a stateless proxy (`GET /news`)

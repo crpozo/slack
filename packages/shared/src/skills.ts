@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 
 // ---------------------------------------------------------------------------
 // AI Skills (Phase 44): the team's catalog of Claude Code skills. A skill is a

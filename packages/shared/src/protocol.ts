@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 import type { AiNotes } from "./callNotes";
 import { compareIds, GENERAL_CHANNEL_ID } from "./ids";
 import type { Role } from "./roles";
