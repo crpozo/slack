@@ -113,26 +113,402 @@ const boards = channels
     createdAt: c.createdAt,
   }));
 
+/** Respuestas de las pantallas que no son el chat. Solo ve la ruta (sin `?…`): el calendario responde siempre igual. */
 function api(path) {
+  const DAY = 86_400_000;
+  const now = Date.now();
+  const day = (ms) => new Date(ms).toISOString().slice(0, 10);
+  const many = (n, fn) => Array.from({ length: n }, (_, i) => fn(i));
+  const name = (i) => users[i % USERS].displayName;
   if (path === "/boards") return { boards };
   const tasks = /^\/boards\/([^/]+)\/tasks$/.exec(path);
   if (tasks) {
     return {
-      tasks: Array.from({ length: 80 }, (_, i) => ({
+      tasks: many(80, (i) => ({
         taskId: `t${i}`,
         boardId: tasks[1],
         title: `Tarea ${i}`,
         description: "Una descripción normal",
-        status: ["todo", "in_progress", "done"][i % 3],
-        priority: ["low", "medium", "high"][i % 3],
+        status: ["TODO", "IN_PROGRESS", "DONE"][i % 3],
         assigneeId: uid(i % USERS),
-        order: i,
+        project: "Web",
+        notes: "",
+        attachments: [],
         createdBy: ME,
-        createdAt: T0 - i * 1000,
+        createdAt: T0 - (80 - i) * 1000,
         updatedAt: T0 - i * 1000,
+        doneAt: i % 3 === 2 ? now - DAY : null,
+        isArchived: false,
       })),
     };
   }
+  if (path === "/calendar/events") {
+    const base = (i, from) => ({
+      eventId: `ev_${i}`,
+      title: `Reunión ${i}`,
+      description: "Seguimiento",
+      startAt: from,
+      endAt: from + 3_600_000,
+      createdBy: ME,
+      createdAt: T0,
+      updatedAt: T0,
+    });
+    return {
+      events: many(60, (i) => {
+        const from = Math.floor(now / DAY) * DAY + (i - 20) * DAY + 15 * 3_600_000;
+        const people = [ME, uid(1 + (i % 20))];
+        if (i % 10 === 5)
+          return {
+            ...base(i, from),
+            title: `Vacaciones de ${name(i)}`,
+            type: "vacation",
+            allDay: true,
+            startDate: day(from),
+            endDate: day(from + 2 * DAY),
+            endAt: from + 3 * DAY,
+            participants: [uid(i % USERS)],
+            status: "approved",
+            days: 3,
+            note: "",
+          };
+        return {
+          ...base(i, from),
+          type: "meeting",
+          allDay: false,
+          participants: people,
+          ...(i % 15 === 0 && { recurrence: { freq: "weekly", interval: 1 } }),
+        };
+      }),
+    };
+  }
+  if (path === "/calendar/balances") {
+    const year = day(now).slice(0, 4);
+    const balances = users.map((u, i) => ({
+      userId: u.userId,
+      year,
+      allowance: 15,
+      used: i % 9,
+      pending: i % 3,
+    }));
+    return { year, mine: balances[0], balances };
+  }
+  if (path === "/notes/topics")
+    return {
+      topics: ["Daily Sync", "Client Call", "Planning"].map((topic, i) => ({
+        topic,
+        count: 9 - i,
+      })),
+    };
+  if (path === "/notes")
+    return {
+      notes: many(20, (i) => {
+        const at = now - i * 20 * 3_600_000;
+        const peer = uid(1 + (i % 8));
+        const summary = `## Resumen\n${TEXTS[5]}\n\n## Decisiones\n- Cerrar el diseño\n- Enviar el presupuesto\n\n## Acciones\n- [ ] ${name(i)}: revisar el anexo`;
+        return {
+          messageId: `note-${i}`,
+          channelId: `dm_${[ME, peer].sort(cmp).join("_")}`,
+          sk: `${at}#${ulidish(i)}`,
+          userId: ME,
+          userEmail: users[0].email,
+          text: summary,
+          attachments: [],
+          createdAt: at,
+          kind: "ai_notes",
+          aiNotes: {
+            callId: `call-${i}`,
+            status: "ready",
+            summary,
+            startedAt: at - 1_800_000,
+            endedAt: at,
+            participants: [ME, peer].sort(cmp),
+            category: ["project", "client", "planning"][i % 3],
+            topics: ["Diseño", "Presupuesto", `Tema ${i % 5}`],
+            title: `Reunión de seguimiento ${i}`,
+            details: true,
+          },
+        };
+      }),
+      nextCursor: null,
+    };
+  const story = (i) => ({
+    title: `Un modelo nuevo para programar, número ${i}`,
+    link: `https://example.test/noticia/${i}`,
+    snippet: TEXTS[5].slice(0, 200),
+    pubDate: new Date(now - i * 3_600_000).toISOString(),
+    imageUrl: null,
+    sourceName: `Fuente ${i % 12}`,
+  });
+  if (path === "/news")
+    return {
+      articles: many(40, story),
+      sources: many(20, (i) => ({ name: `Fuente ${i}`, connected: true, stories: 2 })),
+      source: "Fuente 0, Fuente 1",
+      fetchedAt: now,
+    };
+  if (path === "/news/insights")
+    return {
+      insights: {
+        day: day(now),
+        generatedAt: now - 6 * 3_600_000,
+        storyCount: 40,
+        stories: many(6, (i) => ({
+          headline: `Titular en español ${i}`,
+          summary: TEXTS[5],
+          whyItMatters: TEXTS[5],
+          sourceName: `Fuente ${i}`,
+          link: story(i).link,
+          thumbnailUrl: null,
+          pubDate: story(i).pubDate,
+        })),
+        trends: many(4, (i) => ({ topic: `Tendencia ${i}`, text: `**Clave**: ${TEXTS[5]}` })),
+        takeaways: many(5, (i) => ({
+          lead: `Probar ${i}`,
+          body: TEXTS[5],
+          horizon: ["ahora", "trimestre", "vigilar"][i % 3],
+        })),
+        watchlist: many(4, (i) => ({ topic: `Seguir ${i}`, text: TEXTS[5] })),
+        articles: many(40, (i) => ({ title: story(i).title, link: story(i).link })),
+        source: "Fuente 0, Fuente 1",
+      },
+    };
+  if (path === "/news/social") {
+    const key = "instagram#cuenta.prueba";
+    return {
+      sources: [
+        {
+          key,
+          type: "instagram",
+          username: "cuenta.prueba",
+          displayName: "Cuenta de prueba",
+          active: true,
+          status: "ok",
+          updatedAt: now,
+        },
+      ],
+      posts: many(30, (i) => ({
+        id: `p${i}`,
+        sourceKey: key,
+        caption: TEXTS[5],
+        isVideo: i % 2 === 0,
+        isAlbum: false,
+        permalink: `https://example.test/p/${i}`,
+        publishedAt: new Date(now - i * DAY).toISOString(),
+        imageUrl: null,
+      })),
+    };
+  }
+  if (path === "/skills")
+    return {
+      skills: many(25, (i) => ({
+        id: `sk_${i}`,
+        slug: `habilidad-${i}`,
+        name: `habilidad-${i}`,
+        description: TEXTS[5],
+        sourceType: i % 2 ? "github" : "team",
+        category: ["Security", "Frontend", "Backend"][i % 3],
+        ...(i % 2 && { repoUrl: "https://github.com/ejemplo/skills", repoPath: `skills/${i}` }),
+        files: many(12, (k) => ({ path: `references/${k}.md`, size: 9000 })),
+        authorId: ME,
+        authorName: name(0),
+        createdAt: T0,
+        updatedAt: T0,
+      })),
+    };
+  if (path === "/vault/pin") return { hasPin: true, attemptsLeft: 5, passkeys: [] };
+  if (path === "/vault/pin/verify") return { token: "sesion-inventada", expiresAt: now + 900_000 };
+  if (path === "/vault")
+    return {
+      secrets: many(40, (i) => ({
+        secretId: `vs_${ulidish(i)}`,
+        channelId: channels[1 + (i % 10)].channelId,
+        name: `Secreto inventado ${i}`,
+        username: `usuario${i}`,
+        website: "https://example.test",
+        createdBy: ME,
+        createdByName: name(0),
+        allowedUserIds: [uid(1)],
+        createdAt: T0 - i * DAY,
+      })),
+    };
+  if (path === "/music")
+    return {
+      rooms: many(4, (i) => ({
+        roomId: `mr_${i}`,
+        name: `Sala ${i}`,
+        djId: uid(i + 1),
+        djName: name(i + 1),
+        createdAt: T0,
+        queue: many(8, (k) => ({
+          id: `c${k}`,
+          videoId: "aaaaaaaaaaa",
+          title: `Canción ${k}`,
+          addedBy: uid(i + 1),
+          addedByName: name(i + 1),
+        })),
+        trackId: "c0",
+        playing: false,
+        positionMs: 0,
+        at: now,
+        listeners: [{ userId: uid(i + 1), name: name(i + 1) }],
+      })),
+      serverNow: now,
+    };
+  if (path === "/sales") {
+    const own = {
+      ownerId: ME,
+      ownerName: name(0),
+      source: "",
+      sourceDate: "",
+      createdAt: T0 - 30 * DAY,
+      updatedAt: T0,
+    };
+    const at = (i) => new Date(now + (i - 20) * DAY).toISOString();
+    return {
+      records: [
+        ...many(60, (i) => ({
+          ...own,
+          id: `acct_${i}`,
+          kind: "account",
+          name: `Cliente ${i}`,
+          domain: "example.test",
+          industry: "Salud",
+          size: "50",
+          country: "Ecuador",
+          segment: "",
+          status: "prospecto",
+          strategic: i % 9 === 0,
+          watchers: [],
+          notes: TEXTS[5],
+          channelId: "",
+        })),
+        ...many(80, (i) => ({
+          ...own,
+          id: `opp_${i}`,
+          kind: "opportunity",
+          accountId: `acct_${i % 60}`,
+          name: `Oportunidad ${i}`,
+          type: "nueva",
+          service: "",
+          amount: 1000 * (i + 1),
+          currency: "USD",
+          stage: "prospeccion",
+          forecastCategory: "pipeline",
+          closeDate: at(40 + i).slice(0, 10),
+          nextStep: "Llamar",
+          nextStepDate: at(21 + i).slice(0, 10),
+          criteria: "",
+          process: "",
+          risks: "",
+        })),
+        ...many(40, (i) => ({
+          ...own,
+          id: `mt_${i}`,
+          kind: "meeting",
+          accountId: `acct_${i}`,
+          opportunityId: `opp_${i}`,
+          title: `Reunión con el cliente ${i}`,
+          date: at(i),
+          attendees: "",
+          goal: "",
+          notes: TEXTS[5].repeat(20),
+        })),
+      ],
+      artifacts: [],
+      changes: many(100, (i) => ({
+        id: `chg_${i}`,
+        recordKind: "opportunity",
+        recordId: `opp_${i % 80}`,
+        accountId: `acct_${i % 60}`,
+        label: `Oportunidad ${i % 80}`,
+        field: "amount",
+        from: "1",
+        to: "2",
+        by: ME,
+        byName: name(0),
+        at: now - i * 7_200_000,
+      })),
+      people: users.map((u) => ({ userId: u.userId, name: u.displayName })),
+      projects: [],
+    };
+  }
+  if (path === "/platform-insights/access") return { allowed: true };
+  if (path === "/platform-insights")
+    return {
+      report: {
+        generatedAt: now - DAY,
+        metrics: {
+          from: day(now - 30 * DAY),
+          to: day(now),
+          days: 30,
+          people: {
+            total: USERS,
+            active: 20,
+            guests: 2,
+            list: users.map((u, i) => ({
+              name: u.displayName,
+              role: "member",
+              messages: 100 - i,
+              activeDays: 20,
+              lastActive: day(now),
+              openTasks: 3,
+              tasksDone: 4,
+              hoursLogged: 10,
+            })),
+          },
+          messages: {
+            total: 2400,
+            previous: 2000,
+            inChannels: 1500,
+            inDirectMessages: 900,
+            replies: 300,
+            withFiles: 120,
+            voice: 40,
+            perDay: many(30, (i) => ({ date: day(now - (29 - i) * DAY), count: 60 + (i % 7) * 9 })),
+            perHour: many(24, (i) => (i > 7 && i < 19 ? 180 : 10)),
+            perWeekday: [500, 480, 470, 450, 400, 60, 40],
+            outsideHours: 200,
+          },
+          channels: {
+            total: 24,
+            active: 18,
+            list: many(18, (i) => ({
+              name: `Proyecto ${i}`,
+              type: "public",
+              messages: 90 - i,
+              people: 8,
+              lastMessage: day(now),
+              hasExternals: false,
+            })),
+            quiet: ["Proyecto 20", "Proyecto 21"],
+          },
+          tasks: {
+            boards: 12,
+            open: 90,
+            byStatus: { TODO: 50, IN_PROGRESS: 40, DONE: 60 },
+            created: 70,
+            done: 60,
+            unassigned: 5,
+            stale: 8,
+            medianDaysToDone: 3,
+          },
+          calls: { withNotes: 30, minutes: 900 },
+          time: { hours: 300, cost: null, byChannel: [] },
+        },
+        analysis: {
+          summary: TEXTS[5],
+          wins: ["Va bien", "Se responde pronto"],
+          risks: ["Hay tareas sin tocar"],
+          recommendations: many(4, (i) => ({
+            title: `Mejora ${i}`,
+            why: TEXTS[5],
+            how: TEXTS[5],
+            impact: "alto",
+          })),
+          questions: ["¿Falta algo?"],
+        },
+      },
+    };
   return null;
 }
 
