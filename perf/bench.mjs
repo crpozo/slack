@@ -259,7 +259,7 @@ try {
     }
   }
   // Calentar: foto de IndexedDB, service worker y código compilado, como en un móvil que ya la usó.
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < Number(process.env.CALENTAR ?? 3); i++) {
     const page = await launch("calentar", {}, false);
     await wait(2500);
     await page.close();

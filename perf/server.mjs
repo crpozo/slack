@@ -13,19 +13,30 @@ const { WebSocketServer } = require(
   join(import.meta.dirname, "../node_modules/.pnpm/ws@8.22.0/node_modules/ws"),
 );
 
-/** Milisegundos. Ajustables por variable de entorno (NET=0: sin retardos). */
+/** Milisegundos. Por variable de entorno: NET=0, sin retardos; NET=mala, poca cobertura. */
 export const NET =
   process.env.NET === "0"
     ? { entry: 0, asset: 0, font: 0, api: 0, wsConnect: 0, wsReply: 0, bytesPerMs: Infinity }
-    : {
-        entry: 250, // index.html, config.json, sw.js: no-cache, el edge revalida con S3
-        asset: 120, // /assets/*: un viaje al edge
-        font: 480, // otro origen: DNS + TCP + TLS + respuesta
-        api: 300, // API Gateway + Lambda caliente
-        wsConnect: 700, // TLS + authorizer + $connect
-        wsReply: 220, // ruta del WebSocket con la Lambda caliente
-        bytesPerMs: 1250, // 10 Mbit/s
-      };
+    : process.env.NET === "mala"
+      ? // Unos 400 ms por viaje y 1 Mbit/s.
+        {
+          entry: 900,
+          asset: 450,
+          font: 1700,
+          api: 900,
+          wsConnect: 2000,
+          wsReply: 650,
+          bytesPerMs: 125,
+        }
+      : {
+          entry: 250, // index.html, config.json, sw.js: no-cache, el edge revalida con S3
+          asset: 120, // /assets/*: un viaje al edge
+          font: 480, // otro origen: DNS + TCP + TLS + respuesta
+          api: 300, // API Gateway + Lambda caliente
+          wsConnect: 700, // TLS + authorizer + $connect
+          wsReply: 220, // ruta del WebSocket con la Lambda caliente
+          bytesPerMs: 1250, // 10 Mbit/s
+        };
 
 const CHANNELS = Number(process.env.CHANNELS ?? 40);
 const USERS = 25;
