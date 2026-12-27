@@ -22,21 +22,21 @@ export const LAMBDA_ARCHITECTURE = Architecture.ARM_64;
 export const LAMBDA_MEMORY_MB = 512;
 
 /**
- * One bundle per handler, as ES modules. Compared to the CommonJS output
- * esbuild makes by default, the AWS SDK's ESM entry points tree-shake: each
- * bundle drops 25–30 % (e.g. `message` 1.75 → 1.26 MB, `ping` 1.14 → 0.84 MB),
- * which is that much less to download and parse on every cold start. The
- * SDK is bundled too: the versions we test are the versions we ship.
+ * One bundle per handler. `mainFields` prefers packages' ES module builds, so
+ * the AWS SDK and zod tree-shake: that is less to download and parse on every
+ * cold start. The SDK is bundled too: the versions we test are the versions we
+ * ship.
  *
- * The banner gives CommonJS dependencies inside the bundle a `require`
- * (there is none in an ES module), the standard esbuild recipe for ESM
- * output; `mainFields` prefers packages' ESM builds so they tree-shake.
+ * The output is CommonJS on purpose. In an ES module, `import "node:http"`
+ * (the SDK's) makes Node read every export of it, and one of them loads its
+ * whole `fetch` client, which nothing here uses: about a third of the CPU a
+ * function takes to load. `require` doesn't. The banner keeps the code in
+ * strict mode, as ES modules always are.
  */
 export const LAMBDA_BUNDLING: BundlingOptions = {
-  format: OutputFormat.ESM,
+  format: OutputFormat.CJS,
   mainFields: ["module", "main"],
-  banner:
-    "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);",
+  banner: "'use strict';",
   minify: true,
   sourceMap: false,
   target: "node22",

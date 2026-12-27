@@ -33,15 +33,15 @@ describe("the project's Lambdas", () => {
     }
   });
 
-  it("are bundled as ES modules with the SDK inside, minified, without source maps", () => {
+  it("are bundled as CommonJS with the SDK inside, minified, without source maps", () => {
     expect(LAMBDA_BUNDLING).toMatchObject({
-      format: "esm",
+      format: "cjs",
       mainFields: ["module", "main"],
       minify: true,
       sourceMap: false,
       externalModules: [],
     });
-    // CommonJS dependencies inside an ESM bundle need a `require` of their own.
-    expect(LAMBDA_BUNDLING.banner).toContain("createRequire(import.meta.url)");
+    // The sources are ES modules, always strict: the CommonJS output stays so.
+    expect(LAMBDA_BUNDLING.banner).toBe("'use strict';");
   });
 });
