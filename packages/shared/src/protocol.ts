@@ -883,6 +883,49 @@ export const ChannelUpdateActionSchema = /* @__PURE__ */ schema(() =>
     ),
 );
 
+/** At most `max` characters, counted as zod does: by code point (an emoji may be one or several). */
+const atMost = (text: string, max: number) => text.length <= max || [...text].length <= max;
+
+const fits = (text: string, max: number, refused: RegExp) =>
+  atMost(text, max) && !refused.test(text);
+
+/**
+ * `ChannelNameSchema` as a plain check, for the web app's forms: the schema
+ * would bring zod to every phone at launch. The server validates with the
+ * schemas; `protocol.test.ts` holds both to the same answers.
+ */
+export function isChannelName(input: string): boolean {
+  const name = input.trim();
+  return (
+    fits(name, MAX_CHANNEL_NAME_LENGTH, /\p{Cc}/u) &&
+    name.length > 0 &&
+    slugifyChannelName(name).length > 0
+  );
+}
+
+/** `ChannelUpdateActionSchema` as a plain check (see `isChannelName`). */
+export function isChannelUpdate({
+  channelId: id,
+  ...fields
+}: Omit<z.input<typeof ChannelUpdateActionSchema>, "action" | "op">): boolean {
+  const { name, topic, description, board, priority, projectStatus } = fields;
+  return (
+    id.length > 0 &&
+    atMost(id, 256) &&
+    Object.values(fields).some((v) => v !== undefined) &&
+    (name === undefined || isChannelName(name)) &&
+    (topic === undefined || fits(topic.trim(), MAX_CHANNEL_TOPIC_LENGTH, /\p{Cc}/u)) &&
+    (description === undefined ||
+      fits(description.trim(), MAX_CHANNEL_DESCRIPTION_LENGTH, /[^\P{Cc}\n]/u)) &&
+    (board === undefined ||
+      board.mode === "create" ||
+      (board.boardId.length > 0 && atMost(board.boardId, 128))) &&
+    (priority === undefined ||
+      (Number.isInteger(priority) && priority >= 0 && priority <= CHANNEL_PRIORITIES.length)) &&
+    (projectStatus === undefined || PROJECT_STATUSES.includes(projectStatus))
+  );
+}
+
 export const ChannelActionSchema = /* @__PURE__ */ schema(() =>
   z.discriminatedUnion("op", [
     ChannelListActionSchema,

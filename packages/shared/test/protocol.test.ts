@@ -6,6 +6,9 @@ import {
   canDeleteChannel,
   channelSlug,
   ChannelNameSchema,
+  ChannelUpdateActionSchema,
+  isChannelName,
+  isChannelUpdate,
   isChannelMember,
   isExpired,
   SECRET_TTL_MS,
@@ -16,6 +19,7 @@ import {
   MAX_TEXT_LENGTH,
   MessageActionSchema,
   parseAction,
+  PROJECT_STATUSES,
   readBy,
   slugifyChannelName,
 } from "../src";
@@ -399,5 +403,54 @@ describe("deletion and archiving permissions (Phase 32)", async () => {
     expect(canDeleteBoard({ ownerId: "a" }, "b", "member")).toBe(false);
     expect(canDeleteBoard({ ownerId: "a" }, "b", "admin")).toBe(true);
     expect(canDeleteBoard({ ownerId: "a" }, "a", "guest")).toBe(false);
+  });
+});
+
+describe("the web app's plain checks answer as the server's schemas", () => {
+  const texts = [
+    ...["", " ", "a", " Web Design ", "#general", "ñandú", "日本", "👍", "-", "_ _", "1"],
+    ...["a\nb", "a\tb", "a\u0000b", "a\u0085b", "\n", "a\n", "a\r\nb", "\ufeffa", "a\u200bb"],
+    ...[40, 41, 120, 121, 500, 501].flatMap((n) => [
+      "x".repeat(n),
+      ` ${"x".repeat(n)} `,
+      ...["👍".repeat(n / 2) + "x", "x".repeat(n - 1) + "👍", "\ud83d".repeat(n) + "x"],
+    ]),
+  ];
+  it("a channel's name", () => {
+    for (const text of texts) {
+      expect(isChannelName(text), JSON.stringify(text)).toBe(
+        ChannelNameSchema.safeParse(text).success,
+      );
+    }
+  });
+  it("a channel's edit", () => {
+    const edits: Partial<Parameters<typeof isChannelUpdate>[0]>[] = [
+      {},
+      ...texts.flatMap((v) => [{ name: v }, { topic: v }, { description: v }, { channelId: v }]),
+      ...texts.map((v) => ({ name: "ok", topic: v, isProject: true })),
+      { name: undefined },
+      { channelId: "x".repeat(256), topic: "" },
+      { channelId: "x".repeat(257), topic: "" },
+      ...["", "b_1", "x".repeat(128), "x".repeat(129), "👍".repeat(128)].map((boardId) => ({
+        isProject: true,
+        board: { mode: "link" as const, boardId },
+      })),
+      { isProject: true, board: { mode: "create" } },
+      ...[true, false].flatMap((v) => [
+        { isProject: v },
+        { archived: v },
+        { informational: v },
+        { marketing: v },
+      ]),
+      ...[-1, 0, 1, 3, 4, 1.5, NaN, Infinity].map((priority) => ({ priority })),
+      ...PROJECT_STATUSES.map((projectStatus) => ({ projectStatus })),
+      { projectStatus: "other" as (typeof PROJECT_STATUSES)[number] },
+    ];
+    for (const edit of edits) {
+      const update = { channelId: "ch_x", ...edit };
+      expect(isChannelUpdate(update), JSON.stringify(update)).toBe(
+        ChannelUpdateActionSchema.safeParse({ action: "channel", op: "update", ...update }).success,
+      );
+    }
   });
 });
