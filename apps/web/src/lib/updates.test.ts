@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   entryScriptOf,
   newVersionAvailable,
+  openedOldVersion,
+  reloadToLatest,
   watchForUpdates,
   type UpdateWatchPage,
 } from "./updates";
@@ -129,5 +131,93 @@ describe("watchForUpdates", () => {
     page.fire("online");
     await vi.advanceTimersByTimeAsync(0);
     expect(check).not.toHaveBeenCalled();
+  });
+});
+
+describe("the saved app", () => {
+  const OLD = "/assets/index-old.js";
+  const NEW = "/assets/index-new.js";
+  const config = { userPoolId: "pool-1" };
+  let shell: Map<string, string> | null;
+
+  /** A worker that answers `result` after saving `saves` (nothing, if it can't). */
+  function stub(result: string, saves?: { bundle: string; settings?: unknown }, network = NEW) {
+    shell = new Map([
+      ["/index.html", page(OLD)],
+      ["/config.json", JSON.stringify(config)],
+    ]);
+    const active = {
+      postMessage: (_: unknown, [port]: MessagePort[]) => {
+        if (saves) {
+          shell!.set("/index.html", page(saves.bundle));
+          shell!.set("/config.json", JSON.stringify(saves.settings ?? config));
+        }
+        port!.postMessage(result);
+      },
+    };
+    vi.stubGlobal("navigator", { serviceWorker: { getRegistration: async () => ({ active }) } });
+    vi.stubGlobal("caches", {
+      has: async () => shell !== null,
+      open: async () => ({
+        match: async (path: string) =>
+          shell!.has(path) ? new Response(shell!.get(path)) : undefined,
+      }),
+      delete: async () => ((shell = null), true),
+    });
+    vi.stubGlobal("fetch", serving(network));
+  }
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("on opening, sees a newer version or other settings saved behind it", async () => {
+    stub("ok", { bundle: NEW });
+    expect(await openedOldVersion(OLD, config)).toBe(true);
+    stub("ok", { bundle: OLD, settings: { userPoolId: "pool-2" } });
+    expect(await openedOldVersion(OLD, config)).toBe(true);
+    stub("ok", { bundle: OLD });
+    expect(await openedOldVersion(OLD, config)).toBe(false);
+    stub("failed"); // no room to save it: the network says there's a newer one
+    expect(await openedOldVersion(OLD, config)).toBe(true);
+    expect(await openedOldVersion(NEW, config)).toBe(false);
+    stub("incomplete"); // Reload would stay on this one: no banner
+    expect(await openedOldVersion(OLD, config)).toBe(false);
+    vi.stubGlobal("navigator", {});
+    expect(await openedOldVersion(OLD, config)).toBe(false);
+  });
+
+  it("Reload keeps the saved page once it is the new version", async () => {
+    stub("ok", { bundle: NEW });
+    const reload = vi.fn();
+    await reloadToLatest(reload, OLD);
+    expect(shell!.get("/index.html")).toBe(page(NEW));
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("Reload drops the saved page when the worker couldn't save the new version", async () => {
+    stub("failed");
+    const reload = vi.fn(() => expect(shell).toBeNull());
+    await reloadToLatest(reload, OLD);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("Reload keeps the previous version offline or while the deploy lacks a file", async () => {
+    const reload = vi.fn();
+    stub("incomplete");
+    await reloadToLatest(reload, OLD);
+    expect(shell).not.toBeNull();
+    stub("failed");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Promise.reject(new Error("offline"))),
+    );
+    await reloadToLatest(reload, OLD);
+    expect(shell).not.toBeNull();
+    expect(reload).toHaveBeenCalledTimes(2);
+  });
+
+  it("the watcher reports it right after opening, once", async () => {
+    const onUpdate = vi.fn();
+    watchForUpdates(onUpdate, { checkOnOpen: async () => true, page: fakePage() });
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(onUpdate).toHaveBeenCalledTimes(1);
   });
 });

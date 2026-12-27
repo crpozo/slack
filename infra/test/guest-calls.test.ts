@@ -1,8 +1,7 @@
-import { App } from "aws-cdk-lib";
-import { Template } from "aws-cdk-lib/assertions";
+import type { Template } from "aws-cdk-lib/assertions";
 import { beforeAll, describe, expect, it } from "vitest";
-import { SlackStack } from "../lib/slack-stack";
 import { roleStatements } from "./policies";
+import { synth } from "./synth";
 
 // Phase 59: call links. The WebSocket authorizer checks a link's token against
 // its call's row, so it may read that table, and nothing more.
@@ -10,14 +9,7 @@ import { roleStatements } from "./policies";
 let template: Template;
 
 beforeAll(() => {
-  const app = new App({
-    context: { "aws:cdk:bundling-stacks": [], budgetEmail: "alerts@example.com" },
-  });
-  const stack = new SlackStack(app, "TestGuestCalls", {
-    env: { account: "123456789012", region: "us-east-1" },
-    stage: "dev",
-  });
-  template = Template.fromStack(stack);
+  template = synth("dev");
 }, 60_000);
 
 const statementsOf = (prefix: string) => roleStatements(template, prefix);

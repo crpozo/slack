@@ -24,7 +24,7 @@ import {
   type NewsInsightsFailure,
   type NewsStory,
 } from "@mindfultech/shared";
-import { z } from "zod";
+import * as z from "zod";
 import { NOTES_MODEL } from "./callNotes";
 import { ddb, tables } from "./ddb";
 

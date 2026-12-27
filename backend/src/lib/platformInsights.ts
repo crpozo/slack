@@ -17,7 +17,7 @@ import {
   type Task,
   type UserProfile,
 } from "@mindfultech/shared";
-import { z } from "zod";
+import * as z from "zod";
 import { NOTES_MODEL } from "./callNotes";
 import { scanChannels } from "./channels";
 import { ddb, tables } from "./ddb";

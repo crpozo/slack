@@ -18,12 +18,14 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="Slack" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black" />
-    <!-- AI News headlines (Phase 51); the rest of the app is Inter / the system font. -->
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <!-- AI News headlines (Phase 51); the rest of the app is Inter / the system font.
+         Asked for as a print stylesheet and switched on when it lands: Google's answer never
+         holds up the first paint of the app (the text swaps to it, as `display=swap` says). -->
     <link
       rel="stylesheet"
       href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400..700;1,6..72,400..600&display=swap"
+      media="print"
+      onload="this.media = 'all'"
     />
     <title>MindfulTech Slack</title>
     <script>

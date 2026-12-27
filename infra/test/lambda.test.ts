@@ -1,20 +1,12 @@
-import { App } from "aws-cdk-lib";
-import { Template } from "aws-cdk-lib/assertions";
+import type { Template } from "aws-cdk-lib/assertions";
 import { beforeAll, describe, expect, it } from "vitest";
 import { LAMBDA_BUNDLING, LAMBDA_MEMORY_MB } from "../lib/lambda";
-import { SlackStack } from "../lib/slack-stack";
+import { synth } from "./synth";
 
 let template: Template;
 
 beforeAll(() => {
-  const app = new App({
-    context: { "aws:cdk:bundling-stacks": [], budgetEmail: "alerts@example.com" },
-  });
-  const stack = new SlackStack(app, "TestLambda", {
-    env: { account: "123456789012", region: "us-east-1" },
-    stage: "dev",
-  });
-  template = Template.fromStack(stack);
+  template = synth("dev");
 }, 60_000);
 
 describe("the project's Lambdas", () => {
@@ -33,15 +25,15 @@ describe("the project's Lambdas", () => {
     }
   });
 
-  it("are bundled as ES modules with the SDK inside, minified, without source maps", () => {
+  it("are bundled as CommonJS with the SDK inside, minified, without source maps", () => {
     expect(LAMBDA_BUNDLING).toMatchObject({
-      format: "esm",
+      format: "cjs",
       mainFields: ["module", "main"],
       minify: true,
       sourceMap: false,
       externalModules: [],
     });
-    // CommonJS dependencies inside an ESM bundle need a `require` of their own.
-    expect(LAMBDA_BUNDLING.banner).toContain("createRequire(import.meta.url)");
+    // The sources are ES modules, always strict: the CommonJS output stays so.
+    expect(LAMBDA_BUNDLING.banner).toBe("'use strict';");
   });
 });

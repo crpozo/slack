@@ -1,8 +1,7 @@
-import { App } from "aws-cdk-lib";
-import { Template } from "aws-cdk-lib/assertions";
+import type { Template } from "aws-cdk-lib/assertions";
 import { beforeAll, describe, expect, it } from "vitest";
 import { INLINE_POLICY_NAME } from "../lib/inline-policies";
-import { SlackStack } from "../lib/slack-stack";
+import { synth } from "./synth";
 
 /**
  * What keeps the stack well under CloudFormation's 500 resources (the count
@@ -18,14 +17,7 @@ type Resource = {
 let resources: Record<string, Resource>;
 
 beforeAll(() => {
-  const app = new App({
-    context: { "aws:cdk:bundling-stacks": [], budgetEmail: "alerts@example.com" },
-  });
-  const stack = new SlackStack(app, "TestStackSize", {
-    env: { account: "123456789012", region: "us-east-1" },
-    stage: "dev",
-  });
-  template = Template.fromStack(stack);
+  template = synth("dev");
   resources = template.toJSON().Resources as Record<string, Resource>;
 }, 60_000);
 
@@ -126,13 +118,7 @@ describe("the functions' permissions", () => {
   });
 
   it("leave the other roles' policies as they were (production's GitHub roles)", () => {
-    const context = { "aws:cdk:bundling-stacks": [], budgetEmail: "alerts@example.com" };
-    const prod = Template.fromStack(
-      new SlackStack(new App({ context }), "TestStackSizeProd", {
-        env: { account: "123456789012", region: "us-east-1" },
-        stage: "prod",
-      }),
-    );
+    const prod = synth("prod");
     expect(
       Object.keys(prod.findResources("AWS::IAM::Policy"))
         .map((id) => id.replace(/[0-9A-F]{8}$/, ""))

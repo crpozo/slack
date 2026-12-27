@@ -98,6 +98,10 @@ export function resolveConfig(
   };
 }
 
+/** The `/config.json` this page started with, or `null` without one (lib/updates.ts compares it). */
+let loaded: unknown = null;
+export const loadedRuntimeConfig = (): unknown => loaded;
+
 /** `/config.json` if the host serves one (CloudFront), `null` otherwise (Vite dev). */
 async function fetchRuntimeConfig(): Promise<RuntimeConfig | null> {
   try {
@@ -106,7 +110,9 @@ async function fetchRuntimeConfig(): Promise<RuntimeConfig | null> {
     const res = await (early ?? fetch("/config.json", { cache: "no-store" }));
     if (!res.ok || !res.headers.get("content-type")?.includes("json")) return null;
     const body: unknown = await res.json();
-    return typeof body === "object" && body !== null ? (body as RuntimeConfig) : null;
+    if (typeof body !== "object" || body === null) return null;
+    loaded = body;
+    return body as RuntimeConfig;
   } catch {
     return null;
   }

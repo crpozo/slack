@@ -10,7 +10,15 @@ import {
   secretExpiresAt,
   type ReplySnapshot,
 } from "@mindfultech/shared";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { create } from "zustand";
 import { chat } from "../lib/chat";
 import { secretParts } from "../lib/credentials";
@@ -78,6 +86,28 @@ const usePressed = create<{ id: string | null; set: (id: string | null) => void 
   id: null,
   set: (id) => set({ id }),
 }));
+
+const hoverQuery = () => window.matchMedia?.("(hover: hover)");
+const canHover = () => hoverQuery()?.matches ?? true;
+/** A mouse plugged into a tablet (or taken away) changes the answer. */
+function watchHover(onChange: () => void): () => void {
+  const query = hoverQuery();
+  query?.addEventListener?.("change", onChange);
+  return () => query?.removeEventListener?.("change", onChange);
+}
+
+/**
+ * Whether a message needs its toolbar at all: with a mouse it shows on hover;
+ * on a touch screen it is hidden until a long press, so until the first one its
+ * dozen buttons aren't built (a screenful of messages opens with half the
+ * elements). Once built it stays: its reaction picker outlives the press.
+ */
+function useToolbar(pressed: boolean): boolean {
+  const hovers = useSyncExternalStore(watchHover, canHover);
+  const [built, setBuilt] = useState(false);
+  if (pressed && !built) setBuilt(true);
+  return hovers || pressed || built;
+}
 
 const snapshotOf = (message: ChatMessage): ReplySnapshot => ({
   messageId: message.messageId,
@@ -664,6 +694,7 @@ export const MessageItem = memo(function MessageItem({
   const pressed = usePressed((s) => s.id === message.messageId);
   // Phase 38: just jumped to (from Pinned, or Files & Links).
   const highlighted = useChat((s) => s.highlightSk === message.sk);
+  const toolbar = useToolbar(pressed);
   const setPressed = usePressed((s) => s.set);
   const setReplyTo = useChat((s) => s.setReplyTo);
   const { offset, touchY, ref, handlers } = useMessageGestures({
@@ -854,7 +885,7 @@ export const MessageItem = memo(function MessageItem({
         </div>
       </div>
 
-      {sent && !tombstone && (
+      {toolbar && sent && !tombstone && (
         <MessageActions
           message={message}
           pressed={pressed}

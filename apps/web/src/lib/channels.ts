@@ -173,6 +173,42 @@ function byActivity(a: Channel, b: Channel): number {
   return activityOf(b) - activityOf(a) || a.name.localeCompare(b.name);
 }
 
+/** Conversations whose history is fetched ahead of a tap, per connection: one request each. */
+export const MAX_PREFETCH = 8;
+
+/**
+ * The conversations someone is likeliest to open next, whose history is worth
+ * having before they tap: with unread messages (newest first), then the ones
+ * opened last on this device, the pinned ones, and the rest by activity.
+ * Archived ones and those nobody has written in never are; `needs` leaves out
+ * what's already here and up to date.
+ */
+export function channelsToPrefetch(
+  {
+    channels,
+    unread,
+    pinned,
+  }: { channels: Channel[]; unread: Record<string, number>; pinned: string[] },
+  recents: string[],
+  needs: (channel: Channel) => boolean,
+  max = MAX_PREFETCH,
+): string[] {
+  const byLatest = [...channels].sort(byActivity);
+  const byId = new Map(channels.map((c) => [c.channelId, c]));
+  const likeliest = new Set([
+    ...byLatest.filter((c) => unread[c.channelId]).map((c) => c.channelId),
+    ...recents,
+    ...pinned,
+    ...byLatest.map((c) => c.channelId),
+  ]);
+  return [...likeliest]
+    .filter((id) => {
+      const c = byId.get(id);
+      return !!c && !c.archived && c.lastMessageAt !== undefined && needs(c);
+    })
+    .slice(0, max);
+}
+
 /** `#general` pinned on top, then the rest by recent activity. Pure: a new array. */
 export function orderChannels(channels: Channel[]): Channel[] {
   return [...channels].sort((a, b) => {

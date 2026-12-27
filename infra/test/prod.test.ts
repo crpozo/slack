@@ -1,37 +1,19 @@
 import { readFileSync } from "node:fs";
-import { App } from "aws-cdk-lib";
-import { Match, Template } from "aws-cdk-lib/assertions";
-import { describe, expect, it } from "vitest";
+import { Match, type Template } from "aws-cdk-lib/assertions";
+import { beforeAll, describe, expect, it } from "vitest";
 import { githubSubjects } from "../lib/ci";
 import { isEmail } from "../lib/cost";
-import { SlackStack } from "../lib/slack-stack";
 import { policiesOf } from "./policies";
+import { synth } from "./synth";
 
 const CERT = "arn:aws:acm:us-east-1:123456789012:certificate/abc-123";
 
-/**
- * The stack for `stage` and `context`, synthesized once per file. A synth is
- * seconds of synchronous work, so the same one per test made this file block
- * its Vitest worker for over a minute on CI, which timed out the worker's RPC
- * ("Timeout calling onTaskUpdate") and failed a deploy whose tests all passed.
- * Templates are only read, so sharing them changes nothing the tests check.
- */
-const synthesized = new Map<string, Template>();
-function synth(stage: "dev" | "prod", context: Record<string, unknown> = {}): Template {
-  const key = JSON.stringify([stage, context]);
-  const cached = synthesized.get(key);
-  if (cached) return cached;
-  const app = new App({
-    context: { "aws:cdk:bundling-stacks": [], budgetEmail: "alerts@example.com", ...context },
-  });
-  const stack = new SlackStack(app, `Test${stage}`, {
-    env: { account: "123456789012", region: "us-east-1" },
-    stage,
-  });
-  const template = Template.fromStack(stack);
-  synthesized.set(key, template);
-  return template;
-}
+// The first synth in a process also starts CDK's validation engine: on a busy
+// machine that alone took the first test here past its 30 s. It gets the same
+// minute as in every other file.
+beforeAll(() => {
+  synth("prod");
+}, 60_000);
 
 /** Logical ids of the `type` resources whose properties match `props` (as `hasResourceProperties`). */
 function matching(template: Template, type: string, props: Record<string, unknown>): string[] {

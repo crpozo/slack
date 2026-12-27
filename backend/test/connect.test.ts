@@ -1,8 +1,9 @@
+import { GoneException, PostToConnectionCommand } from "@aws-sdk/client-apigatewaymanagementapi";
 import { DeleteCommand, PutCommand, ScanCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { handler as connect } from "../src/handlers/connect";
 import { handler as disconnect } from "../src/handlers/disconnect";
-import { ALICE, BOB, ddbMock, resetMocks, sentEvents, wsEvent } from "./helpers";
+import { ALICE, apiMock, BOB, ddbMock, resetMocks, sentEvents, wsEvent } from "./helpers";
 
 describe("connect", () => {
   beforeEach(resetMocks);
@@ -75,6 +76,26 @@ describe("connect", () => {
     expect(sentEvents()).toEqual([
       ["conn-alice-2", { type: "user.connected", userId: ALICE.userId }],
       ["conn-bob", { type: "user.connected", userId: ALICE.userId }],
+    ]);
+  });
+
+  it("keeps the row of someone still connecting, and drops a stale one", async () => {
+    ddbMock.on(PutCommand).resolves({});
+    ddbMock.on(ScanCommand).resolves({
+      Items: [
+        { connectionId: "conn-bob", userId: BOB.userId, connectedAt: Date.now() - 1_000 },
+        { connectionId: "conn-old", userId: BOB.userId, connectedAt: Date.now() - 60_000 },
+      ],
+    });
+    // 410: Bob's `$connect` hasn't returned yet, and the other socket closed long ago.
+    apiMock
+      .on(PostToConnectionCommand)
+      .rejects(new GoneException({ message: "gone", $metadata: {} }));
+
+    expect((await connect(wsEvent("$connect"))).statusCode).toBe(200);
+
+    expect(ddbMock.commandCalls(DeleteCommand).map((c) => c.args[0].input.Key)).toEqual([
+      { connectionId: "conn-old" },
     ]);
   });
 

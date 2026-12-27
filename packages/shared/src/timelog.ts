@@ -1,4 +1,5 @@
-import { z } from "zod";
+import * as z from "zod";
+import { schema } from "./schema";
 import type { Channel } from "./protocol";
 import type { Role } from "./roles";
 
@@ -32,23 +33,29 @@ export interface TimeEntry {
   createdAt: number;
 }
 
-const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "date must be YYYY-MM-DD");
+const day = /* @__PURE__ */ schema(() =>
+  z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "date must be YYYY-MM-DD"),
+);
 
-export const CreateTimeEntrySchema = z.object({
-  date: day,
-  minutes: z.number().int().min(1).max(MAX_ENTRY_MINUTES),
-  description: z.string().trim().min(1).max(MAX_ENTRY_DESCRIPTION),
-});
+export const CreateTimeEntrySchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    date: day,
+    minutes: z.number().int().min(1).max(MAX_ENTRY_MINUTES),
+    description: z.string().trim().min(1).max(MAX_ENTRY_DESCRIPTION),
+  }),
+);
 export type CreateTimeEntryInput = z.infer<typeof CreateTimeEntrySchema>;
 
 /** An hourly rate in dollars (cents allowed); 0 clears it. */
-export const SetTimeRateSchema = z.object({
-  hourlyRate: z
-    .number()
-    .min(0)
-    .max(MAX_HOURLY_RATE)
-    .refine((n) => Math.round(n * 100) === n * 100, "at most two decimals"),
-});
+export const SetTimeRateSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    hourlyRate: z
+      .number()
+      .min(0)
+      .max(MAX_HOURLY_RATE)
+      .refine((n) => Math.round(n * 100) === n * 100, "at most two decimals"),
+  }),
+);
 
 /** `GET /channels/{channelId}/time`. */
 export interface TimeLogResponse {
@@ -69,9 +76,11 @@ export interface TimeLogResponse {
 }
 
 /** `PUT /channels/{channelId}/time/clients` (Phase 70): who reviews the hours. */
-export const SetTimeClientsSchema = z.object({
-  clientIds: z.array(z.string().min(1).max(128)).max(50),
-});
+export const SetTimeClientsSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    clientIds: z.array(z.string().min(1).max(128)).max(50),
+  }),
+);
 
 /** Pushed to the channel when its log changes: clients read it again. */
 export interface TimeLogUpdatedEvent {

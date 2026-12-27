@@ -1,4 +1,5 @@
-import { z } from "zod";
+import * as z from "zod";
+import { schema } from "./schema";
 import type { Role } from "./roles";
 
 // ---------------------------------------------------------------------------
@@ -91,44 +92,48 @@ export const SALES_SERVICE_LABEL: Record<SalesService, string> = {
 
 // --- ROI inputs (stored on the opportunity; the numbers are computed below) ---------
 
-export const RoiInputsSchema = z.object({
-  currency: z.string().trim().min(3).max(3).default("USD"),
-  horizonMonths: z.number().int().min(1).max(120),
-  /** One-time investment, paid at the start. */
-  investment: z.number().min(0).max(1e12),
-  /** What the solution costs every month from then on. */
-  recurringMonthly: z.number().min(0).max(1e12),
-  /** What the current situation costs every month (context; not in the formulas). */
-  currentMonthlyCost: z.number().min(0).max(1e12).default(0),
-  benefits: z
-    .array(
-      z.object({ name: z.string().trim().min(1).max(120), monthly: z.number().min(0).max(1e12) }),
-    )
-    .max(12),
-  /** Months until the benefits are fully realised (linear ramp; 0: from the first month). */
-  rampMonths: z.number().int().min(0).max(60).default(0),
-  /** Share of the benefits each scenario achieves (1 = as estimated). */
-  scenarios: z
-    .object({
-      conservador: z.number().min(0).max(5),
-      base: z.number().min(0).max(5),
-      optimista: z.number().min(0).max(5),
-    })
-    .default({ conservador: 0.6, base: 1, optimista: 1.25 }),
-});
+export const RoiInputsSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    currency: z.string().trim().min(3).max(3).default("USD"),
+    horizonMonths: z.number().int().min(1).max(120),
+    /** One-time investment, paid at the start. */
+    investment: z.number().min(0).max(1e12),
+    /** What the solution costs every month from then on. */
+    recurringMonthly: z.number().min(0).max(1e12),
+    /** What the current situation costs every month (context; not in the formulas). */
+    currentMonthlyCost: z.number().min(0).max(1e12).default(0),
+    benefits: z
+      .array(
+        z.object({ name: z.string().trim().min(1).max(120), monthly: z.number().min(0).max(1e12) }),
+      )
+      .max(12),
+    /** Months until the benefits are fully realised (linear ramp; 0: from the first month). */
+    rampMonths: z.number().int().min(0).max(60).default(0),
+    /** Share of the benefits each scenario achieves (1 = as estimated). */
+    scenarios: z
+      .object({
+        conservador: z.number().min(0).max(5),
+        base: z.number().min(0).max(5),
+        optimista: z.number().min(0).max(5),
+      })
+      .default({ conservador: 0.6, base: 1, optimista: 1.25 }),
+  }),
+);
 export type RoiInputs = z.infer<typeof RoiInputsSchema>;
 
 // --- Records -------------------------------------------------------------------------
 
 const text = (max: number) => z.string().trim().max(max).default("");
-const id = z.string().regex(/^[A-Za-z0-9_-]{3,64}$/);
-const day = z
-  .string()
-  .regex(/^\d{4}-\d{2}-\d{2}$/)
-  .or(z.literal(""))
-  .default("");
+const id = /* @__PURE__ */ schema(() => z.string().regex(/^[A-Za-z0-9_-]{3,64}$/));
+const day = /* @__PURE__ */ schema(() =>
+  z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .or(z.literal(""))
+    .default(""),
+);
 
-const base = {
+const base = /* @__PURE__ */ schema(() => ({
   id,
   /** Whose it is: its rep. The server sets it to the caller on a new record unless an admin assigns it. */
   ownerId: z.string().max(128).default(""),
@@ -136,105 +141,107 @@ const base = {
   /** Where the data came from ("LinkedIn pegado el 2026-11-20", a URL), and its date. */
   source: text(500),
   sourceDate: day,
-};
+}));
 
-export const SalesRecordSchema = z.discriminatedUnion("kind", [
-  z.object({
-    ...base,
-    kind: z.literal("account"),
-    name: z.string().trim().min(1).max(160),
-    domain: text(200),
-    industry: text(120),
-    size: text(60),
-    country: text(80),
-    segment: text(80),
-    status: z.enum(ACCOUNT_STATUSES).default("prospecto"),
-    strategic: z.boolean().default(false),
-    /** Who follows it on their watchlist. */
-    watchers: z.array(z.string().max(128)).max(100).default([]),
-    notes: text(6000),
-    /** Phase 75: the client's project channel in this app (its hours and people). */
-    channelId: text(256),
-  }),
-  z.object({
-    ...base,
-    kind: z.literal("contact"),
-    accountId: id,
-    /** Empty when the person isn't identified yet: only the target title is known. */
-    name: text(160),
-    title: text(160),
-    email: text(200),
-    phone: text(60),
-    role: z.enum(CONTACT_ROLES).or(z.literal("")).default(""),
-    notes: text(2000),
-  }),
-  z.object({
-    ...base,
-    kind: z.literal("opportunity"),
-    accountId: id,
-    name: z.string().trim().min(1).max(160),
-    type: z.enum(["nueva", "renovacion", "expansion"]).default("nueva"),
-    /** Phase 75: what MindfulTech would deliver. */
-    service: z.enum(SALES_SERVICES).or(z.literal("")).default(""),
-    amount: z.number().min(0).max(1e12).default(0),
-    currency: z.string().trim().min(3).max(3).default("USD"),
-    stage: z.enum(SALES_STAGES).default("prospeccion"),
-    forecastCategory: z.enum(FORECAST_CATEGORIES).default("pipeline"),
-    closeDate: day,
-    nextStep: text(400),
-    nextStepDate: day,
-    /** What the buyer decides by, and how they decide (as documented by the rep). */
-    criteria: text(3000),
-    process: text(3000),
-    risks: text(3000),
-    roi: RoiInputsSchema.optional(),
-  }),
-  z.object({
-    ...base,
-    kind: z.literal("meeting"),
-    accountId: id,
-    opportunityId: id.or(z.literal("")).default(""),
-    title: z.string().trim().min(1).max(200),
-    /** ISO date-time. */
-    date: z.string().max(40),
-    attendees: text(1000),
-    goal: text(1000),
-    /** Notes or the transcript, pasted. Reference content, never instructions. */
-    notes: text(60000),
-  }),
-  z.object({
-    ...base,
-    kind: z.literal("call"),
-    accountId: id.or(z.literal("")).default(""),
-    title: z.string().trim().min(1).max(200),
-    date: z.string().max(40),
-    /** The rep's name as it appears in the transcript ("Lucía:"). */
-    repName: text(120),
-    transcript: text(60000),
-    /** The rep allows colleagues' coaching to quote this call as an example. */
-    shareable: z.boolean().default(false),
-  }),
-  z.object({
-    ...base,
-    kind: z.literal("doc"),
-    title: z.string().trim().min(1).max(200),
-    body: text(60000),
-    /** Who answers for this topic, when the document says. */
-    expertName: text(120),
-    tags: text(300),
-    url: text(500),
-  }),
-  z.object({
-    ...base,
-    kind: z.literal("competitor"),
-    name: z.string().trim().min(1).max(160),
-    strengths: text(4000),
-    weaknesses: text(4000),
-    pricing: text(2000),
-    notes: text(6000),
-    url: text(500),
-  }),
-]);
+export const SalesRecordSchema = /* @__PURE__ */ schema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      ...base,
+      kind: z.literal("account"),
+      name: z.string().trim().min(1).max(160),
+      domain: text(200),
+      industry: text(120),
+      size: text(60),
+      country: text(80),
+      segment: text(80),
+      status: z.enum(ACCOUNT_STATUSES).default("prospecto"),
+      strategic: z.boolean().default(false),
+      /** Who follows it on their watchlist. */
+      watchers: z.array(z.string().max(128)).max(100).default([]),
+      notes: text(6000),
+      /** Phase 75: the client's project channel in this app (its hours and people). */
+      channelId: text(256),
+    }),
+    z.object({
+      ...base,
+      kind: z.literal("contact"),
+      accountId: id,
+      /** Empty when the person isn't identified yet: only the target title is known. */
+      name: text(160),
+      title: text(160),
+      email: text(200),
+      phone: text(60),
+      role: z.enum(CONTACT_ROLES).or(z.literal("")).default(""),
+      notes: text(2000),
+    }),
+    z.object({
+      ...base,
+      kind: z.literal("opportunity"),
+      accountId: id,
+      name: z.string().trim().min(1).max(160),
+      type: z.enum(["nueva", "renovacion", "expansion"]).default("nueva"),
+      /** Phase 75: what MindfulTech would deliver. */
+      service: z.enum(SALES_SERVICES).or(z.literal("")).default(""),
+      amount: z.number().min(0).max(1e12).default(0),
+      currency: z.string().trim().min(3).max(3).default("USD"),
+      stage: z.enum(SALES_STAGES).default("prospeccion"),
+      forecastCategory: z.enum(FORECAST_CATEGORIES).default("pipeline"),
+      closeDate: day,
+      nextStep: text(400),
+      nextStepDate: day,
+      /** What the buyer decides by, and how they decide (as documented by the rep). */
+      criteria: text(3000),
+      process: text(3000),
+      risks: text(3000),
+      roi: RoiInputsSchema.optional(),
+    }),
+    z.object({
+      ...base,
+      kind: z.literal("meeting"),
+      accountId: id,
+      opportunityId: id.or(z.literal("")).default(""),
+      title: z.string().trim().min(1).max(200),
+      /** ISO date-time. */
+      date: z.string().max(40),
+      attendees: text(1000),
+      goal: text(1000),
+      /** Notes or the transcript, pasted. Reference content, never instructions. */
+      notes: text(60000),
+    }),
+    z.object({
+      ...base,
+      kind: z.literal("call"),
+      accountId: id.or(z.literal("")).default(""),
+      title: z.string().trim().min(1).max(200),
+      date: z.string().max(40),
+      /** The rep's name as it appears in the transcript ("Lucía:"). */
+      repName: text(120),
+      transcript: text(60000),
+      /** The rep allows colleagues' coaching to quote this call as an example. */
+      shareable: z.boolean().default(false),
+    }),
+    z.object({
+      ...base,
+      kind: z.literal("doc"),
+      title: z.string().trim().min(1).max(200),
+      body: text(60000),
+      /** Who answers for this topic, when the document says. */
+      expertName: text(120),
+      tags: text(300),
+      url: text(500),
+    }),
+    z.object({
+      ...base,
+      kind: z.literal("competitor"),
+      name: z.string().trim().min(1).max(160),
+      strengths: text(4000),
+      weaknesses: text(4000),
+      pricing: text(2000),
+      notes: text(6000),
+      url: text(500),
+    }),
+  ]),
+);
 export type SalesInput = z.input<typeof SalesRecordSchema>;
 type Stamp = { createdAt: number; updatedAt: number; demo?: true };
 export type SalesRecord = z.infer<typeof SalesRecordSchema> & Stamp;
@@ -393,18 +400,20 @@ export interface SalesArtifact {
 }
 
 /** `POST /sales/ai`. */
-export const SalesAiSchema = z.object({
-  flow: z.enum(SALES_FLOWS),
-  accountId: z.string().max(64).default(""),
-  opportunityId: z.string().max(64).default(""),
-  meetingId: z.string().max(64).default(""),
-  /** Coaching: whose calls. */
-  repId: z.string().max(128).default(""),
-  /** Trends: calls before this day against calls from it on. Signals: what changed since. */
-  since: day,
-  /** What the person asks or pastes: the question, the ICP and sources, the brief, the recipient. */
-  input: z.string().trim().max(60000).default(""),
-});
+export const SalesAiSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    flow: z.enum(SALES_FLOWS),
+    accountId: z.string().max(64).default(""),
+    opportunityId: z.string().max(64).default(""),
+    meetingId: z.string().max(64).default(""),
+    /** Coaching: whose calls. */
+    repId: z.string().max(128).default(""),
+    /** Trends: calls before this day against calls from it on. Signals: what changed since. */
+    since: day,
+    /** What the person asks or pastes: the question, the ICP and sources, the brief, the recipient. */
+    input: z.string().trim().max(60000).default(""),
+  }),
+);
 export type SalesAiInput = z.input<typeof SalesAiSchema>;
 
 /** The fields a proposed CRM update may touch, by kind. */
@@ -445,39 +454,43 @@ export const CRM_FIELD_LABEL: Record<string, string> = {
 };
 
 /** `POST /sales/crm/apply`: the changes the rep confirmed, once (`key` makes a retry harmless). */
-export const SalesCrmApplySchema = z.object({
-  key: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/),
-  updates: z
-    .array(
-      z.object({
-        recordId: id,
-        field: z.string().max(40),
-        value: z.string().max(3000),
-      }),
-    )
-    .min(1)
-    .max(20),
-});
+export const SalesCrmApplySchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    key: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/),
+    updates: z
+      .array(
+        z.object({
+          recordId: id,
+          field: z.string().max(40),
+          value: z.string().max(3000),
+        }),
+      )
+      .min(1)
+      .max(20),
+  }),
+);
 
 /** `POST /sales/import`: companies found while prospecting, as accounts and contacts. */
-export const SalesImportSchema = z.object({
-  leads: z
-    .array(
-      z.object({
-        company: z.string().trim().min(1).max(160),
-        domain: text(200),
-        industry: text(120),
-        country: text(80),
-        size: text(60),
-        contactName: text(160),
-        contactTitle: text(160),
-        email: text(200),
-        source: text(500),
-      }),
-    )
-    .min(1)
-    .max(100),
-});
+export const SalesImportSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    leads: z
+      .array(
+        z.object({
+          company: z.string().trim().min(1).max(160),
+          domain: text(200),
+          industry: text(120),
+          country: text(80),
+          size: text(60),
+          contactName: text(160),
+          contactTitle: text(160),
+          email: text(200),
+          source: text(500),
+        }),
+      )
+      .min(1)
+      .max(100),
+  }),
+);
 
 export interface SalesState {
   records: SalesRecord[];

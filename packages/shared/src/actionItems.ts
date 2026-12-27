@@ -1,4 +1,5 @@
-import { z } from "zod";
+import * as z from "zod";
+import { schema } from "./schema";
 import { dateInZone } from "./calendar";
 import { transcriptClock } from "./callNotes";
 import { UserIdSchema, type Message } from "./protocol";
@@ -466,21 +467,23 @@ const draftText = (max: number) =>
     .refine((v) => !/\p{Cc}/u.test(v), "cannot contain control characters");
 
 /** `POST /boards/{boardId}/tasks/from-notes`: the reviewed drafts of one notes card. */
-export const TasksFromNotesSchema = z.object({
-  /** The notes card: its conversation and sort key. */
-  channelId: z.string().min(1).max(256),
-  sk: z.string().min(1).max(128),
-  tasks: z
-    .array(
-      z.object({
-        title: draftText(MAX_TASK_TITLE_LENGTH).pipe(z.string().min(1)),
-        description: draftText(MAX_TASK_DESCRIPTION_LENGTH).default(""),
-        assigneeId: UserIdSchema.nullable().default(null),
-      }),
-    )
-    .min(1)
-    .max(MAX_TASKS_FROM_NOTES),
-});
+export const TasksFromNotesSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    /** The notes card: its conversation and sort key. */
+    channelId: z.string().min(1).max(256),
+    sk: z.string().min(1).max(128),
+    tasks: z
+      .array(
+        z.object({
+          title: draftText(MAX_TASK_TITLE_LENGTH).pipe(z.string().min(1)),
+          description: draftText(MAX_TASK_DESCRIPTION_LENGTH).default(""),
+          assigneeId: UserIdSchema.nullable().default(null),
+        }),
+      )
+      .min(1)
+      .max(MAX_TASKS_FROM_NOTES),
+  }),
+);
 export type TasksFromNotesInput = z.input<typeof TasksFromNotesSchema>;
 
 // ---------------------------------------------------------------------------

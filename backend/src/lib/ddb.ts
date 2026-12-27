@@ -3,9 +3,19 @@ import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { BatchWriteCommand, DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { requireEnv } from "./env";
 
-export const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}), {
-  marshallOptions: { removeUndefinedValues: true },
-});
+/**
+ * Connections to DynamoDB at once (the SDK's default is 50). Each new one is a
+ * TLS handshake, which is CPU, and a 512 MB Lambda has 0.29 of a core: after a
+ * quiet while, `channel.list` (one unread Query per channel) opened 50 of them
+ * to send 60 requests of a few milliseconds. The rest wait their turn on a
+ * connection already open.
+ */
+const MAX_SOCKETS = 8;
+
+export const ddb = DynamoDBDocumentClient.from(
+  new DynamoDBClient({ requestHandler: { httpsAgent: { maxSockets: MAX_SOCKETS } } }),
+  { marshallOptions: { removeUndefinedValues: true } },
+);
 
 /** Table names, read lazily so tests can set the environment first. */
 export const tables = {

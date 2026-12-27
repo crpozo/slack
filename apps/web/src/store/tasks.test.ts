@@ -1,5 +1,6 @@
+// @vitest-environment jsdom
 import type { AiNotes, Board, Task } from "@mindfultech/shared";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TasksApi } from "../lib/tasksApi";
 import { createTasksStore, splitBoards } from "./tasks";
 
@@ -228,6 +229,78 @@ describe("tasks store", () => {
   it("splits boards into mine and shared", () => {
     const shared = { ...board, boardId: "b_2", ownerId: "other", members: ["other", "me"] };
     expect(splitBoards([board, shared], "me")).toEqual({ mine: [board], shared: [shared] });
+  });
+
+  describe("the opening board's tasks, asked for with the list of boards", () => {
+    const at = (path: string) => window.history.replaceState(null, "", path);
+    beforeEach(() => localStorage.clear());
+    afterEach(() => at("/"));
+
+    /** Boards first, then the board opens and loads its tasks, as the view does. */
+    async function openBoard(path: string) {
+      at(path);
+      const { api, settle } = fakeApi();
+      const store = createTasksStore(api);
+      const boards = store.getState().loadBoards();
+      return { api, settle, store, boards };
+    }
+
+    it("asks for both at once and reads the tasks only once", async () => {
+      const { api, settle, store, boards } = await openBoard("/app/tasks/b_1");
+      expect(api.listTasks).toHaveBeenCalledWith("b_1");
+      await settle([task("t1")]); // the tasks were asked for first
+      await settle([board]);
+      await boards;
+      await store.getState().loadTasks("b_1");
+      expect(api.listTasks).toHaveBeenCalledTimes(1);
+      expect(store.getState().tasksByBoard.b_1).toEqual([task("t1")]);
+      // The next time the board opens, it's read again.
+      const again = store.getState().loadTasks("b_1");
+      expect(api.listTasks).toHaveBeenCalledTimes(2);
+      await settle([task("t2")]);
+      await again;
+      expect(store.getState().tasksByBoard.b_1).toEqual([task("t2")]);
+    });
+
+    it("without a board in the address, asks for the one that opened last time", async () => {
+      const first = await openBoard("/app/tasks");
+      expect(first.api.listTasks).not.toHaveBeenCalled();
+      await first.settle([board]);
+      await first.boards;
+      const second = await openBoard("/app/tasks");
+      expect(second.api.listTasks).toHaveBeenCalledWith("b_1");
+      second.store.getState().reset(); // signing out forgets it
+      const third = await openBoard("/app/tasks");
+      expect(third.api.listTasks).not.toHaveBeenCalled();
+    });
+
+    it("asks for nothing ahead anywhere else in the app", async () => {
+      const { api } = await openBoard("/app/ch_general");
+      expect(api.listTasks).not.toHaveBeenCalled();
+    });
+
+    it("reads them again if the board changed, or if asking ahead failed", async () => {
+      const changed = await openBoard("/app/tasks/b_1");
+      await changed.settle([]);
+      await changed.settle([board]);
+      await changed.boards;
+      changed.store
+        .getState()
+        .applyEvent({ type: "board.task_created", boardId: "b_1", task: task("t9") }, "me");
+      void changed.store.getState().loadTasks("b_1");
+      expect(changed.api.listTasks).toHaveBeenCalledTimes(2);
+
+      const failed = await openBoard("/app/tasks/b_1");
+      await failed.settle(new Error("Board not found"), true);
+      await failed.settle([board]);
+      await failed.boards;
+      expect(failed.store.getState().error).toBeNull();
+      const load = failed.store.getState().loadTasks("b_1");
+      await vi.waitFor(() => expect(failed.api.listTasks).toHaveBeenCalledTimes(2));
+      await failed.settle(new Error("Board not found"), true);
+      await load;
+      expect(failed.store.getState().error).toBe("Board not found");
+    });
   });
 
   describe("real-time pushes", () => {

@@ -127,6 +127,8 @@ export interface ChatState {
   historyRequested: (channelId: string, kind: HistoryRequest) => void;
   /** No page is coming for `channelId` (its open failed): stop waiting on it. */
   historyFailed: (channelId: string) => void;
+  /** Its messages may be behind: they are read again when it's opened. */
+  markStale: (channelId: string) => void;
   receiveHistory: (channelId: string, items: Message[], nextCursor: string | null) => void;
   receiveMessage: (message: Message, clientId?: string) => void;
   addPending: (message: ChatMessage) => void;
@@ -370,6 +372,8 @@ export const useChat = create<ChatState>()((set, get) => ({
         ? { historyRequests: { ...s.historyRequests, [channelId]: undefined } }
         : s,
     ),
+
+  markStale: (channelId) => set((s) => ({ stale: { ...s.stale, [channelId]: true } })),
 
   receiveHistory: (channelId, items, nextCursor) =>
     set((s) => {

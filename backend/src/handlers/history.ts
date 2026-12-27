@@ -7,12 +7,14 @@ import {
   THREAD_SK_PREFIX,
   threadSkPrefix,
   withoutVaultCard,
+  type HistoryAction,
 } from "@mindfultech/shared";
 import { getAccessibleChannel } from "../lib/channels";
 import { ddb, tables } from "../lib/ddb";
-import { wsHandler } from "../lib/handler";
+import { wsHandler, type Caller } from "../lib/handler";
+import { errorFields, log } from "../lib/logger";
 import { toWireMessage } from "../lib/messages";
-import { badRequest, ok, reply, replyError } from "../lib/response";
+import { badRequest, ok, reply, replyError, type HandlerResult } from "../lib/response";
 import { signAttachments } from "../lib/s3";
 
 type MessageKey = { channelId: string; sk: string };
@@ -51,8 +53,25 @@ export function decodeCursor(cursor: string, channelId: string): MessageKey | nu
 export const handler = wsHandler(async (event, caller) => {
   const parsed = parseAction(HistoryActionSchema, event.body);
   if (!parsed.success) return badRequest(caller.connectionId, parsed.error);
-  const { channelId, cursor, thread } = parsed.data;
+  const { requestId, ...request } = parsed.data;
+  try {
+    return await sendPage(request, caller, requestId);
+  } catch (err) {
+    if (!requestId) throw err; // `wsHandler` logs it and answers.
+    log.error("handler failed", {
+      routeKey: "history",
+      connectionId: caller.connectionId,
+      ...errorFields(err),
+    });
+    return replyError(caller.connectionId, "INTERNAL_ERROR", undefined, requestId);
+  }
+});
 
+async function sendPage(
+  { channelId, cursor, thread }: Omit<HistoryAction, "action" | "requestId">,
+  caller: Caller,
+  requestId?: string,
+): Promise<HandlerResult> {
   let exclusiveStartKey: MessageKey | undefined;
   if (cursor) {
     const decoded = decodeCursor(cursor, channelId);
@@ -62,7 +81,7 @@ export const handler = wsHandler(async (event, caller) => {
 
   // Archived channels stay readable (that's what archived means).
   if (!(await getAccessibleChannel(channelId, caller, { allowArchived: true }))) {
-    return replyError(caller.connectionId, "CHANNEL_NOT_FOUND");
+    return replyError(caller.connectionId, "CHANNEL_NOT_FOUND", undefined, requestId);
   }
 
   // The channel: top-level rows only (every reply sorts after `thread#`),
@@ -100,4 +119,4 @@ export const handler = wsHandler(async (event, caller) => {
     nextCursor: last ? encodeCursor(last) : null,
   });
   return ok();
-});
+}

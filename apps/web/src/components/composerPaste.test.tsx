@@ -94,7 +94,9 @@ describe("a message over the limit (Phase 55)", () => {
     render(<Composer channelId={CH} placeholder="Message" />);
     const box = screen.getByPlaceholderText("Message") as HTMLTextAreaElement;
     fireEvent.change(box, { target: { value: "a".repeat(9_000) } });
-    expect(screen.getByText(/9,000 \/ 10,000/)).toBeTruthy();
+    // Written the way this computer writes numbers: 9,000 in English, 9.000 in Spanish.
+    const count = `${(9_000).toLocaleString()} / ${(10_000).toLocaleString()}`;
+    expect(screen.getByText(count, { exact: false })).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
     fireEvent.change(box, { target: { value: "a".repeat(10_001) } });
     expect(screen.getByRole("alert").textContent).toMatch(/Too long to send/);

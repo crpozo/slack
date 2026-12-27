@@ -77,6 +77,17 @@ describe("history", () => {
     expect(ddbMock.commandCalls(QueryCommand)).toHaveLength(0);
   });
 
+  it("names the request in its errors, so a history fetched ahead can fail quietly", async () => {
+    const body = { action: "history", channelId: GENERAL_CHANNEL_ID, requestId: "r1" };
+    ddbMock.on(QueryCommand).rejects(new Error("down"));
+    expect((await handler(wsEvent("history", body))).statusCode).toBe(500);
+    await handler(wsEvent("history", { ...body, channelId: "ch_gone" }));
+    expect(sentEvents().map(([, event]) => event)).toEqual([
+      expect.objectContaining({ code: "INTERNAL_ERROR", requestId: "r1" }),
+      expect.objectContaining({ code: "CHANNEL_NOT_FOUND", requestId: "r1" }),
+    ]);
+  });
+
   it("rejects an invalid payload", async () => {
     const result = await handler(wsEvent("history", { action: "history" }));
     expect(result.statusCode).toBe(400);

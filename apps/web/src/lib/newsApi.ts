@@ -19,6 +19,13 @@ export const newsApi = {
     refresh
       ? request<NewsResponse>("GET", "/news?refresh=1", undefined, { cache: "no-store" })
       : request<NewsResponse>("GET", "/news"),
+  /**
+   * The last list this browser was given, however old, without waiting for the
+   * server (which may have to read every feed again: 4 to 5 seconds). With none
+   * kept, it's the usual request. Nothing new is stored: it's the browser's own
+   * copy of `GET /news`, the same for everyone.
+   */
+  kept: () => request<NewsResponse>("GET", "/news", undefined, { cache: "force-cache" }),
 };
 
 export type NewsApi = typeof newsApi;

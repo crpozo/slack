@@ -1,4 +1,5 @@
-import { z } from "zod";
+import * as z from "zod";
+import { schema } from "./schema";
 import type { Role } from "./roles";
 
 // ---------------------------------------------------------------------------
@@ -100,26 +101,30 @@ export interface MusicReaction {
 }
 
 /** `POST /music`. */
-export const CreateMusicRoomSchema = z.object({
-  name: z.string().trim().min(1).max(MAX_MUSIC_ROOM_NAME),
-});
+export const CreateMusicRoomSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    name: z.string().trim().min(1).max(MAX_MUSIC_ROOM_NAME),
+  }),
+);
 
 /** `POST /music/{id}/control`. */
-export const MusicControlSchema = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("play") }),
-  z.object({ action: z.literal("pause") }),
-  z.object({ action: z.literal("seek"), positionMs: z.number().min(0).max(86_400_000) }),
-  z.object({ action: z.literal("next") }),
-  z.object({ action: z.literal("select"), trackId: z.string().min(1).max(64) }),
-  z.object({ action: z.literal("add"), url: z.string().trim().min(1).max(500) }),
-  z.object({ action: z.literal("remove"), trackId: z.string().min(1).max(64) }),
-  /** A listener's player reached the end of `trackId`: on to the next, once. */
-  z.object({ action: z.literal("ended"), trackId: z.string().min(1).max(64) }),
-  /** Take the room over when its DJ isn't listening. */
-  z.object({ action: z.literal("claim") }),
-  /** How the song is going down: shown to everyone in the room for a moment, never kept. */
-  z.object({ action: z.literal("react"), emoji: z.enum(MUSIC_REACTIONS) }),
-]);
+export const MusicControlSchema = /* @__PURE__ */ schema(() =>
+  z.discriminatedUnion("action", [
+    z.object({ action: z.literal("play") }),
+    z.object({ action: z.literal("pause") }),
+    z.object({ action: z.literal("seek"), positionMs: z.number().min(0).max(86_400_000) }),
+    z.object({ action: z.literal("next") }),
+    z.object({ action: z.literal("select"), trackId: z.string().min(1).max(64) }),
+    z.object({ action: z.literal("add"), url: z.string().trim().min(1).max(500) }),
+    z.object({ action: z.literal("remove"), trackId: z.string().min(1).max(64) }),
+    /** A listener's player reached the end of `trackId`: on to the next, once. */
+    z.object({ action: z.literal("ended"), trackId: z.string().min(1).max(64) }),
+    /** Take the room over when its DJ isn't listening. */
+    z.object({ action: z.literal("claim") }),
+    /** How the song is going down: shown to everyone in the room for a moment, never kept. */
+    z.object({ action: z.literal("react"), emoji: z.enum(MUSIC_REACTIONS) }),
+  ]),
+);
 export type MusicControl = z.infer<typeof MusicControlSchema>;
 
 /** What the routes answer: the rooms (or the one that changed) and the server's clock. */

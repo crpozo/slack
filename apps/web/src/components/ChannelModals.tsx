@@ -4,8 +4,8 @@ import {
   canRenameChannel,
   canSetProjectStatus,
   canSetUpProject,
-  ChannelNameSchema,
-  ChannelUpdateActionSchema,
+  isChannelName,
+  isChannelUpdate,
   MAX_CHANNEL_DESCRIPTION_LENGTH,
   MAX_CHANNEL_NAME_LENGTH,
   MAX_CHANNEL_TOPIC_LENGTH,
@@ -198,7 +198,7 @@ export function CreateChannelModal({
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
-    if (!ChannelNameSchema.safeParse(name).success) {
+    if (!isChannelName(name)) {
       setError(`Use up to ${MAX_CHANNEL_NAME_LENGTH} characters, including a letter or number.`);
       return;
     }
@@ -606,18 +606,13 @@ export function EditChannelModal({
   Object.assign(fields, projectEdit(channel, project));
   if (status !== projectStatusOf(channel)) fields.projectStatus = status;
   const projectOk = projectChoiceValid(project);
-  const parsed = ChannelUpdateActionSchema.safeParse({
-    action: "channel",
-    op: "update",
-    channelId: channel.channelId,
-    ...fields,
-  });
+  const valid = isChannelUpdate({ channelId: channel.channelId, ...fields });
   const changed = Object.keys(fields).length > 0;
-  const nameError = canRename && !ChannelNameSchema.safeParse(name).success;
+  const nameError = canRename && !isChannelName(name);
 
   function submit(e: FormEvent) {
     e.preventDefault();
-    if (!parsed.success || !changed) return;
+    if (!valid || !changed) return;
     // The status alone changes at once (the sidebar's dot); the rest waits for the server.
     const { projectStatus, ...rest } = fields;
     if (projectStatus) chat.setProjectStatus(channel.channelId, projectStatus);
@@ -731,7 +726,7 @@ export function EditChannelModal({
             type="submit"
             form="edit-channel"
             className="btn-primary"
-            disabled={!parsed.success || !changed || !projectOk}
+            disabled={!valid || !changed || !projectOk}
           >
             Save
           </button>

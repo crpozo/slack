@@ -1,4 +1,5 @@
-import { z } from "zod";
+import * as z from "zod";
+import { schema } from "./schema";
 import {
   addDays,
   COMPANY_TIMEZONE,
@@ -260,14 +261,15 @@ const text = (max: number) =>
     .max(max)
     .refine((v) => !/\p{Cc}/u.test(v), "cannot contain control characters");
 
-export const DateStringSchema = z
-  .string()
-  .regex(DATE_RE, "expected YYYY-MM-DD")
-  .refine(isDateString, "not a valid date");
+export const DateStringSchema = /* @__PURE__ */ schema(() =>
+  z.string().regex(DATE_RE, "expected YYYY-MM-DD").refine(isDateString, "not a valid date"),
+);
 
-const title = text(MAX_EVENT_TITLE_LENGTH).pipe(z.string().min(1, "a title is required"));
-const description = text(MAX_EVENT_DESCRIPTION_LENGTH).default("");
-const epochMs = z.number().int().positive();
+const title = /* @__PURE__ */ schema(() =>
+  text(MAX_EVENT_TITLE_LENGTH).pipe(z.string().min(1, "a title is required")),
+);
+const description = /* @__PURE__ */ schema(() => text(MAX_EVENT_DESCRIPTION_LENGTH).default(""));
+const epochMs = /* @__PURE__ */ schema(() => z.number().int().positive());
 
 /** Inclusive date range of at most `MAX_EVENT_DAYS` days. */
 const dateRangeOk = (v: { startDate: string; endDate: string }) =>
@@ -288,148 +290,167 @@ const DATE_RANGE_MESSAGE = `the end must be on or after the start, at most ${MAX
  * there (the only card: invitees get no DM cards), Join on it opens the
  * channel's call, and `participants` says whose calendars it's in.
  */
-export const CreateMeetingSchema = z
-  .object({
-    type: z.literal("meeting"),
-    title,
-    description,
-    allDay: z.boolean().default(false),
-    startAt: epochMs.optional(),
-    endAt: epochMs.optional(),
-    startDate: DateStringSchema.optional(),
-    endDate: DateStringSchema.optional(),
-    participants: z.array(UserIdSchema).max(MAX_EVENT_PARTICIPANTS).default([]),
-    channelId: z.string().min(1).max(128).optional(),
-    clientId: z.string().min(1).max(64).optional(),
-    recurrence: RecurrenceSchema.optional(),
-  })
-  .superRefine((v, ctx) => {
-    if (v.recurrence) {
-      const first = v.allDay ? v.startDate : v.startAt && dateInZone(v.startAt);
-      if (v.allDay && v.startDate !== v.endDate) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["recurrence"],
-          message: "a repeating all-day meeting lasts one day",
-        });
+export const CreateMeetingSchema = /* @__PURE__ */ schema(() =>
+  z
+    .object({
+      type: z.literal("meeting"),
+      title,
+      description,
+      allDay: z.boolean().default(false),
+      startAt: epochMs.optional(),
+      endAt: epochMs.optional(),
+      startDate: DateStringSchema.optional(),
+      endDate: DateStringSchema.optional(),
+      participants: z.array(UserIdSchema).max(MAX_EVENT_PARTICIPANTS).default([]),
+      channelId: z.string().min(1).max(128).optional(),
+      clientId: z.string().min(1).max(64).optional(),
+      recurrence: RecurrenceSchema.optional(),
+    })
+    .superRefine((v, ctx) => {
+      if (v.recurrence) {
+        const first = v.allDay ? v.startDate : v.startAt && dateInZone(v.startAt);
+        if (v.allDay && v.startDate !== v.endDate) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["recurrence"],
+            message: "a repeating all-day meeting lasts one day",
+          });
+        }
+        const problem = first ? recurrenceProblem(v.recurrence, first) : null;
+        if (problem) ctx.addIssue({ code: "custom", path: ["recurrence"], message: problem });
       }
-      const problem = first ? recurrenceProblem(v.recurrence, first) : null;
-      if (problem) ctx.addIssue({ code: "custom", path: ["recurrence"], message: problem });
-    }
-    // A DM's meeting takes its two people from it; a channel's (Phase 36) invites as usual.
-    if (v.channelId !== undefined && dmMembers(v.channelId)) {
-      if (v.participants.length > 0) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["participants"],
-          message: "a meeting scheduled from a conversation takes its participants from it",
-        });
+      // A DM's meeting takes its two people from it; a channel's (Phase 36) invites as usual.
+      if (v.channelId !== undefined && dmMembers(v.channelId)) {
+        if (v.participants.length > 0) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["participants"],
+            message: "a meeting scheduled from a conversation takes its participants from it",
+          });
+        }
+        if (v.allDay) {
+          ctx.addIssue({ code: "custom", path: ["allDay"], message: "a DM meeting has a time" });
+        }
       }
       if (v.allDay) {
-        ctx.addIssue({ code: "custom", path: ["allDay"], message: "a DM meeting has a time" });
+        if (!v.startDate || !v.endDate) {
+          ctx.addIssue({
+            code: "custom",
+            message: "an all-day meeting needs startDate and endDate",
+          });
+        } else if (!dateRangeOk({ startDate: v.startDate, endDate: v.endDate })) {
+          ctx.addIssue({ code: "custom", path: ["endDate"], message: DATE_RANGE_MESSAGE });
+        }
+        return;
       }
-    }
-    if (v.allDay) {
-      if (!v.startDate || !v.endDate) {
-        ctx.addIssue({ code: "custom", message: "an all-day meeting needs startDate and endDate" });
-      } else if (!dateRangeOk({ startDate: v.startDate, endDate: v.endDate })) {
-        ctx.addIssue({ code: "custom", path: ["endDate"], message: DATE_RANGE_MESSAGE });
+      if (v.startAt === undefined || v.endAt === undefined) {
+        ctx.addIssue({ code: "custom", message: "a meeting needs startAt and endAt" });
+        return;
       }
-      return;
-    }
-    if (v.startAt === undefined || v.endAt === undefined) {
-      ctx.addIssue({ code: "custom", message: "a meeting needs startAt and endAt" });
-      return;
-    }
-    const length = v.endAt - v.startAt;
-    if (length < MIN_MEETING_MS) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["endAt"],
-        message: "a meeting lasts at least 5 minutes",
-      });
-    } else if (length > MAX_MEETING_MS) {
-      ctx.addIssue({ code: "custom", path: ["endAt"], message: "a meeting lasts at most a day" });
-    }
-  });
+      const length = v.endAt - v.startAt;
+      if (length < MIN_MEETING_MS) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["endAt"],
+          message: "a meeting lasts at least 5 minutes",
+        });
+      } else if (length > MAX_MEETING_MS) {
+        ctx.addIssue({ code: "custom", path: ["endAt"], message: "a meeting lasts at most a day" });
+      }
+    }),
+);
 
 /**
  * A vacation request (the caller's own); charged to the year of `startDate`.
  * With `direct`, the days were already agreed outside the app: they are
  * registered as taken, with no approval, and may be in the past.
  */
-export const CreateVacationSchema = z
-  .object({
-    type: z.literal("vacation"),
-    startDate: DateStringSchema,
-    endDate: DateStringSchema,
-    note: text(MAX_VACATION_NOTE_LENGTH).default(""),
-    direct: z.boolean().default(false),
-  })
-  .refine(dateRangeOk, { path: ["endDate"], message: DATE_RANGE_MESSAGE });
+export const CreateVacationSchema = /* @__PURE__ */ schema(() =>
+  z
+    .object({
+      type: z.literal("vacation"),
+      startDate: DateStringSchema,
+      endDate: DateStringSchema,
+      note: text(MAX_VACATION_NOTE_LENGTH).default(""),
+      direct: z.boolean().default(false),
+    })
+    .refine(dateRangeOk, { path: ["endDate"], message: DATE_RANGE_MESSAGE }),
+);
 
 /** A national holiday (admins only): one day, or a range (`endDate` defaults to `startDate`). */
-export const CreateHolidaySchema = z
-  .object({
-    type: z.literal("holiday"),
-    title,
-    description,
-    startDate: DateStringSchema,
-    endDate: DateStringSchema.optional(),
-  })
-  .refine((v) => v.endDate === undefined || dateRangeOk({ ...v, endDate: v.endDate }), {
-    path: ["endDate"],
-    message: DATE_RANGE_MESSAGE,
-  });
+export const CreateHolidaySchema = /* @__PURE__ */ schema(() =>
+  z
+    .object({
+      type: z.literal("holiday"),
+      title,
+      description,
+      startDate: DateStringSchema,
+      endDate: DateStringSchema.optional(),
+    })
+    .refine((v) => v.endDate === undefined || dateRangeOk({ ...v, endDate: v.endDate }), {
+      path: ["endDate"],
+      message: DATE_RANGE_MESSAGE,
+    }),
+);
 
-export const CreateEventSchema = z.discriminatedUnion("type", [
-  CreateMeetingSchema,
-  CreateVacationSchema,
-  CreateHolidaySchema,
-]);
+export const CreateEventSchema = /* @__PURE__ */ schema(() =>
+  z.discriminatedUnion("type", [CreateMeetingSchema, CreateVacationSchema, CreateHolidaySchema]),
+);
 
 /**
  * Edits a meeting (organizer) or a holiday (admin): any of the fields, at
  * least one. A vacation can't be edited: cancel it and request again.
  */
-export const UpdateEventSchema = z
-  .object({
-    title: title.optional(),
-    description: text(MAX_EVENT_DESCRIPTION_LENGTH).optional(),
-    allDay: z.boolean().optional(),
-    startAt: epochMs.optional(),
-    endAt: epochMs.optional(),
-    startDate: DateStringSchema.optional(),
-    endDate: DateStringSchema.optional(),
-    participants: z.array(UserIdSchema).max(MAX_EVENT_PARTICIPANTS).optional(),
-    /** Phase 34: a new rule for the whole series; `null` makes it a single meeting again. */
-    recurrence: RecurrenceSchema.nullable().optional(),
-  })
-  .refine((v) => Object.values(v).some((x) => x !== undefined), "nothing to update");
+export const UpdateEventSchema = /* @__PURE__ */ schema(() =>
+  z
+    .object({
+      title: title.optional(),
+      description: text(MAX_EVENT_DESCRIPTION_LENGTH).optional(),
+      allDay: z.boolean().optional(),
+      startAt: epochMs.optional(),
+      endAt: epochMs.optional(),
+      startDate: DateStringSchema.optional(),
+      endDate: DateStringSchema.optional(),
+      participants: z.array(UserIdSchema).max(MAX_EVENT_PARTICIPANTS).optional(),
+      /** Phase 34: a new rule for the whole series; `null` makes it a single meeting again. */
+      recurrence: RecurrenceSchema.nullable().optional(),
+    })
+    .refine((v) => Object.values(v).some((x) => x !== undefined), "nothing to update"),
+);
 
 /** `DELETE /calendar/events/{id}?occurrence=YYYY-MM-DD`: cancels one meeting of a series. */
-export const CancelOccurrenceSchema = z.object({ occurrence: DateStringSchema });
+export const CancelOccurrenceSchema = /* @__PURE__ */ schema(() =>
+  z.object({ occurrence: DateStringSchema }),
+);
 
 /** Kept for the cancelled dates a series stores. */
 export { ExceptionsSchema };
 
-export const VacationDecisionSchema = z.object({
-  status: z.enum(["approved", "rejected"]),
-  note: text(MAX_VACATION_NOTE_LENGTH).default(""),
-});
+export const VacationDecisionSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    status: z.enum(["approved", "rejected"]),
+    note: text(MAX_VACATION_NOTE_LENGTH).default(""),
+  }),
+);
 
-export const UpdateBalanceSchema = z.object({
-  allowance: z.number().int().min(0).max(MAX_VACATION_ALLOWANCE),
-});
+export const UpdateBalanceSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    allowance: z.number().int().min(0).max(MAX_VACATION_ALLOWANCE),
+  }),
+);
 
 /** `GET /calendar/events?from=&to=`: inclusive dates, at most `MAX_LIST_RANGE_DAYS` apart. */
-export const ListEventsQuerySchema = z
-  .object({ from: DateStringSchema, to: DateStringSchema })
-  .refine((v) => v.to >= v.from && daysBetween(v.from, v.to) < MAX_LIST_RANGE_DAYS, {
-    message: `to must be on or after from, at most ${MAX_LIST_RANGE_DAYS} days later`,
-  });
+export const ListEventsQuerySchema = /* @__PURE__ */ schema(() =>
+  z
+    .object({ from: DateStringSchema, to: DateStringSchema })
+    .refine((v) => v.to >= v.from && daysBetween(v.from, v.to) < MAX_LIST_RANGE_DAYS, {
+      message: `to must be on or after from, at most ${MAX_LIST_RANGE_DAYS} days later`,
+    }),
+);
 
-export const YearSchema = z.string().regex(/^\d{4}$/, "expected YYYY");
+export const YearSchema = /* @__PURE__ */ schema(() =>
+  z.string().regex(/^\d{4}$/, "expected YYYY"),
+);
 
 export type CreateMeetingInput = z.input<typeof CreateMeetingSchema>;
 export type CreateVacationInput = z.input<typeof CreateVacationSchema>;

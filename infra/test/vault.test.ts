@@ -1,21 +1,13 @@
-import { App } from "aws-cdk-lib";
 import { VAULT_METADATA_ATTRIBUTES, VAULT_PIN_ATTRIBUTES } from "@mindfultech/shared";
-import { Match, Template } from "aws-cdk-lib/assertions";
+import { Match, type Template } from "aws-cdk-lib/assertions";
 import { beforeAll, describe, expect, it } from "vitest";
-import { SlackStack } from "../lib/slack-stack";
 import { policiesOf, roleStatements, type Statement } from "./policies";
+import { synth } from "./synth";
 
 let template: Template;
 
 beforeAll(() => {
-  const app = new App({
-    context: { "aws:cdk:bundling-stacks": [], budgetEmail: "alerts@example.com" },
-  });
-  const stack = new SlackStack(app, "TestVault", {
-    env: { account: "123456789012", region: "us-east-1" },
-    stage: "dev",
-  });
-  template = Template.fromStack(stack);
+  template = synth("dev");
 }, 60_000);
 
 const statementsOf = (prefix: string) => roleStatements(template, prefix);

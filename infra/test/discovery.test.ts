@@ -1,10 +1,9 @@
-import { App } from "aws-cdk-lib";
-import { Match, Template } from "aws-cdk-lib/assertions";
+import { Match, type Template } from "aws-cdk-lib/assertions";
 import { userPoolIdParameterName } from "@mindfultech/shared";
 import { beforeAll, describe, expect, it } from "vitest";
 import { LAMBDA_MEMORY_MB } from "../lib/lambda";
-import { SlackStack } from "../lib/slack-stack";
 import { policiesOf } from "./policies";
+import { synth } from "./synth";
 
 // Phase 68: what Discovery (another repo, same User Pool) needs from this stack.
 
@@ -13,14 +12,7 @@ const templates = new Map<(typeof STAGES)[number], Template>();
 
 beforeAll(() => {
   for (const stage of STAGES) {
-    const app = new App({
-      context: { "aws:cdk:bundling-stacks": [], budgetEmail: "alerts@example.com" },
-    });
-    const stack = new SlackStack(app, `TestDiscovery${stage}`, {
-      env: { account: "123456789012", region: "us-east-1" },
-      stage,
-    });
-    templates.set(stage, Template.fromStack(stack));
+    templates.set(stage, synth(stage));
   }
 }, 120_000);
 

@@ -1,4 +1,5 @@
-import { z } from "zod";
+import * as z from "zod";
+import { schema } from "./schema";
 import type { ChannelType } from "./protocol";
 
 // ---------------------------------------------------------------------------
@@ -39,18 +40,24 @@ const base64url = (max: number) =>
     .regex(/^[\w-]+=*$/, "must be base64url");
 
 /** `PushSubscription.toJSON()`, validated. */
-export const PushSubscriptionSchema = z.object({
-  endpoint: z
-    .string()
-    .max(2048)
-    .refine(isAllowedPushEndpoint, "endpoint must be a browser push service"),
-  expirationTime: z.number().nullable().optional(),
-  keys: z.object({ p256dh: base64url(256), auth: base64url(64) }),
-});
+export const PushSubscriptionSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    endpoint: z
+      .string()
+      .max(2048)
+      .refine(isAllowedPushEndpoint, "endpoint must be a browser push service"),
+    expirationTime: z.number().nullable().optional(),
+    keys: z.object({ p256dh: base64url(256), auth: base64url(64) }),
+  }),
+);
 export type PushSubscriptionJSON = z.infer<typeof PushSubscriptionSchema>;
 
-export const SubscribePushSchema = z.object({ subscription: PushSubscriptionSchema });
-export const UnsubscribePushSchema = z.object({ endpoint: z.string().min(1).max(2048) });
+export const SubscribePushSchema = /* @__PURE__ */ schema(() =>
+  z.object({ subscription: PushSubscriptionSchema }),
+);
+export const UnsubscribePushSchema = /* @__PURE__ */ schema(() =>
+  z.object({ endpoint: z.string().min(1).max(2048) }),
+);
 
 /** What the service worker shows. Kept small: push payloads are capped around 4 KB. */
 export interface PushPayload {

@@ -1,6 +1,7 @@
 import type { VaultSecret, VaultUnlock } from "@mindfultech/shared";
 import { create } from "zustand";
 import { pinRefusalOf, vaultApi, type VaultApi } from "../lib/vaultApi";
+import { useChat } from "./index";
 
 /**
  * The Vault (Phase 45): its list, metadata only. Phase 46: the list exists
@@ -94,3 +95,9 @@ export function createVaultStore(api: Pick<VaultApi, "list">, now: () => number 
 }
 
 export const useVault = createVaultStore(vaultApi);
+
+// Signing out (or someone else signing in on this tab) locks it: its list and
+// its session are the person's who typed the PIN.
+useChat.subscribe((s, before) => {
+  if (before.me && s.me?.userId !== before.me.userId) useVault.getState().lock();
+});

@@ -1,4 +1,5 @@
-import { z } from "zod";
+import * as z from "zod";
+import { schema } from "./schema";
 import { addDays, DATE_RE, dayOfWeek, daysBetween, isDateString } from "./dates";
 
 // ---------------------------------------------------------------------------
@@ -36,38 +37,45 @@ export const MAX_RECURRENCE_EXCEPTIONS = 500;
 /** Safety net for the walk over candidate dates. */
 const MAX_STEPS = 20_000;
 
-const dateString = z
-  .string()
-  .regex(DATE_RE, "expected YYYY-MM-DD")
-  .refine(isDateString, "not a valid date");
+const dateString = /* @__PURE__ */ schema(() =>
+  z.string().regex(DATE_RE, "expected YYYY-MM-DD").refine(isDateString, "not a valid date"),
+);
 
-export const RecurrenceSchema = z
-  .object({
-    freq: z.enum(RECURRENCE_FREQUENCIES),
-    interval: z.number().int().min(1).max(MAX_RECURRENCE_INTERVAL).default(1),
-    byWeekday: z.array(z.number().int().min(0).max(6)).min(1).max(7).optional(),
-    until: dateString.optional(),
-    count: z.number().int().min(2).max(MAX_RECURRENCE_COUNT).optional(),
-  })
-  .strict()
-  .superRefine((v, ctx) => {
-    if (v.freq === "weekly" && !v.byWeekday) {
-      ctx.addIssue({ code: "custom", path: ["byWeekday"], message: "pick the days of the week" });
-    }
-    if (v.freq !== "weekly" && v.byWeekday) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["byWeekday"],
-        message: "days of the week are for weekly meetings",
-      });
-    }
-    if (v.until !== undefined && v.count !== undefined) {
-      ctx.addIssue({ code: "custom", path: ["count"], message: "end on a date or after a count" });
-    }
-  })
-  .transform((v) => normalizeRecurrence(v));
+export const RecurrenceSchema = /* @__PURE__ */ schema(() =>
+  z
+    .object({
+      freq: z.enum(RECURRENCE_FREQUENCIES),
+      interval: z.number().int().min(1).max(MAX_RECURRENCE_INTERVAL).default(1),
+      byWeekday: z.array(z.number().int().min(0).max(6)).min(1).max(7).optional(),
+      until: dateString.optional(),
+      count: z.number().int().min(2).max(MAX_RECURRENCE_COUNT).optional(),
+    })
+    .strict()
+    .superRefine((v, ctx) => {
+      if (v.freq === "weekly" && !v.byWeekday) {
+        ctx.addIssue({ code: "custom", path: ["byWeekday"], message: "pick the days of the week" });
+      }
+      if (v.freq !== "weekly" && v.byWeekday) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["byWeekday"],
+          message: "days of the week are for weekly meetings",
+        });
+      }
+      if (v.until !== undefined && v.count !== undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["count"],
+          message: "end on a date or after a count",
+        });
+      }
+    })
+    .transform((v) => normalizeRecurrence(v)),
+);
 
-export const ExceptionsSchema = z.array(dateString).max(MAX_RECURRENCE_EXCEPTIONS);
+export const ExceptionsSchema = /* @__PURE__ */ schema(() =>
+  z.array(dateString).max(MAX_RECURRENCE_EXCEPTIONS),
+);
 
 /** The canonical form: sorted weekdays, no empty fields. */
 export function normalizeRecurrence(rule: Recurrence): Recurrence {
