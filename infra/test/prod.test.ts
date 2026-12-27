@@ -1,12 +1,19 @@
 import { readFileSync } from "node:fs";
 import { Match, type Template } from "aws-cdk-lib/assertions";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { githubSubjects } from "../lib/ci";
 import { isEmail } from "../lib/cost";
 import { policiesOf } from "./policies";
 import { synth } from "./synth";
 
 const CERT = "arn:aws:acm:us-east-1:123456789012:certificate/abc-123";
+
+// The first synth in a process also starts CDK's validation engine: on a busy
+// machine that alone took the first test here past its 30 s. It gets the same
+// minute as in every other file.
+beforeAll(() => {
+  synth("prod");
+}, 60_000);
 
 /** Logical ids of the `type` resources whose properties match `props` (as `hasResourceProperties`). */
 function matching(template: Template, type: string, props: Record<string, unknown>): string[] {
