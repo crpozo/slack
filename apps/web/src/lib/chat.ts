@@ -25,6 +25,7 @@ import { getIdToken, SessionExpiredError } from "./auth";
 import { calls } from "./call";
 import { groupCalls } from "./groupCall";
 import { isAppActive, watchActivity } from "./activity";
+import { channelsToPrefetch } from "./channels";
 import { boardActivity, calendarActivity, musicActivity, raiseAlert } from "./alerts";
 import { notificationBody, prepareDesktopNotifications, shouldNotify } from "./desktop";
 import { startHeartbeat } from "./heartbeat";
@@ -38,6 +39,7 @@ import { useNotesHub } from "../store/notesHub";
 import { recordingExtension, type CallRecording } from "./callRecorder";
 import type { NotesClip } from "./clipRecorder";
 import { outbox, type UploadTask } from "./outbox";
+import { loadRecents } from "./recents";
 import { WsClient, type DistributiveOmit } from "./ws";
 import { useTimeLog } from "../store/timeLog";
 import { useMusic } from "../store/music";
@@ -104,6 +106,14 @@ const isFocused = isAppActive;
  * list without anyone clicking on it. It is also read on every connect.
  */
 export const DIRECTORY_REFRESH_MS = 30_000;
+/** Starts the `requestId` of a history fetched ahead. */
+const AHEAD = "ahead:";
+/** Histories are fetched ahead once the app has been connected this long (opening it comes first)… */
+export const PREFETCH_DELAY_MS = 1500;
+/** …one at a time, this long apart… */
+export const PREFETCH_GAP_MS = 150;
+/** …and an answer that takes longer than this ends it until the next connection. */
+export const PREFETCH_TIMEOUT_MS = 10_000;
 /** Keystrokes send `typing` at most this often… */
 export const TYPING_INTERVAL_MS = 3000;
 /** …and the indicator stays this long after the last one (slightly more than the interval). */
@@ -153,6 +163,24 @@ class ChatController {
   private readonly clipUploads = new Map<string, Promise<void>>();
   /** Calls whose clips stopped being accepted (the call's limit, notes already requested). */
   private readonly clipsRefused = new Set<string>();
+  /** Histories to fetch ahead since the last connection: `due` until it can start. */
+  private readonly prefetch = {
+    due: false,
+    queue: [] as string[],
+    /** `outdated`: a message of it changed since it was asked for, so its page may be older. */
+    current: null as { channelId: string; requestId: string; outdated?: boolean } | null,
+    /** How long the queue has waited for what the user opened. */
+    waited: 0,
+  };
+  private prefetchTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The `lastMessageAt` each history was fetched ahead at: not again until it moves. */
+  private readonly prefetchedAt = new Map<string, number>();
+  /**
+   * Messages only a history fetched ahead has brought, by channel: the page can
+   * win the race against their own `message.new`, which must still count them as
+   * unread (and does, once). Forgotten when the channel is opened.
+   */
+  private readonly unannounced = new Map<string, Set<string>>();
   /** Clips and notes requests not done yet: leaving the page now would lose them. */
   private notesInFlight = 0;
 
@@ -199,6 +227,8 @@ class ChatController {
         // Guests (externals) have their boards, since Phase 55 their private
         // channels, and since Phase 59 those channels' calls: never DM calls.
         const guest = store().me?.role === "guest";
+        this.stopPrefetch();
+        this.prefetch.due = true;
         client.send("channel", { op: "list" });
         client.send("user", { op: "list" });
         // The channel calls going on (Phase 36); after a reconnect, `groupCalls` asks.
@@ -222,9 +252,9 @@ class ChatController {
         this.settleSend(clientId, true);
         outbox.confirmed(clientId);
         const s = store();
-        const known = s.messagesByChannel[message.channelId]?.some(
-          (m) => m.messageId === message.messageId,
-        );
+        const known =
+          s.messagesByChannel[message.channelId]?.some((m) => m.messageId === message.messageId) &&
+          !this.unannounced.get(message.channelId)?.delete(message.messageId);
         s.receiveMessage(message, clientId);
         useNotesHub.getState().upsert(message);
         if (!s.channels.some((c) => c.channelId === message.channelId)) {
@@ -244,8 +274,22 @@ class ChatController {
       client.on("history.page", ({ channelId, thread, items, nextCursor }) => {
         const s = store();
         if (thread) return s.receiveThreadHistory(thread.sk, items, nextCursor);
+        const ahead = channelId === this.prefetch.current?.channelId;
+        if (ahead && this.prefetch.current?.outdated && channelId !== s.activeChannelId) {
+          s.historyFailed(channelId); // It could bring back what was just deleted.
+          return this.prefetchNext(PREFETCH_GAP_MS);
+        }
+        if (ahead && channelId !== s.activeChannelId) {
+          const had = new Set(s.messagesByChannel[channelId]?.map((m) => m.messageId));
+          const fresh = items.map((m) => m.messageId).filter((id) => !had.has(id));
+          this.unannounced.set(channelId, new Set(fresh));
+        }
         s.receiveHistory(channelId, items, nextCursor);
+        // Shown at once when tapped, and still read again then, as always: an event
+        // of a conversation nobody has open may be lost, or overtake its page.
+        if (ahead && channelId !== s.activeChannelId) s.markStale(channelId);
         if (channelId === s.activeChannelId && isFocused()) this.viewed(channelId);
+        if (ahead) this.prefetchNext(PREFETCH_GAP_MS);
       }),
       client.on("message.thread_updated", (event) => store().applyThreadUpdate(event)),
 
@@ -278,6 +322,7 @@ class ChatController {
         store().setReactions(channelId, sk, reactions),
       ),
       client.on("message.updated", (event) => {
+        this.outdatePrefetch(event.channelId);
         const { channelId, sk, text, editedAt, meeting, aiNotes, deletedAt, replyTo } = event;
         if (deletedAt) {
           store().applyTombstone(channelId, sk, deletedAt);
@@ -291,6 +336,7 @@ class ChatController {
       }),
       // Deleted by its author or an admin (Phase 32): gone at once, everywhere.
       client.on("message.deleted", ({ channelId, sk }) => {
+        this.outdatePrefetch(channelId);
         if (this.activeThread === sk) store().showToast("This thread's message was deleted.");
         store().removeMessage(channelId, sk);
         useNotesHub.getState().remove(channelId, sk);
@@ -340,6 +386,7 @@ class ChatController {
         s.setChannels(channels, unread);
         // The server counted from your read mark; what's on screen is read.
         if (s.activeChannelId && isFocused()) s.markRead(s.activeChannelId);
+        this.startPrefetch();
         const pending = this.pendingCreate;
         const created = pending && channels.find((c) => c.type !== "dm" && c.name === pending.name);
         if (pending && created) {
@@ -366,6 +413,11 @@ class ChatController {
       }),
 
       client.on("error", ({ code, message, requestId }) => {
+        // Of a history fetched ahead: nobody asked for it, however late it comes.
+        if (requestId?.startsWith(AHEAD)) {
+          if (requestId === this.prefetch.current?.requestId) this.prefetchFailed();
+          return;
+        }
         const text = ERROR_TEXT[code] ?? message ?? "Unknown error.";
         // Phase 83: an error tied to a message being sent (WhatsApp refused it):
         // that message is marked as not sent now, not after the send's timeout.
@@ -534,6 +586,7 @@ class ChatController {
           return;
         }
         client.ping({ active });
+        if (active) this.startPrefetch();
         // Back in front: re-read the directory in the background (the DM list
         // follows it), so names changed and accounts deleted elsewhere show here.
         if (active && Date.now() - this.usersFetchedAt > DIRECTORY_REFRESH_MS) {
@@ -548,6 +601,10 @@ class ChatController {
   }
 
   stop(): void {
+    this.stopPrefetch();
+    this.prefetch.due = false;
+    this.prefetchedAt.clear();
+    this.unannounced.clear();
     // Hang up while the socket can still tell the other side.
     calls.detach();
     groupCalls.detach();
@@ -578,7 +635,7 @@ class ChatController {
   }
 
   /** Requests the newest page (`initial`) or the next older one (`older`). */
-  loadHistory(channelId: string, kind: "initial" | "older"): void {
+  loadHistory(channelId: string, kind: "initial" | "older", requestId?: string): void {
     const s = useChat.getState();
     if (!this.client || s.historyRequests[channelId]) return;
     // A DM that isn't in the list yet has no history to ask for: the server
@@ -591,7 +648,98 @@ class ChatController {
     // only arrives with a fresh first page, which `initial` fetches.
     if (kind === "older" && (!cursor || cursor === "stale")) return;
     s.historyRequested(channelId, kind);
-    this.client.send("history", cursor ? { channelId, cursor } : { channelId });
+    this.client.send("history", {
+      channelId,
+      ...(cursor && { cursor }),
+      ...(requestId && { requestId }),
+    });
+  }
+
+  /**
+   * After each connection, the newest page of the conversations likeliest to be
+   * opened next (`channelsToPrefetch`), so tapping one shows it at once. Only
+   * what's missing or behind, a handful, one request at a time, and never ahead
+   * of anything the user asked for. It only fills the store: nothing is marked
+   * read, counted or notified. Not when the phone is saving data, nor in the
+   * background (it starts when the app comes back to the front).
+   */
+  private startPrefetch(): void {
+    if (!this.prefetch.due || !useChat.getState().channelsLoaded || !isFocused()) return;
+    const { connection } = navigator as Navigator & { connection?: { saveData?: boolean } };
+    if (connection?.saveData) return;
+    this.prefetch.due = false;
+    clearTimeout(this.prefetchTimer);
+    this.prefetchTimer = setTimeout(() => {
+      const s = useChat.getState();
+      if (!s.me) return;
+      this.prefetch.queue = channelsToPrefetch(
+        s,
+        loadRecents(s.me.userId).map((r) => r.channelId),
+        (c) => this.needsHistory(c.channelId),
+      );
+      this.prefetch.waited = 0;
+      this.prefetchNext(0);
+    }, PREFETCH_DELAY_MS);
+  }
+
+  /** Whether `channelId`'s newest messages aren't all here (as far as its `lastMessageAt` tells). */
+  private needsHistory(channelId: string): boolean {
+    const s = useChat.getState();
+    const at = s.channels.find((c) => c.channelId === channelId)?.lastMessageAt;
+    if (at === undefined || channelId === s.activeChannelId) return false;
+    if (!(channelId in s.cursors)) return true;
+    if (!s.stale[channelId] || this.prefetchedAt.get(channelId) === at) return false;
+    const newest = s.messagesByChannel[channelId]?.filter((m) => !m.status).at(-1);
+    return !newest || newest.createdAt < at;
+  }
+
+  private prefetchNext(afterMs: number): void {
+    clearTimeout(this.prefetchTimer);
+    this.prefetch.current = null;
+    if (this.prefetch.queue.length === 0) return;
+    this.prefetchTimer = setTimeout(() => {
+      const s = useChat.getState();
+      if (this.client?.status !== "open") return;
+      // Something the user opened is on its way: that first.
+      if (Object.values(s.historyRequests).some(Boolean)) {
+        this.prefetch.waited += PREFETCH_GAP_MS;
+        // Never answered (it failed): no point in looking until the next connection.
+        if (this.prefetch.waited > PREFETCH_TIMEOUT_MS) return this.stopPrefetch();
+        return this.prefetchNext(PREFETCH_GAP_MS);
+      }
+      const channelId = this.prefetch.queue.shift()!;
+      if (!this.needsHistory(channelId)) return this.prefetchNext(0);
+      const at = s.channels.find((c) => c.channelId === channelId)?.lastMessageAt;
+      if (at !== undefined) this.prefetchedAt.set(channelId, at);
+      const requestId = AHEAD + crypto.randomUUID();
+      this.prefetch.current = { channelId, requestId };
+      this.loadHistory(channelId, "initial", requestId);
+      this.prefetchTimer = setTimeout(() => this.prefetchFailed(), PREFETCH_TIMEOUT_MS);
+    }, afterMs);
+  }
+
+  /**
+   * A history fetched ahead was refused or never came: nobody asked for it, so
+   * nothing is said, and the rest waits for the next connection. If its
+   * conversation was opened meanwhile, it's asked for as usual.
+   */
+  private prefetchFailed(): void {
+    const channelId = this.prefetch.current?.channelId;
+    this.stopPrefetch();
+    if (!channelId) return;
+    useChat.getState().historyFailed(channelId);
+    if (useChat.getState().activeChannelId === channelId) this.loadHistory(channelId, "initial");
+  }
+
+  private outdatePrefetch(channelId: string): void {
+    const { current } = this.prefetch;
+    if (current?.channelId === channelId) current.outdated = true;
+  }
+
+  private stopPrefetch(): void {
+    clearTimeout(this.prefetchTimer);
+    this.prefetch.queue = [];
+    this.prefetch.current = null;
   }
 
   /** The thread the user is looking at (its replies count as seen on arrival). */
@@ -997,6 +1145,7 @@ class ChatController {
    */
   viewed(channelId: string): void {
     const s = useChat.getState();
+    this.unannounced.delete(channelId);
     s.markRead(channelId);
     // The bell follows the badge: this conversation's alerts are read too.
     useNotifications.getState().markChannelRead(channelId);

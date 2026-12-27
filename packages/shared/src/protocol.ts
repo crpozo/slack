@@ -699,6 +699,8 @@ export const HistoryActionSchema = /* @__PURE__ */ schema(() =>
     thread: z
       .object({ messageId: z.string().min(1).max(64), sk: z.string().min(1).max(128) })
       .optional(),
+    /** Echoed in the error, if any: tells a history fetched ahead from one someone opened. */
+    requestId: z.string().min(1).max(64).optional(),
   }),
 );
 
