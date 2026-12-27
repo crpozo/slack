@@ -9,6 +9,7 @@ import {
   signOut as amplifySignOut,
   updatePassword,
 } from "aws-amplify/auth";
+import { loadSessionSnapshot } from "./session";
 
 export interface SessionUser {
   userId: string;
@@ -31,18 +32,27 @@ export function configureAuth(userPoolId: string, userPoolClientId: string): voi
   });
 }
 
-/** Current user from the id token (Amplify refreshes it transparently), or `null`. */
+/** The user in the id token (Amplify refreshes it transparently), or `null` without a session. */
+async function userFromToken(): Promise<SessionUser | null> {
+  const payload = (await fetchAuthSession()).tokens?.idToken?.payload;
+  if (!payload?.sub || typeof payload.email !== "string") return null;
+  return {
+    userId: payload.sub,
+    email: payload.email,
+    role: roleFromGroups(payload["cognito:groups"]),
+  };
+}
+
+/**
+ * Who is signed in when the app opens, or `null`. An expired token that can't be
+ * refreshed because there is no connection says nothing about the session: the last
+ * person stays, and the WebSocket signs them out if Cognito says so once back online.
+ */
 export async function getCurrentUser(): Promise<SessionUser | null> {
   try {
-    const payload = (await fetchAuthSession()).tokens?.idToken?.payload;
-    if (!payload?.sub || typeof payload.email !== "string") return null;
-    return {
-      userId: payload.sub,
-      email: payload.email,
-      role: roleFromGroups(payload["cognito:groups"]),
-    };
-  } catch {
-    return null;
+    return await userFromToken();
+  } catch (err) {
+    return err instanceof Error && err.name === "NetworkError" ? loadSessionSnapshot() : null;
   }
 }
 
@@ -232,7 +242,8 @@ export async function changePassword(current: string, next: string): Promise<voi
 }
 
 async function sessionUser(): Promise<SessionUser> {
-  const user = await getCurrentUser();
+  // Never the remembered person here: someone else may be signing in.
+  const user = await userFromToken().catch(() => null);
   if (!user) throw new Error("Couldn't read your session. Please try again.");
   return user;
 }

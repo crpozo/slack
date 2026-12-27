@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const amplify = vi.hoisted(() => ({
   signIn: vi.fn(),
@@ -17,11 +17,13 @@ import {
   ChallengeExpiredError,
   changePassword,
   confirmPasswordReset,
+  getCurrentUser,
   passwordProblem,
   requestPasswordReset,
   setNewPassword,
   signIn,
 } from "./auth";
+import { saveSessionSnapshot } from "./session";
 
 const named = (name: string, message = "") => Object.assign(new Error(message), { name });
 
@@ -29,6 +31,41 @@ beforeEach(() => {
   Object.values(amplify).forEach((fn) => fn.mockReset());
   amplify.fetchAuthSession.mockResolvedValue({
     tokens: { idToken: { payload: { sub: "u1", email: "ana@x.ec" } } },
+  });
+});
+
+describe("getCurrentUser", () => {
+  const last = { userId: "u9", email: "eva@x.ec", role: "member" as const };
+  beforeEach(() => {
+    const stored = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => stored.set(key, value),
+    });
+    saveSessionSnapshot(last);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("reads the person in the token", async () => {
+    expect(await getCurrentUser()).toMatchObject({ userId: "u1", email: "ana@x.ec" });
+  });
+
+  it("keeps the last person when the token can't be refreshed without a connection", async () => {
+    amplify.fetchAuthSession.mockRejectedValue(named("NetworkError"));
+    expect(await getCurrentUser()).toEqual(last);
+  });
+
+  it("is nobody when the session is over, or on any other error", async () => {
+    amplify.fetchAuthSession.mockResolvedValue({});
+    expect(await getCurrentUser()).toBeNull();
+    amplify.fetchAuthSession.mockRejectedValue(named("UserNotFoundException"));
+    expect(await getCurrentUser()).toBeNull();
+  });
+
+  it("never passes the last person off as the one signing in", async () => {
+    amplify.signIn.mockResolvedValue({ isSignedIn: true });
+    amplify.fetchAuthSession.mockRejectedValue(named("NetworkError"));
+    await expect(signIn("ana@x.ec", "good password")).rejects.toThrow(/Couldn't read your session/);
   });
 });
 
