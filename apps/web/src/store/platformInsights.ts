@@ -7,6 +7,7 @@ import {
 } from "@mindfultech/shared";
 import { create } from "zustand";
 import { request } from "../lib/tasksApi";
+import { useChat } from "./index";
 
 // ---------------------------------------------------------------------------
 // Platform Insights (Phase 64): only its owners see the section. Whether this
@@ -97,4 +98,12 @@ export const usePlatformInsights = create<PlatformInsightsState>((set, get) => {
       }
     },
   };
+});
+
+// Signing out (or someone else signing in on this tab) forgets it: the report is
+// its owners' only, and whether the next person is one is asked again.
+useChat.subscribe((s, before) => {
+  if (before.me && s.me?.userId !== before.me.userId) {
+    usePlatformInsights.setState(usePlatformInsights.getInitialState(), true);
+  }
 });
