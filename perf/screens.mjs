@@ -6,7 +6,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { start } from "./server.mjs";
+import { NET, start } from "./server.mjs";
 
 const [dist, runsArg = "3", only = ""] = process.argv.slice(2);
 const RUNS = Number(runsArg);
@@ -103,6 +103,8 @@ const SCREENS = {
   calendario: { path: "/app/calendar", ready: says("Reunión 20") },
   "notas de IA": { path: "/app/notes", ready: has("[data-hub-note]") },
   noticias: { path: "/app/news", ready: has("[data-news-card]") },
+  // Las abrió hace 3 horas; ahora el servidor vuelve a leer los 23 feeds (4 a 5 s medidos de verdad).
+  "noticias otro día": { path: "/app/news", ready: has("[data-news-card]"), alone: true },
   habilidades: { path: "/app/skills", ready: has("[data-skill-card]") },
   // La segunda vez el Vault sigue abierto (15 minutos) y enseña la lista.
   Vault: { path: "/app/vault", ready: `${has("[data-pin-input]")} || ${has("[data-vault-row]")}` },
@@ -171,6 +173,14 @@ async function open(path, clearCache = false) {
 }
 
 const server = await start(dist, PORT);
+const FEEDS_MS = 4300;
+let slowFeeds = false;
+// El servidor apunta la petición y acto seguido espera NET.api: aquí se decide cuánto.
+const apiMs = NET.api;
+server.stats.requests.push = function (r) {
+  NET.api = slowFeeds && r.path === "/api/news" ? FEEDS_MS : apiMs;
+  return Array.prototype.push.call(this, r);
+};
 const results = {};
 const put = (screen, metric, value) =>
   ((results[screen] ??= {})[metric] ??= []).push(Math.round(value));
@@ -222,13 +232,24 @@ async function measure(page, name, turn) {
 }
 
 async function session(names) {
-  const page = await open("/app", true);
+  const later = names[0] === "noticias otro día";
+  if (later) {
+    process.env.NEWS_HOURS = "3";
+    const before = await open("/app/news", true);
+    await before.until(SCREENS[names[0]].ready);
+    await wait(500);
+    await before.close();
+    process.env.NEWS_HOURS = "0";
+  }
+  slowFeeds = later;
+  const page = await open("/app", !later);
   await page.until(`document.querySelector("main") && ${HOME}`);
   await page.until(`!!document.querySelector('[aria-label*="unread"]')`);
   await wait(300);
-  for (const turn of ["1ª", "2ª"]) for (const name of names) await measure(page, name, turn);
+  for (const turn of later ? ["1ª"] : ["1ª", "2ª"]) for (const name of names) await measure(page, name, turn);
   if (page.errors.length) console.error(page.errors.join("\n"));
   await page.close();
+  slowFeeds = false;
 }
 
 try {

@@ -244,7 +244,8 @@ function api(path) {
       articles: many(40, story),
       sources: many(20, (i) => ({ name: `Fuente ${i}`, connected: true, stories: 2 })),
       source: "Fuente 0, Fuente 1",
-      fetchedAt: now,
+      // Horas que tenía la lista (perf/screens.mjs: la que el navegador guardó otro día).
+      fetchedAt: now - Number(process.env.NEWS_HOURS ?? 0) * 3_600_000,
     };
   if (path === "/news/insights")
     return {
