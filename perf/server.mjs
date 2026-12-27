@@ -2,10 +2,10 @@
 // No toca nada real. Uso: node perf/server.mjs <carpeta dist> <puerto>
 // Los retardos imitan un móvil en 4G (ver NET). El puerto+1 hace de fonts.googleapis.com.
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
-import { extname, join } from "node:path";
+import { extname, join, relative } from "node:path";
 import { brotliCompressSync, constants } from "node:zlib";
 
 const require = createRequire(import.meta.url);
@@ -536,11 +536,21 @@ const MIME = {
 };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** Los ficheros de `dist`, por su URL: solo se sirve lo que está en esta lista. */
+const filesOf = (dist) =>
+  new Map(
+    readdirSync(dist, { recursive: true, withFileTypes: true })
+      .filter((f) => f.isFile())
+      .map((f) => join(f.parentPath, f.name))
+      .map((file) => [`/${relative(dist, file).replaceAll("\\", "/")}`, file]),
+  );
+
 export function start(dist, port, stats = { requests: [] }) {
   const cache = new Map();
+  let files = filesOf(dist);
   const load = (path) => {
     if (cache.has(path)) return cache.get(path);
-    let body = readFileSync(join(dist, path));
+    let body = readFileSync(files.get(path));
     if (path === "/index.html") {
       body = Buffer.from(
         body
@@ -555,7 +565,7 @@ export function start(dist, port, stats = { requests: [] }) {
         ? brotliCompressSync(body, { params: { [constants.BROTLI_PARAM_QUALITY]: 5 } })
         : body,
       br: text,
-      etag: `"${createHash("sha1").update(body).digest("hex")}"`,
+      etag: `"${createHash("sha256").update(body).digest("hex")}"`,
     };
     cache.set(path, entry);
     return entry;
@@ -583,14 +593,9 @@ export function start(dist, port, stats = { requests: [] }) {
       cache.set(path, {
         body: config,
         br: false,
-        etag: `"${createHash("sha1").update(config).digest("hex")}"`,
+        etag: `"${createHash("sha256").update(config).digest("hex")}"`,
       });
-    } else if (
-      path === "/" ||
-      !existsSync(join(dist, path)) ||
-      !statSync(join(dist, path)).isFile()
-    )
-      file = "/index.html";
+    } else if (!files.has(path)) file = "/index.html";
     const immutable = !["/index.html", "/config.json", "/sw.js", "/manifest.webmanifest"].includes(
       file,
     );
@@ -694,7 +699,7 @@ export function start(dist, port, stats = { requests: [] }) {
         resolve({
           stats,
           setDist: (d) => {
-            dist = d;
+            files = filesOf(d);
             cache.clear();
           },
           close: () => {

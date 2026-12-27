@@ -11,7 +11,7 @@
 import { execFileSync, fork } from "node:child_process";
 import { generateKeyPairSync, sign } from "node:crypto";
 import dns from "node:dns";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:https";
 import { createRequire } from "node:module";
 import net from "node:net";
@@ -421,7 +421,12 @@ if (cutTest) {
 if (tls) {
   const openssl =
     "req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=perf -keyout k.pem -out c.pem";
-  execFileSync("openssl", openssl.split(" "), {
+  const exe = [
+    process.env.OPENSSL_EXE,
+    "C:/Program Files/Git/usr/bin/openssl.exe",
+    "/usr/bin/openssl",
+  ].find((p) => p && existsSync(p));
+  execFileSync(exe, openssl.split(" "), {
     cwd: out,
     stdio: "ignore",
     env: { ...process.env, MSYS_NO_PATHCONV: "1" },
