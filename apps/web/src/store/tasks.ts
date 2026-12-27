@@ -82,7 +82,57 @@ function omitKey<T>(record: Record<string, T>, key: string): Record<string, T> {
 const message = (err: unknown, fallback: string) =>
   err instanceof Error && err.message ? err.message : fallback;
 
+/** The board the Task Manager opened by itself last time (the first of the list): only its id. */
+const FIRST_BOARD_KEY = "slack.tasks.firstBoard";
+/** How long tasks asked for ahead wait for their board to open (they're asked for again after that). */
+const AHEAD_MS = 5_000;
+
+function rememberFirstBoard(boardId: string | undefined): void {
+  try {
+    if (boardId) localStorage.setItem(FIRST_BOARD_KEY, boardId);
+    else localStorage.removeItem(FIRST_BOARD_KEY);
+  } catch {
+    // Not remembered: the first board's tasks are asked for once the boards arrive.
+  }
+}
+
+/** The board about to be on screen: the one in the address, or the one that opened last time. */
+function boardAhead(): string | null {
+  const route = /^\/app\/tasks(?:\/([^/]*))?\/?$/.exec(globalThis.location?.pathname ?? "");
+  if (!route) return null;
+  try {
+    return route[1] ? decodeURIComponent(route[1]) : localStorage.getItem(FIRST_BOARD_KEY);
+  } catch {
+    return null;
+  }
+}
+
 export function createTasksStore(api: TasksApi = tasksApi) {
+  /**
+   * The tasks of the board about to open, asked for together with the list of
+   * boards instead of after it. Used once, by the board's own `loadTasks`; the
+   * server decides who may read them, as always. Dropped if anything on that
+   * board changes meanwhile, so it never shows less than asking again would.
+   */
+  let ahead: { boardId: string; tasks: Promise<Task[]>; until: number } | null = null;
+  const forgetAhead = (boardId: string) => {
+    if (ahead?.boardId === boardId) ahead = null;
+  };
+  const askAhead = () => {
+    const boardId = boardAhead();
+    if (!boardId) return;
+    const tasks = api.listTasks(boardId);
+    tasks.catch(() => {}); // Not theirs any more, or no network: `loadTasks` asks, and says so.
+    ahead = { boardId, tasks, until: Infinity };
+  };
+  const listTasks = (boardId: string): Promise<Task[]> => {
+    const early = ahead;
+    if (early?.boardId !== boardId) return api.listTasks(boardId);
+    ahead = null;
+    if (Date.now() > early.until) return api.listTasks(boardId);
+    return early.tasks.catch(() => api.listTasks(boardId));
+  };
+
   return create<TasksState>((set, get) => {
     /** Replaces one task everywhere it appears. */
     const patchTask = (taskId: string, patch: TaskPatch) =>
@@ -102,10 +152,14 @@ export function createTasksStore(api: TasksApi = tasksApi) {
       error: null,
 
       async loadBoards() {
+        if (!get().boardsLoaded && !ahead) askAhead();
         try {
           const boards = await api.listBoards();
+          if (ahead) ahead.until = Date.now() + AHEAD_MS;
+          rememberFirstBoard(boards[0]?.boardId);
           set({ boards, boardsLoaded: true });
         } catch (err) {
+          ahead = null;
           set({ boardsLoaded: true, error: message(err, "Couldn't load your boards.") });
         }
       },
@@ -113,7 +167,7 @@ export function createTasksStore(api: TasksApi = tasksApi) {
       async loadTasks(boardId) {
         set({ loadingBoard: boardId });
         try {
-          const tasks = await api.listTasks(boardId);
+          const tasks = await listTasks(boardId);
           set((s) => ({ tasksByBoard: { ...s.tasksByBoard, [boardId]: tasks } }));
         } catch (err) {
           set({ error: message(err, "Couldn't load this board.") });
@@ -185,6 +239,7 @@ export function createTasksStore(api: TasksApi = tasksApi) {
       },
 
       async createTask(boardId, input) {
+        forgetAhead(boardId);
         const now = Date.now();
         const tempId = `pending_${crypto.randomUUID()}`;
         const optimistic: Task = {
@@ -311,6 +366,7 @@ export function createTasksStore(api: TasksApi = tasksApi) {
           set((s) => ({ boards: nextBoards(s.boards, event.board, myUserId) }));
           return;
         }
+        forgetAhead(event.boardId);
         if (event.type === "board.deleted") {
           set((s) => ({
             boards: s.boards.filter((b) => b.boardId !== event.boardId),
@@ -335,8 +391,11 @@ export function createTasksStore(api: TasksApi = tasksApi) {
       },
 
       clearError: () => set({ error: null }),
-      reset: () =>
-        set({ boards: [], boardsLoaded: false, tasksByBoard: {}, loadingBoard: null, error: null }),
+      reset: () => {
+        ahead = null;
+        rememberFirstBoard(undefined);
+        set({ boards: [], boardsLoaded: false, tasksByBoard: {}, loadingBoard: null, error: null });
+      },
     };
   });
 }
