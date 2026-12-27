@@ -13,7 +13,17 @@ import { reply } from "./response";
 export type LiveConnection = Pick<
   ConnectionItem,
   "connectionId" | "userId" | "activeAt" | "role" | "external" | "callScope"
->;
+> &
+  Partial<Pick<ConnectionItem, "connectedAt">>;
+
+/**
+ * API Gateway also answers 410 for a connection whose `$connect` hasn't
+ * returned yet, and its row is written before that. A row this new isn't
+ * stale: deleting it would leave that person connected and receiving nothing.
+ * Longer than `$connect` can take (its Lambda times out at 10 s); a socket
+ * that really closed meanwhile has its row deleted by `$disconnect`.
+ */
+const CONNECTING_MS = 15_000;
 
 /**
  * All rows of `connections` (≤ a handful at this scale, so a Scan is fine).
@@ -26,7 +36,8 @@ export async function listConnections(consistent = false): Promise<LiveConnectio
     {
       TableName: tables.connections,
       // `role` and `external` are DynamoDB reserved words: always through names.
-      ProjectionExpression: "connectionId, userId, activeAt, #role, #external, callScope",
+      ProjectionExpression:
+        "connectionId, userId, connectedAt, activeAt, #role, #external, callScope",
       ExpressionAttributeNames: { "#role": "role", "#external": "external" },
       ...(consistent && { ConsistentRead: true }),
     },
@@ -40,7 +51,7 @@ export async function listConnections(consistent = false): Promise<LiveConnectio
 /**
  * Sends each of `connections` the event built for it by `eventFor` (return
  * `null` to skip one). Connections that answer 410 Gone are deleted from
- * `connections`.
+ * `connections`, unless they may still be connecting (`CONNECTING_MS`).
  * @returns how many connections the event reached.
  */
 export async function deliver(
@@ -62,7 +73,7 @@ export async function deliver(
           ? { ...built, message: withoutVaultCard(built.message) }
           : built;
       const delivered = await reply(connection.connectionId, event);
-      if (!delivered) {
+      if (!delivered && Date.now() - (connection.connectedAt ?? 0) >= CONNECTING_MS) {
         await ddb.send(
           new DeleteCommand({
             TableName: tables.connections,
