@@ -219,6 +219,7 @@ if (SAVE_APP) {
 // The page asks for the saved version to be brought up to date (lib/updates.ts):
 // right after opening, and (`fresh`) when its Reload button is pressed.
 self.addEventListener("message", (event) => {
+  if (event.origin && event.origin !== self.location.origin) return;
   if (event.data?.type !== "app.sync") return;
   const reply = (result) => event.ports[0]?.postMessage(result);
   if (!SAVE_APP) return reply("off");

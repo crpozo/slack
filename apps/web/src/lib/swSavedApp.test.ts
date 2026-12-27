@@ -228,6 +228,17 @@ describe("the app saved by the service worker", () => {
   });
 });
 
+it("ignores messages from another origin", () => {
+  const postMessage = vi.fn();
+  worker().listeners.message!({
+    origin: "https://evil.test",
+    data: { type: "app.sync", fresh: true },
+    ports: [{ postMessage }],
+    waitUntil: () => expect.unreachable(),
+  });
+  expect(postMessage).not.toHaveBeenCalled();
+});
+
 it("saves nothing when the page isn't a build (`pnpm dev`)", async () => {
   const sw = worker();
   sw.files["/index.html"] = `<script type="module" src="/src/main.tsx"></script>`;
