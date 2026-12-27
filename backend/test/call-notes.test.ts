@@ -382,6 +382,36 @@ describe("GET /notes (AI Notes hub)", () => {
     expect(ddbMock.commandCalls(BatchGetCommand)).toHaveLength(1); // nothing to fetch
   });
 
+  it("checks every channel once, all at the same time, keeping the order", async () => {
+    const ids = ["ch_a", "ch_b", "ch_c", "ch_a"];
+    ddbMock.on(QueryCommand, { TableName: NOTES_TABLE }).resolves({
+      Items: ids.map((channelId, i) => ({
+        userId: ALICE.userId,
+        sk: `${9 - i}#x`,
+        channelId,
+        callId: `${i}`,
+        endedAt: 9 - i,
+      })),
+    });
+    ddbMock.on(BatchGetCommand).resolves({
+      Responses: { [MESSAGES]: ids.map((id, i) => card(id, `${9 - i}#x`)) },
+    });
+    let reading = 0;
+    let most = 0;
+    ddbMock.on(GetCommand, { TableName: "slack-test-channels" }).callsFake(async ({ Key }) => {
+      most = Math.max(most, ++reading);
+      await new Promise((r) => setTimeout(r, 10));
+      reading--;
+      // Alice left ch_b.
+      const members = Key.channelId === "ch_b" ? [BOB.userId] : [ALICE.userId, BOB.userId];
+      return { Item: { channelId: Key.channelId, type: "private", members, name: "p" } };
+    });
+    const { body } = await list();
+    expect(body.notes.map((m: { sk: string }) => m.sk)).toEqual(["9#x", "7#x", "6#x"]);
+    expect(ddbMock.commandCalls(GetCommand, { TableName: "slack-test-channels" })).toHaveLength(3);
+    expect(most).toBe(3);
+  });
+
   it("skips pointers whose card is gone, isn't a notes card, or whose channel you left", async () => {
     ddbMock.on(QueryCommand, { TableName: NOTES_TABLE }).resolves({
       Items: [

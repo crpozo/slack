@@ -362,6 +362,10 @@ async function listNotes(event: HttpEvent, caller: HttpCaller): Promise<HttpResu
     }
     return (await channels.get(channelId)!) !== null;
   };
+  // Each conversation is checked once, all at the same time.
+  const isCard = (p: MeetingNoteIndexItem) =>
+    byKey.get(`${p.channelId}|${p.sk}`)?.kind === "ai_notes";
+  await Promise.all(pointers.filter(isCard).map((p) => mayRead(p.channelId)));
   const notes: Message[] = [];
   for (const pointer of pointers) {
     const card = byKey.get(`${pointer.channelId}|${pointer.sk}`);
