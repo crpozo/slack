@@ -1,4 +1,5 @@
 import * as z from "zod";
+import { schema } from "./schema";
 import type { AiNotes } from "./callNotes";
 import { compareIds, GENERAL_CHANNEL_ID } from "./ids";
 import type { Role } from "./roles";
@@ -91,27 +92,29 @@ export type ClientActionName = (typeof CLIENT_ACTIONS)[number];
 // Domain models
 // ---------------------------------------------------------------------------
 
-const channelId = z.string().min(1).max(256);
-const requestId = z.string().min(1).max(64);
+const channelId = /* @__PURE__ */ schema(() => z.string().min(1).max(256));
+const requestId = /* @__PURE__ */ schema(() => z.string().min(1).max(64));
 
-export const AttachmentSchema = z.object({
-  key: z.string().min(1).max(1024),
-  name: z.string().min(1).max(255),
-  size: z.number().int().positive().max(MAX_ATTACHMENT_SIZE),
-  contentType: z.string().min(1).max(255),
-  /** Voice messages: length in milliseconds, shown before the audio loads. */
-  durationMs: z
-    .number()
-    .int()
-    .positive()
-    .max(60 * 60 * 1000)
-    .optional(),
-  /** Images: a downscaled copy (≤ `THUMBNAIL_MAX_SIDE`) uploaded next to the original. */
-  thumbKey: z.string().min(1).max(1024).optional(),
-  /** Images: pixel size of what the list shows (the thumbnail when there is one), for layout. */
-  width: z.number().int().positive().max(MAX_IMAGE_DIMENSION).optional(),
-  height: z.number().int().positive().max(MAX_IMAGE_DIMENSION).optional(),
-});
+export const AttachmentSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    key: z.string().min(1).max(1024),
+    name: z.string().min(1).max(255),
+    size: z.number().int().positive().max(MAX_ATTACHMENT_SIZE),
+    contentType: z.string().min(1).max(255),
+    /** Voice messages: length in milliseconds, shown before the audio loads. */
+    durationMs: z
+      .number()
+      .int()
+      .positive()
+      .max(60 * 60 * 1000)
+      .optional(),
+    /** Images: a downscaled copy (≤ `THUMBNAIL_MAX_SIDE`) uploaded next to the original. */
+    thumbKey: z.string().min(1).max(1024).optional(),
+    /** Images: pixel size of what the list shows (the thumbnail when there is one), for layout. */
+    width: z.number().int().positive().max(MAX_IMAGE_DIMENSION).optional(),
+    height: z.number().int().positive().max(MAX_IMAGE_DIMENSION).optional(),
+  }),
+);
 /**
  * An attachment as stored and sent by clients, plus the signed download URLs
  * the server attaches to image, audio and video attachments on the way out
@@ -664,287 +667,334 @@ export function canArchiveChannel(
 // Client → server actions
 // ---------------------------------------------------------------------------
 
-export const MessageActionSchema = z.object({
-  action: z.literal("message"),
-  channelId,
-  text: z
-    .string()
-    .max(MAX_TEXT_LENGTH)
-    .refine((t) => !textTooLong(t), "text is too long"),
-  attachments: z.array(AttachmentSchema).max(MAX_ATTACHMENTS_PER_MESSAGE).optional(),
-  clientId: z.string().min(1).max(64),
-  /** A secret (text only): stored with a 24-hour TTL and shown masked. */
-  isSecret: z.boolean().optional(),
-  /** Answers this message of the same channel (the server copies a snapshot of it). */
-  replyTo: z
-    .object({ messageId: z.string().min(1).max(64), sk: z.string().min(1).max(128) })
-    .optional(),
-  /** A reply in the thread of this top-level message of the same channel. */
-  thread: z
-    .object({ messageId: z.string().min(1).max(64), sk: z.string().min(1).max(128) })
-    .optional(),
-});
+export const MessageActionSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    action: z.literal("message"),
+    channelId,
+    text: z
+      .string()
+      .max(MAX_TEXT_LENGTH)
+      .refine((t) => !textTooLong(t), "text is too long"),
+    attachments: z.array(AttachmentSchema).max(MAX_ATTACHMENTS_PER_MESSAGE).optional(),
+    clientId: z.string().min(1).max(64),
+    /** A secret (text only): stored with a 24-hour TTL and shown masked. */
+    isSecret: z.boolean().optional(),
+    /** Answers this message of the same channel (the server copies a snapshot of it). */
+    replyTo: z
+      .object({ messageId: z.string().min(1).max(64), sk: z.string().min(1).max(128) })
+      .optional(),
+    /** A reply in the thread of this top-level message of the same channel. */
+    thread: z
+      .object({ messageId: z.string().min(1).max(64), sk: z.string().min(1).max(128) })
+      .optional(),
+  }),
+);
 
-export const HistoryActionSchema = z.object({
-  action: z.literal("history"),
-  channelId,
-  cursor: z.string().min(1).max(2048).optional(),
-  /** The replies of this message (oldest first) instead of the channel's messages. */
-  thread: z
-    .object({ messageId: z.string().min(1).max(64), sk: z.string().min(1).max(128) })
-    .optional(),
-});
+export const HistoryActionSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    action: z.literal("history"),
+    channelId,
+    cursor: z.string().min(1).max(2048).optional(),
+    /** The replies of this message (oldest first) instead of the channel's messages. */
+    thread: z
+      .object({ messageId: z.string().min(1).max(64), sk: z.string().min(1).max(128) })
+      .optional(),
+  }),
+);
 
-export const ChannelListActionSchema = z.object({
-  action: z.literal("channel"),
-  op: z.literal("list"),
-});
+export const ChannelListActionSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    action: z.literal("channel"),
+    op: z.literal("list"),
+  }),
+);
 
 /** Trimmed, 1–40 chars, no control characters, and must yield a non-empty slug. */
-export const ChannelNameSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .max(MAX_CHANNEL_NAME_LENGTH)
-  .refine((v) => !/\p{Cc}/u.test(v), "channel name cannot contain control characters")
-  .refine(
-    (v) => slugifyChannelName(v).length > 0,
-    "channel name needs at least one letter or number",
-  );
+export const ChannelNameSchema = /* @__PURE__ */ schema(() =>
+  z
+    .string()
+    .trim()
+    .min(1)
+    .max(MAX_CHANNEL_NAME_LENGTH)
+    .refine((v) => !/\p{Cc}/u.test(v), "channel name cannot contain control characters")
+    .refine(
+      (v) => slugifyChannelName(v).length > 0,
+      "channel name needs at least one letter or number",
+    ),
+);
 
 /**
  * The board of a project channel: link one the caller can see, or have the
  * server create one named after the channel (in the same transaction as the
  * channel, so neither exists without the other).
  */
-export const ProjectBoardSchema = z.discriminatedUnion("mode", [
-  z.object({ mode: z.literal("link"), boardId: z.string().min(1).max(128) }),
-  z.object({ mode: z.literal("create") }),
-]);
+export const ProjectBoardSchema = /* @__PURE__ */ schema(() =>
+  z.discriminatedUnion("mode", [
+    z.object({ mode: z.literal("link"), boardId: z.string().min(1).max(128) }),
+    z.object({ mode: z.literal("create") }),
+  ]),
+);
 export type ProjectBoard = z.infer<typeof ProjectBoardSchema>;
 
-export const ChannelCreateActionSchema = z.object({
-  action: z.literal("channel"),
-  op: z.literal("create"),
-  /** Human-readable; the server derives the unique slug from it. */
-  name: ChannelNameSchema,
-  /** Defaults to `private`: only the creator (and later invitees) can see it. */
-  visibility: z.enum(["public", "private"]).default("private"),
-  /** Marks the channel as a project; `board` says which board (required then). */
-  isProject: z.boolean().default(false),
-  board: ProjectBoardSchema.optional(),
-  /** Echoed in the creator's `channel.created`, or in the error if it fails. */
-  requestId: z.string().min(1).max(64).optional(),
-});
+export const ChannelCreateActionSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    action: z.literal("channel"),
+    op: z.literal("create"),
+    /** Human-readable; the server derives the unique slug from it. */
+    name: ChannelNameSchema,
+    /** Defaults to `private`: only the creator (and later invitees) can see it. */
+    visibility: z.enum(["public", "private"]).default("private"),
+    /** Marks the channel as a project; `board` says which board (required then). */
+    isProject: z.boolean().default(false),
+    board: ProjectBoardSchema.optional(),
+    /** Echoed in the creator's `channel.created`, or in the error if it fails. */
+    requestId: z.string().min(1).max(64).optional(),
+  }),
+);
 
-export const ChannelDmActionSchema = z.object({
-  action: z.literal("channel"),
-  op: z.literal("dm"),
-  withUserId: z.string().min(1).max(128),
-  /**
-   * Echoed on the reply (`channel.dm_opened`, or an `error` such as
-   * USER_NOT_FOUND when the person's account is gone), so the client can
-   * settle the open instead of waiting on a conversation that never comes.
-   */
-  requestId: z.string().min(1).max(64).optional(),
-});
+export const ChannelDmActionSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    action: z.literal("channel"),
+    op: z.literal("dm"),
+    withUserId: z.string().min(1).max(128),
+    /**
+     * Echoed on the reply (`channel.dm_opened`, or an `error` such as
+     * USER_NOT_FOUND when the person's account is gone), so the client can
+     * settle the open instead of waiting on a conversation that never comes.
+     */
+    requestId: z.string().min(1).max(64).optional(),
+  }),
+);
 
 /** Cognito `sub`s; `_` is excluded because DM ids are `dm_<a>_<b>`. */
-export const UserIdSchema = z
-  .string()
-  .min(1)
-  .max(128)
-  .regex(/^[^_\s]+$/, "user ids cannot contain '_' or whitespace");
+export const UserIdSchema = /* @__PURE__ */ schema(() =>
+  z
+    .string()
+    .min(1)
+    .max(128)
+    .regex(/^[^_\s]+$/, "user ids cannot contain '_' or whitespace"),
+);
 const userId = UserIdSchema;
 
-export const ChannelInviteActionSchema = z.object({
-  action: z.literal("channel"),
-  op: z.literal("invite"),
-  channelId,
-  userIds: z.array(userId).min(1).max(MAX_INVITES_PER_REQUEST),
-});
+export const ChannelInviteActionSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    action: z.literal("channel"),
+    op: z.literal("invite"),
+    channelId,
+    userIds: z.array(userId).min(1).max(MAX_INVITES_PER_REQUEST),
+  }),
+);
 
 /**
  * Removes someone from a private channel (Phase 55): what takes an external's
  * access away. Its creator or an admin (`canManageMembers`); never the creator.
  */
-export const ChannelRemoveActionSchema = z.object({
-  action: z.literal("channel"),
-  op: z.literal("remove"),
-  channelId,
-  userId,
-});
+export const ChannelRemoveActionSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    action: z.literal("channel"),
+    op: z.literal("remove"),
+    channelId,
+    userId,
+  }),
+);
 
 /** Invites someone to a private channel by email (Phase 55): a new address becomes an external. */
-export const InviteByEmailSchema = z.object({
-  email: z.string().trim().toLowerCase().pipe(z.email().max(254)),
-});
+export const InviteByEmailSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    email: z.string().trim().toLowerCase().pipe(z.email().max(254)),
+  }),
+);
 export type InviteByEmailInput = z.infer<typeof InviteByEmailSchema>;
 
 /**
  * Deletes a channel (its creator only; never `#general`) or a DM (either member),
  * together with its messages.
  */
-export const ChannelDeleteActionSchema = z.object({
-  action: z.literal("channel"),
-  op: z.literal("delete"),
-  channelId,
-});
+export const ChannelDeleteActionSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    action: z.literal("channel"),
+    op: z.literal("delete"),
+    channelId,
+  }),
+);
 
 /**
  * Renames a channel (its creator or an admin; never `#general`). The slug, and
  * so the channel id, stays: links and history keep working.
  */
 /** Older clients' rename; same as `update` with only a name. */
-export const ChannelRenameActionSchema = z.object({
-  action: z.literal("channel"),
-  op: z.literal("rename"),
-  channelId,
-  name: ChannelNameSchema,
-});
+export const ChannelRenameActionSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    action: z.literal("channel"),
+    op: z.literal("rename"),
+    channelId,
+    name: ChannelNameSchema,
+  }),
+);
 
 /** Edits the given fields (at least one); `""` clears the topic or description. */
-export const ChannelUpdateActionSchema = z
-  .object({
-    action: z.literal("channel"),
-    op: z.literal("update"),
+export const ChannelUpdateActionSchema = /* @__PURE__ */ schema(() =>
+  z
+    .object({
+      action: z.literal("channel"),
+      op: z.literal("update"),
+      channelId,
+      name: ChannelNameSchema.optional(),
+      topic: z
+        .string()
+        .trim()
+        .max(MAX_CHANNEL_TOPIC_LENGTH)
+        .refine((v) => !/\p{Cc}/u.test(v), "topic cannot contain control characters")
+        .optional(),
+      description: z
+        .string()
+        .trim()
+        .max(MAX_CHANNEL_DESCRIPTION_LENGTH)
+        // Line breaks are fine; other control characters are not.
+        .refine((v) => !/[^\P{Cc}\n]/u.test(v), "description cannot contain control characters")
+        .optional(),
+      /** `true` needs `board` (unless the channel already has one); `false` unlinks the board. */
+      isProject: z.boolean().optional(),
+      board: ProjectBoardSchema.optional(),
+      /** Admins: archive (read-only, out of the sidebar) or restore the channel. */
+      archived: z.boolean().optional(),
+      /** Informational (its own sidebar section) or a regular channel again. */
+      informational: z.boolean().optional(),
+      /** In the Marketing section, or a regular channel again. */
+      marketing: z.boolean().optional(),
+      /** Its project's priority: 1 first, 2 second, 3 third; 0 clears it. */
+      priority: z.number().int().min(0).max(CHANNEL_PRIORITIES.length).optional(),
+      /** Where its project stands: the colored dot after its name in the sidebar. */
+      projectStatus: z.enum(PROJECT_STATUSES).optional(),
+    })
+    .refine(
+      (a) =>
+        a.name !== undefined ||
+        a.topic !== undefined ||
+        a.description !== undefined ||
+        a.isProject !== undefined ||
+        a.board !== undefined ||
+        a.archived !== undefined ||
+        a.informational !== undefined ||
+        a.marketing !== undefined ||
+        a.priority !== undefined ||
+        a.projectStatus !== undefined,
+      "nothing to update",
+    ),
+);
+
+export const ChannelActionSchema = /* @__PURE__ */ schema(() =>
+  z.discriminatedUnion("op", [
+    ChannelListActionSchema,
+    ChannelRenameActionSchema,
+    ChannelUpdateActionSchema,
+    ChannelCreateActionSchema,
+    ChannelDmActionSchema,
+    ChannelInviteActionSchema,
+    ChannelRemoveActionSchema,
+    ChannelDeleteActionSchema,
+  ]),
+);
+
+export const PresignPutActionSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    action: z.literal("presign"),
+    op: z.literal("put"),
+    requestId,
     channelId,
-    name: ChannelNameSchema.optional(),
-    topic: z
-      .string()
-      .trim()
-      .max(MAX_CHANNEL_TOPIC_LENGTH)
-      .refine((v) => !/\p{Cc}/u.test(v), "topic cannot contain control characters")
-      .optional(),
-    description: z
-      .string()
-      .trim()
-      .max(MAX_CHANNEL_DESCRIPTION_LENGTH)
-      // Line breaks are fine; other control characters are not.
-      .refine((v) => !/[^\P{Cc}\n]/u.test(v), "description cannot contain control characters")
-      .optional(),
-    /** `true` needs `board` (unless the channel already has one); `false` unlinks the board. */
-    isProject: z.boolean().optional(),
-    board: ProjectBoardSchema.optional(),
-    /** Admins: archive (read-only, out of the sidebar) or restore the channel. */
-    archived: z.boolean().optional(),
-    /** Informational (its own sidebar section) or a regular channel again. */
-    informational: z.boolean().optional(),
-    /** In the Marketing section, or a regular channel again. */
-    marketing: z.boolean().optional(),
-    /** Its project's priority: 1 first, 2 second, 3 third; 0 clears it. */
-    priority: z.number().int().min(0).max(CHANNEL_PRIORITIES.length).optional(),
-    /** Where its project stands: the colored dot after its name in the sidebar. */
-    projectStatus: z.enum(PROJECT_STATUSES).optional(),
-  })
-  .refine(
-    (a) =>
-      a.name !== undefined ||
-      a.topic !== undefined ||
-      a.description !== undefined ||
-      a.isProject !== undefined ||
-      a.board !== undefined ||
-      a.archived !== undefined ||
-      a.informational !== undefined ||
-      a.marketing !== undefined ||
-      a.priority !== undefined ||
-      a.projectStatus !== undefined,
-    "nothing to update",
-  );
+    name: z.string().min(1).max(255),
+    contentType: z.string().min(1).max(255),
+    size: z.number().int().positive().max(MAX_ATTACHMENT_SIZE),
+  }),
+);
 
-export const ChannelActionSchema = z.discriminatedUnion("op", [
-  ChannelListActionSchema,
-  ChannelRenameActionSchema,
-  ChannelUpdateActionSchema,
-  ChannelCreateActionSchema,
-  ChannelDmActionSchema,
-  ChannelInviteActionSchema,
-  ChannelRemoveActionSchema,
-  ChannelDeleteActionSchema,
-]);
+export const PresignGetActionSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    action: z.literal("presign"),
+    op: z.literal("get"),
+    requestId,
+    key: z.string().min(1).max(1024),
+    /**
+     * Phase 47: a URL that saves the file under this name instead of showing
+     * it (`Content-Disposition: attachment`). Without it, the file opens inline.
+     */
+    download: z.string().trim().min(1).max(255).optional(),
+  }),
+);
 
-export const PresignPutActionSchema = z.object({
-  action: z.literal("presign"),
-  op: z.literal("put"),
-  requestId,
-  channelId,
-  name: z.string().min(1).max(255),
-  contentType: z.string().min(1).max(255),
-  size: z.number().int().positive().max(MAX_ATTACHMENT_SIZE),
-});
+export const PresignActionSchema = /* @__PURE__ */ schema(() =>
+  z.discriminatedUnion("op", [PresignPutActionSchema, PresignGetActionSchema]),
+);
 
-export const PresignGetActionSchema = z.object({
-  action: z.literal("presign"),
-  op: z.literal("get"),
-  requestId,
-  key: z.string().min(1).max(1024),
-  /**
-   * Phase 47: a URL that saves the file under this name instead of showing
-   * it (`Content-Disposition: attachment`). Without it, the file opens inline.
-   */
-  download: z.string().trim().min(1).max(255).optional(),
-});
-
-export const PresignActionSchema = z.discriminatedUnion("op", [
-  PresignPutActionSchema,
-  PresignGetActionSchema,
-]);
-
-export const TypingActionSchema = z.object({
-  action: z.literal("typing"),
-  channelId,
-});
+export const TypingActionSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    action: z.literal("typing"),
+    channelId,
+  }),
+);
 
 /** "I have seen up to this message": moves the caller's watermark forward (never back). */
-export const ReadActionSchema = z.object({
-  action: z.literal("read"),
-  channelId,
-  sk: z.string().min(1).max(128),
-});
+export const ReadActionSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    action: z.literal("read"),
+    channelId,
+    sk: z.string().min(1).max(128),
+  }),
+);
 
 /** Replace the text of one of the caller's own messages (attachments stay as they are). */
-export const EditActionSchema = z.object({
-  action: z.literal("edit"),
-  channelId,
-  sk: z.string().min(1).max(128),
-  text: z
-    .string()
-    .trim()
-    .min(1)
-    .max(MAX_TEXT_LENGTH)
-    .refine((t) => !textTooLong(t), "text is too long"),
-});
+export const EditActionSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    action: z.literal("edit"),
+    channelId,
+    sk: z.string().min(1).max(128),
+    text: z
+      .string()
+      .trim()
+      .min(1)
+      .max(MAX_TEXT_LENGTH)
+      .refine((t) => !textTooLong(t), "text is too long"),
+  }),
+);
 
 /**
  * Pins a message to its channel, or unpins it (Phase 38). Any member can, up
  * to `MAX_PINS_PER_CHANNEL`; never a secret or a deleted message, never in an
  * archived channel. Everyone in the channel hears `message.pinned`.
  */
-export const PinActionSchema = z.object({
-  action: z.literal("pin"),
-  channelId,
-  sk: z.string().min(1).max(128),
-  pinned: z.boolean(),
-});
+export const PinActionSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    action: z.literal("pin"),
+    channelId,
+    sk: z.string().min(1).max(128),
+    pinned: z.boolean(),
+  }),
+);
 
 /** Trimmed, 1–40 chars, no control characters. */
-export const DisplayNameSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .max(MAX_DISPLAY_NAME_LENGTH)
-  .refine((v) => !/\p{Cc}/u.test(v), "display name cannot contain control characters");
+export const DisplayNameSchema = /* @__PURE__ */ schema(() =>
+  z
+    .string()
+    .trim()
+    .min(1)
+    .max(MAX_DISPLAY_NAME_LENGTH)
+    .refine((v) => !/\p{Cc}/u.test(v), "display name cannot contain control characters"),
+);
 
-export const UserListActionSchema = z.object({
-  action: z.literal("user"),
-  op: z.literal("list"),
-});
+export const UserListActionSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    action: z.literal("user"),
+    op: z.literal("list"),
+  }),
+);
 
-export const UserUpdateActionSchema = z.object({
-  action: z.literal("user"),
-  op: z.literal("update"),
-  displayName: DisplayNameSchema,
-});
+export const UserUpdateActionSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    action: z.literal("user"),
+    op: z.literal("update"),
+    displayName: DisplayNameSchema,
+  }),
+);
 
 /** Most conversations (channels and DMs) one person can pin to the top of their sidebar. */
 export const MAX_PINNED_CHATS = 30;
@@ -953,12 +1003,14 @@ export const MAX_PINNED_CHATS = 30;
  * Pins (or unpins) a conversation, channel or DM, for the caller only; synced
  * to their other devices. Pinned ones sit in the sidebar's Pinned section.
  */
-export const UserPinActionSchema = z.object({
-  action: z.literal("user"),
-  op: z.literal("pin"),
-  channelId,
-  pinned: z.boolean(),
-});
+export const UserPinActionSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    action: z.literal("user"),
+    op: z.literal("pin"),
+    channelId,
+    pinned: z.boolean(),
+  }),
+);
 
 /** Most channels one person's own order can list (Phase 53); plenty for a team. */
 export const MAX_ORDERED_CHANNELS = 300;
@@ -967,11 +1019,13 @@ export const MAX_ORDERED_CHANNELS = 300;
  * The caller's own order for the sidebar's channels (Phase 53), top to bottom,
  * synced to their other devices. Channels not in it follow, by activity.
  */
-export const UserOrderActionSchema = z.object({
-  action: z.literal("user"),
-  op: z.literal("order"),
-  channelOrder: z.array(channelId).max(MAX_ORDERED_CHANNELS),
-});
+export const UserOrderActionSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    action: z.literal("user"),
+    op: z.literal("order"),
+    channelOrder: z.array(channelId).max(MAX_ORDERED_CHANNELS),
+  }),
+);
 
 /**
  * The caller has seen the alerts behind their bell (opened it, or the Activity
@@ -979,34 +1033,42 @@ export const UserOrderActionSchema = z.object({
  * server only tells the caller's other devices (`notifications.read`), whose
  * bells clear without a reload.
  */
-export const UserAlertsReadActionSchema = z.object({
-  action: z.literal("user"),
-  op: z.literal("alerts_read"),
-});
+export const UserAlertsReadActionSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    action: z.literal("user"),
+    op: z.literal("alerts_read"),
+  }),
+);
 
-export const UserActionSchema = z.discriminatedUnion("op", [
-  UserListActionSchema,
-  UserUpdateActionSchema,
-  UserPinActionSchema,
-  UserOrderActionSchema,
-  UserAlertsReadActionSchema,
-]);
+export const UserActionSchema = /* @__PURE__ */ schema(() =>
+  z.discriminatedUnion("op", [
+    UserListActionSchema,
+    UserUpdateActionSchema,
+    UserPinActionSchema,
+    UserOrderActionSchema,
+    UserAlertsReadActionSchema,
+  ]),
+);
 
 /** A single emoji (possibly a multi-code-point sequence): no whitespace or control chars. */
-export const EmojiSchema = z
-  .string()
-  .min(1)
-  .max(MAX_EMOJI_LENGTH)
-  .refine((v) => !/[\s\p{Cc}]/u.test(v), "invalid emoji");
+export const EmojiSchema = /* @__PURE__ */ schema(() =>
+  z
+    .string()
+    .min(1)
+    .max(MAX_EMOJI_LENGTH)
+    .refine((v) => !/[\s\p{Cc}]/u.test(v), "invalid emoji"),
+);
 
 /** Adds or removes the caller's reaction on the message `channelId` + `sk`. */
-export const ReactActionSchema = z.object({
-  action: z.literal("react"),
-  channelId,
-  sk: z.string().min(1).max(128),
-  emoji: EmojiSchema,
-  op: z.enum(["add", "remove"]),
-});
+export const ReactActionSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    action: z.literal("react"),
+    channelId,
+    sk: z.string().min(1).max(128),
+    emoji: EmojiSchema,
+    op: z.enum(["add", "remove"]),
+  }),
+);
 
 // --- WebRTC signaling (1:1 calls in DMs; the server only relays, media is P2P) ---
 
@@ -1025,7 +1087,7 @@ export const CALL_END_REASONS = [
 ] as const;
 export type CallEndReason = (typeof CALL_END_REASONS)[number];
 
-const callBase = {
+const callBase = /* @__PURE__ */ schema(() => ({
   action: z.literal("call"),
   /** Chosen by the caller; ties every signal of one call together. */
   callId: z.string().min(1).max(64),
@@ -1033,33 +1095,41 @@ const callBase = {
   channelId,
   /** User id of the other participant. */
   to: userId,
-};
+}));
 
-const sdp = z.string().min(1).max(MAX_SDP_LENGTH);
+const sdp = /* @__PURE__ */ schema(() => z.string().min(1).max(MAX_SDP_LENGTH));
 
-export const CallOfferSchema = z.object({
-  ...callBase,
-  signal: z.literal("offer"),
-  media: z.enum(CALL_MEDIA),
-  sdp,
-});
+export const CallOfferSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    ...callBase,
+    signal: z.literal("offer"),
+    media: z.enum(CALL_MEDIA),
+    sdp,
+  }),
+);
 
-export const CallAnswerSchema = z.object({ ...callBase, signal: z.literal("answer"), sdp });
+export const CallAnswerSchema = /* @__PURE__ */ schema(() =>
+  z.object({ ...callBase, signal: z.literal("answer"), sdp }),
+);
 
 /** Mirrors `RTCIceCandidateInit`. */
-export const IceCandidateSchema = z.object({
-  candidate: z.string().max(MAX_ICE_CANDIDATE_LENGTH),
-  sdpMid: z.string().max(64).nullable().optional(),
-  sdpMLineIndex: z.number().int().min(0).max(64).nullable().optional(),
-  usernameFragment: z.string().max(256).nullable().optional(),
-});
+export const IceCandidateSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    candidate: z.string().max(MAX_ICE_CANDIDATE_LENGTH),
+    sdpMid: z.string().max(64).nullable().optional(),
+    sdpMLineIndex: z.number().int().min(0).max(64).nullable().optional(),
+    usernameFragment: z.string().max(256).nullable().optional(),
+  }),
+);
 export type IceCandidate = z.infer<typeof IceCandidateSchema>;
 
-export const CallIceCandidateSchema = z.object({
-  ...callBase,
-  signal: z.literal("ice_candidate"),
-  candidate: IceCandidateSchema,
-});
+export const CallIceCandidateSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    ...callBase,
+    signal: z.literal("ice_candidate"),
+    candidate: IceCandidateSchema,
+  }),
+);
 
 /**
  * Several candidates in one message. ICE gathering yields a burst of 10–20
@@ -1069,23 +1139,29 @@ export const CallIceCandidateSchema = z.object({
  * The server relays each as a `call.ice_candidate` event, so receivers are
  * unchanged.
  */
-export const CallIceCandidatesSchema = z.object({
-  ...callBase,
-  signal: z.literal("ice_candidates"),
-  candidates: z.array(IceCandidateSchema).min(1).max(MAX_ICE_CANDIDATES_PER_SIGNAL),
-});
+export const CallIceCandidatesSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    ...callBase,
+    signal: z.literal("ice_candidates"),
+    candidates: z.array(IceCandidateSchema).min(1).max(MAX_ICE_CANDIDATES_PER_SIGNAL),
+  }),
+);
 
-export const CallEndSchema = z.object({
-  ...callBase,
-  signal: z.literal("end"),
-  reason: z.enum(CALL_END_REASONS).default("hangup"),
-});
+export const CallEndSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    ...callBase,
+    signal: z.literal("end"),
+    reason: z.enum(CALL_END_REASONS).default("hangup"),
+  }),
+);
 
-export const CallDeclineSchema = z.object({
-  ...callBase,
-  signal: z.literal("decline"),
-  reason: z.enum(["declined", "busy"]).default("declined"),
-});
+export const CallDeclineSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    ...callBase,
+    signal: z.literal("decline"),
+    reason: z.enum(["declined", "busy"]).default("declined"),
+  }),
+);
 
 /**
  * Phase 34: renegotiating a connected call to restart ICE after the network
@@ -1098,13 +1174,15 @@ export const CallDeclineSchema = z.object({
  * was offline aren't lost.
  */
 export const MAX_ICE_RESTARTS = 10_000;
-export const CallRenegotiateSchema = z.object({
-  ...callBase,
-  signal: z.literal("renegotiate"),
-  kind: z.enum(["offer", "answer"]),
-  sdp,
-  restart: z.number().int().min(1).max(MAX_ICE_RESTARTS),
-});
+export const CallRenegotiateSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    ...callBase,
+    signal: z.literal("renegotiate"),
+    kind: z.enum(["offer", "answer"]),
+    sdp,
+    restart: z.number().int().min(1).max(MAX_ICE_RESTARTS),
+  }),
+);
 
 // --- Channel calls (Phase 36): a "room" per channel, a mesh of peer connections ---
 
@@ -1122,27 +1200,33 @@ export const MAX_ROOM_PARTICIPANTS = 6;
  * with `channelId` the channel and `callId` the room's id, but only between
  * people in the room and only to the connection that joined.
  */
-export const CallJoinSchema = z.object({
-  action: z.literal("call"),
-  signal: z.literal("join"),
-  channelId,
-  callId: z.string().min(1).max(64).optional(),
-  media: z.enum(CALL_MEDIA),
-});
+export const CallJoinSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    action: z.literal("call"),
+    signal: z.literal("join"),
+    channelId,
+    callId: z.string().min(1).max(64).optional(),
+    media: z.enum(CALL_MEDIA),
+  }),
+);
 
 /** Leave the channel's call (the last one out ends it). */
-export const CallLeaveSchema = z.object({
-  action: z.literal("call"),
-  signal: z.literal("leave"),
-  channelId,
-  callId: z.string().min(1).max(64),
-});
+export const CallLeaveSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    action: z.literal("call"),
+    signal: z.literal("leave"),
+    channelId,
+    callId: z.string().min(1).max(64),
+  }),
+);
 
 /** The calls going on in the caller's channels (`call.rooms`), e.g. after connecting. */
-export const CallRoomsSchema = z.object({
-  action: z.literal("call"),
-  signal: z.literal("rooms"),
-});
+export const CallRoomsSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    action: z.literal("call"),
+    signal: z.literal("rooms"),
+  }),
+);
 
 // --- Guests and externals in channel calls (Phase 59) --------------------------
 
@@ -1151,48 +1235,56 @@ export const CallRoomsSchema = z.object({
  * one per call, the same for everyone who asks, valid until the call ends.
  * Team members only (not guests).
  */
-export const CallLinkSchema = z.object({
-  action: z.literal("call"),
-  signal: z.literal("link"),
-  channelId,
-  callId: z.string().min(1).max(64),
-});
+export const CallLinkSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    action: z.literal("call"),
+    signal: z.literal("link"),
+    channelId,
+    callId: z.string().min(1).max(64),
+  }),
+);
 
 /**
  * An external (someone who opened a call link, with no account) asks to be
  * let in: they wait in the lobby until someone in the call admits them. The
  * call is the one their link is for: their connection can't name another.
  */
-export const CallKnockSchema = z.object({
-  action: z.literal("call"),
-  signal: z.literal("knock"),
-});
+export const CallKnockSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    action: z.literal("call"),
+    signal: z.literal("knock"),
+  }),
+);
 
 /** Someone seated in the call lets an external in (`admit: true`) or turns them away. */
-export const CallAdmitSchema = z.object({
-  action: z.literal("call"),
-  signal: z.literal("admit"),
-  channelId,
-  callId: z.string().min(1).max(64),
-  userId: z.string().min(1).max(64),
-  admit: z.boolean(),
-});
+export const CallAdmitSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    action: z.literal("call"),
+    signal: z.literal("admit"),
+    channelId,
+    callId: z.string().min(1).max(64),
+    userId: z.string().min(1).max(64),
+    admit: z.boolean(),
+  }),
+);
 
-export const CallActionSchema = z.discriminatedUnion("signal", [
-  CallOfferSchema,
-  CallAnswerSchema,
-  CallIceCandidateSchema,
-  CallIceCandidatesSchema,
-  CallEndSchema,
-  CallDeclineSchema,
-  CallRenegotiateSchema,
-  CallJoinSchema,
-  CallLeaveSchema,
-  CallRoomsSchema,
-  CallLinkSchema,
-  CallKnockSchema,
-  CallAdmitSchema,
-]);
+export const CallActionSchema = /* @__PURE__ */ schema(() =>
+  z.discriminatedUnion("signal", [
+    CallOfferSchema,
+    CallAnswerSchema,
+    CallIceCandidateSchema,
+    CallIceCandidatesSchema,
+    CallEndSchema,
+    CallDeclineSchema,
+    CallRenegotiateSchema,
+    CallJoinSchema,
+    CallLeaveSchema,
+    CallRoomsSchema,
+    CallLinkSchema,
+    CallKnockSchema,
+    CallAdmitSchema,
+  ]),
+);
 /** Room operations: everything that isn't a signal between two people. */
 const ROOM_OPS = ["join", "leave", "rooms", "link", "knock", "admit"] as const;
 type RoomOp = (typeof ROOM_OPS)[number];
@@ -1210,34 +1302,38 @@ export type CallSignal = CallAction["signal"];
  * when that changes. The server pushes to phones only while no device of the
  * person is active (see `ACTIVE_WINDOW_MS`).
  */
-export const PingActionSchema = z.object({
-  action: z.literal("ping"),
-  active: z.boolean().optional(),
-  /**
-   * Asks for a `pong` back: the client's proof that the socket still reaches
-   * the server (a socket can stay "open" after sleep or a network change while
-   * nothing flows; Phase 25).
-   */
-  probe: z.boolean().optional(),
-});
+export const PingActionSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    action: z.literal("ping"),
+    active: z.boolean().optional(),
+    /**
+     * Asks for a `pong` back: the client's proof that the socket still reaches
+     * the server (a socket can stay "open" after sleep or a network change while
+     * nothing flows; Phase 25).
+     */
+    probe: z.boolean().optional(),
+  }),
+);
 
 export type ReadAction = z.infer<typeof ReadActionSchema>;
 export type EditAction = z.infer<typeof EditActionSchema>;
 
-export const ClientActionSchema = z.union([
-  MessageActionSchema,
-  HistoryActionSchema,
-  ChannelActionSchema,
-  PresignActionSchema,
-  TypingActionSchema,
-  UserActionSchema,
-  ReactActionSchema,
-  CallActionSchema,
-  PingActionSchema,
-  ReadActionSchema,
-  EditActionSchema,
-  PinActionSchema,
-]);
+export const ClientActionSchema = /* @__PURE__ */ schema(() =>
+  z.union([
+    MessageActionSchema,
+    HistoryActionSchema,
+    ChannelActionSchema,
+    PresignActionSchema,
+    TypingActionSchema,
+    UserActionSchema,
+    ReactActionSchema,
+    CallActionSchema,
+    PingActionSchema,
+    ReadActionSchema,
+    EditActionSchema,
+    PinActionSchema,
+  ]),
+);
 
 export type MessageAction = z.infer<typeof MessageActionSchema>;
 export type HistoryAction = z.infer<typeof HistoryActionSchema>;

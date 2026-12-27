@@ -1,4 +1,5 @@
 import * as z from "zod";
+import { schema } from "./schema";
 import { MAX_ATTACHMENT_SIZE } from "./protocol";
 
 // ---------------------------------------------------------------------------
@@ -156,25 +157,29 @@ export function foldMeetingTopic(topic: string): string {
 export const meetingTopicKey = (userId: string, topic: string): string =>
   `${userId}#${foldMeetingTopic(topic)}`;
 
-const topicText = z
-  .string()
-  .trim()
-  .min(1)
-  .max(MAX_MEETING_TOPIC_LENGTH)
-  .refine((v) => !/\p{Cc}/u.test(v), "cannot contain control characters")
-  .transform((v) => v.replace(/\s+/g, " "));
+const topicText = /* @__PURE__ */ schema(() =>
+  z
+    .string()
+    .trim()
+    .min(1)
+    .max(MAX_MEETING_TOPIC_LENGTH)
+    .refine((v) => !/\p{Cc}/u.test(v), "cannot contain control characters")
+    .transform((v) => v.replace(/\s+/g, " ")),
+);
 
 /** `PUT /notes/{callId}/topic`: the meeting's topic, or `null` to clear it. */
-export const SetMeetingTopicSchema = z.object({
-  /** The notes card: its conversation and sort key. */
-  channelId: z.string().min(1).max(256),
-  sk: z.string().min(1).max(128),
-  topic: topicText.nullable(),
-});
+export const SetMeetingTopicSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    /** The notes card: its conversation and sort key. */
+    channelId: z.string().min(1).max(256),
+    sk: z.string().min(1).max(128),
+    topic: topicText.nullable(),
+  }),
+);
 export type SetMeetingTopicInput = z.input<typeof SetMeetingTopicSchema>;
 
 /** `GET /notes?topic=`: the topic asked for (as typed; matched folded). */
-export const NotesTopicQuerySchema = topicText.optional();
+export const NotesTopicQuerySchema = /* @__PURE__ */ schema(() => topicText.optional());
 
 export interface MeetingTopicCount {
   /** As it was last written. */
@@ -217,41 +222,45 @@ export const MAX_SEGMENTS = 6_000;
  */
 export const MAX_TRANSCRIPT_CHARS = 120_000;
 
-export const TranscriptSegmentSchema = z.object({
-  userId: z.string().min(1).max(128),
-  text: z.string().trim().min(1).max(MAX_SEGMENT_CHARS),
-  at: z.number().int().nonnegative(),
-});
+export const TranscriptSegmentSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    userId: z.string().min(1).max(128),
+    text: z.string().trim().min(1).max(MAX_SEGMENT_CHARS),
+    at: z.number().int().nonnegative(),
+  }),
+);
 
-export const SummarizeCallSchema = z
-  .object({
-    callId: z.string().min(1).max(64),
-    channelId: z.string().min(1).max(256),
-    startedAt: z.number().int().positive(),
-    endedAt: z.number().int().positive(),
-    /**
-     * Phase 28–40: the phrases each browser heard. From Phase 43 the clips
-     * transcribed by Whisper during the call (`source: "whisper"`) replace
-     * them; still accepted from apps opened before.
-     */
-    segments: z.array(TranscriptSegmentSchema).min(1).max(MAX_SEGMENTS).optional(),
-    /** Phase 43: the transcript is the call's clips, already transcribed by Whisper. */
-    source: z.literal("whisper").optional(),
-    /**
-     * Phase 43: someone in the call chose "Guardar audio original como
-     * respaldo". Without it the recording is never stored (and the server
-     * refuses one for these notes).
-     */
-    keepAudio: z.boolean().optional(),
-  })
-  .refine((v) => v.endedAt >= v.startedAt, { message: "the call ends before it starts" })
-  .refine((v) => (v.source === "whisper") !== (v.segments !== undefined), {
-    message: "send either the transcript segments or source: whisper",
-  })
-  .refine(
-    (v) => (v.segments ?? []).reduce((sum, s) => sum + s.text.length, 0) <= MAX_TRANSCRIPT_CHARS,
-    { message: "the transcript is too long" },
-  );
+export const SummarizeCallSchema = /* @__PURE__ */ schema(() =>
+  z
+    .object({
+      callId: z.string().min(1).max(64),
+      channelId: z.string().min(1).max(256),
+      startedAt: z.number().int().positive(),
+      endedAt: z.number().int().positive(),
+      /**
+       * Phase 28–40: the phrases each browser heard. From Phase 43 the clips
+       * transcribed by Whisper during the call (`source: "whisper"`) replace
+       * them; still accepted from apps opened before.
+       */
+      segments: z.array(TranscriptSegmentSchema).min(1).max(MAX_SEGMENTS).optional(),
+      /** Phase 43: the transcript is the call's clips, already transcribed by Whisper. */
+      source: z.literal("whisper").optional(),
+      /**
+       * Phase 43: someone in the call chose "Guardar audio original como
+       * respaldo". Without it the recording is never stored (and the server
+       * refuses one for these notes).
+       */
+      keepAudio: z.boolean().optional(),
+    })
+    .refine((v) => v.endedAt >= v.startedAt, { message: "the call ends before it starts" })
+    .refine((v) => (v.source === "whisper") !== (v.segments !== undefined), {
+      message: "send either the transcript segments or source: whisper",
+    })
+    .refine(
+      (v) => (v.segments ?? []).reduce((sum, s) => sum + s.text.length, 0) <= MAX_TRANSCRIPT_CHARS,
+      { message: "the transcript is too long" },
+    ),
+);
 export type SummarizeCallInput = z.infer<typeof SummarizeCallSchema>;
 
 /** `[mm:ss]` (or `[h:mm:ss]`) since `startedAt`. */
@@ -339,19 +348,21 @@ export function parseNotesPeerMessage(data: unknown): NotesPeerMessage | null {
 // ---------------------------------------------------------------------------
 
 /** `PUT /calls/{callId}/audio`: the recording, once uploaded (presign + PUT, as attachments). */
-export const NoteAudioSchema = z.object({
-  key: z.string().min(1).max(1024),
-  contentType: z
-    .string()
-    .regex(/^audio\/[\w.+-]+(;.*)?$/, "an audio type")
-    .max(255),
-  size: z.number().int().positive().max(MAX_ATTACHMENT_SIZE),
-  durationMs: z
-    .number()
-    .int()
-    .positive()
-    .max(24 * 60 * 60 * 1000),
-});
+export const NoteAudioSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    key: z.string().min(1).max(1024),
+    contentType: z
+      .string()
+      .regex(/^audio\/[\w.+-]+(;.*)?$/, "an audio type")
+      .max(255),
+    size: z.number().int().positive().max(MAX_ATTACHMENT_SIZE),
+    durationMs: z
+      .number()
+      .int()
+      .positive()
+      .max(24 * 60 * 60 * 1000),
+  }),
+);
 
 /** The longest question about a note. */
 export const MAX_NOTE_QUESTION_CHARS = 1_000;
@@ -361,9 +372,11 @@ export const MAX_QUESTIONS_PER_NOTE = 30;
 export const NOTE_QUESTION_HISTORY = 10;
 
 /** `POST /notes/{callId}/ask`. */
-export const AskNoteSchema = z.object({
-  question: z.string().trim().min(1).max(MAX_NOTE_QUESTION_CHARS),
-});
+export const AskNoteSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    question: z.string().trim().min(1).max(MAX_NOTE_QUESTION_CHARS),
+  }),
+);
 export type AskNoteInput = z.infer<typeof AskNoteSchema>;
 
 /** One question about a note and its answer (only the person who asked sees it). */
@@ -417,14 +430,16 @@ export const MAX_NOTES_CLIP_MS = NOTES_CLIP_MS + 30_000;
 export const MAX_NOTES_CLIPS = 2 * Math.ceil((3 * 60 * 60_000) / NOTES_CLIP_MS);
 
 /** `POST /calls/{callId}/clips?channelId=&speaker=&startedAt=&durationMs=` (the body is the audio). */
-export const NotesClipQuerySchema = z.object({
-  channelId: z.string().min(1).max(256),
-  /** Whose voice: the caller's own, or the other side's. */
-  speaker: z.string().min(1).max(128),
-  /** When the clip started (epoch ms). */
-  startedAt: z.coerce.number().int().positive(),
-  durationMs: z.coerce.number().int().positive().max(MAX_NOTES_CLIP_MS),
-});
+export const NotesClipQuerySchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    channelId: z.string().min(1).max(256),
+    /** Whose voice: the caller's own, or the other side's. */
+    speaker: z.string().min(1).max(128),
+    /** When the clip started (epoch ms). */
+    startedAt: z.coerce.number().int().positive(),
+    durationMs: z.coerce.number().int().positive().max(MAX_NOTES_CLIP_MS),
+  }),
+);
 export type NotesClipQuery = z.infer<typeof NotesClipQuerySchema>;
 
 /** `POST /calls/{callId}/clips`: what Whisper heard, as stored. */

@@ -1,4 +1,5 @@
 import * as z from "zod";
+import { schema } from "./schema";
 import { MAX_DISPLAY_NAME_LENGTH } from "./protocol";
 import type { Role } from "./roles";
 
@@ -24,21 +25,25 @@ export const ROLE_LABELS: Record<Role, string> = {
 };
 
 /** `POST /admin/users`: invite someone to the team (Cognito emails them a temporary password). */
-export const InviteTeamMemberSchema = z.object({
-  email: z.string().trim().toLowerCase().pipe(z.email().max(254)),
-  /** How the team sees them until they change it; the email's local part when absent. */
-  displayName: z
-    .string()
-    .trim()
-    .max(MAX_DISPLAY_NAME_LENGTH)
-    .refine((v) => !/\p{Cc}/u.test(v), "no control characters")
-    .optional(),
-  role: z.enum(TEAM_ROLES).default("member"),
-});
+export const InviteTeamMemberSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    email: z.string().trim().toLowerCase().pipe(z.email().max(254)),
+    /** How the team sees them until they change it; the email's local part when absent. */
+    displayName: z
+      .string()
+      .trim()
+      .max(MAX_DISPLAY_NAME_LENGTH)
+      .refine((v) => !/\p{Cc}/u.test(v), "no control characters")
+      .optional(),
+    role: z.enum(TEAM_ROLES).default("member"),
+  }),
+);
 export type InviteTeamMemberInput = z.input<typeof InviteTeamMemberSchema>;
 
 /** `PUT /admin/users/{userId}/role`. */
-export const SetTeamRoleSchema = z.object({ role: z.enum(TEAM_ROLES) });
+export const SetTeamRoleSchema = /* @__PURE__ */ schema(() =>
+  z.object({ role: z.enum(TEAM_ROLES) }),
+);
 
 /**
  * Where an account stands in Cognito: `invited` until they set their own

@@ -1,4 +1,5 @@
 import * as z from "zod";
+import { schema } from "./schema";
 import {
   AttachmentSchema,
   MAX_ATTACHMENTS_PER_MESSAGE,
@@ -203,9 +204,11 @@ const multiline = (max: number) =>
         .refine((v) => !/[^\P{Cc}\n\t]/u.test(v), "cannot contain control characters"),
     );
 
-export const CreateBoardSchema = z.object({
-  name: text(MAX_BOARD_NAME_LENGTH).pipe(z.string().min(1)),
-});
+export const CreateBoardSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    name: text(MAX_BOARD_NAME_LENGTH).pipe(z.string().min(1)),
+  }),
+);
 
 /** Rename (owner only). */
 export const UpdateBoardSchema = CreateBoardSchema;
@@ -215,38 +218,48 @@ export const UpdateBoardSchema = CreateBoardSchema;
  * (Cognito emails them a temporary password); existing accounts are just
  * added to the board.
  */
-export const InviteToBoardSchema = z.object({
-  email: z.string().trim().toLowerCase().pipe(z.email().max(254)),
-});
+export const InviteToBoardSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    email: z.string().trim().toLowerCase().pipe(z.email().max(254)),
+  }),
+);
 export type InviteToBoardInput = z.infer<typeof InviteToBoardSchema>;
 
-export const AddBoardMembersSchema = z.object({
-  userIds: z.array(UserIdSchema).min(1).max(MAX_MEMBERS_PER_REQUEST),
-});
+export const AddBoardMembersSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    userIds: z.array(UserIdSchema).min(1).max(MAX_MEMBERS_PER_REQUEST),
+  }),
+);
 
-const attachments = z.array(AttachmentSchema).max(MAX_TASK_ATTACHMENTS);
+const attachments = /* @__PURE__ */ schema(() =>
+  z.array(AttachmentSchema).max(MAX_TASK_ATTACHMENTS),
+);
 
-export const CreateTaskSchema = z.object({
-  title: text(MAX_TASK_TITLE_LENGTH).pipe(z.string().min(1)),
-  description: multiline(MAX_TASK_DESCRIPTION_LENGTH).default(""),
-  assigneeId: UserIdSchema.nullable().default(null),
-  project: text(MAX_TASK_PROJECT_LENGTH).default(""),
-  notes: multiline(MAX_TASK_NOTES_LENGTH).default(""),
-  attachments: attachments.default([]),
-});
+export const CreateTaskSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    title: text(MAX_TASK_TITLE_LENGTH).pipe(z.string().min(1)),
+    description: multiline(MAX_TASK_DESCRIPTION_LENGTH).default(""),
+    assigneeId: UserIdSchema.nullable().default(null),
+    project: text(MAX_TASK_PROJECT_LENGTH).default(""),
+    notes: multiline(MAX_TASK_NOTES_LENGTH).default(""),
+    attachments: attachments.default([]),
+  }),
+);
 
 /** Partial update: at least one field. `assigneeId: null` unassigns. */
-export const UpdateTaskSchema = z
-  .object({
-    title: text(MAX_TASK_TITLE_LENGTH).pipe(z.string().min(1)).optional(),
-    description: multiline(MAX_TASK_DESCRIPTION_LENGTH).optional(),
-    status: z.enum(TASK_STATUSES).optional(),
-    assigneeId: UserIdSchema.nullable().optional(),
-    project: text(MAX_TASK_PROJECT_LENGTH).optional(),
-    notes: multiline(MAX_TASK_NOTES_LENGTH).optional(),
-    attachments: attachments.optional(),
-  })
-  .refine((v) => Object.values(v).some((x) => x !== undefined), "nothing to update");
+export const UpdateTaskSchema = /* @__PURE__ */ schema(() =>
+  z
+    .object({
+      title: text(MAX_TASK_TITLE_LENGTH).pipe(z.string().min(1)).optional(),
+      description: multiline(MAX_TASK_DESCRIPTION_LENGTH).optional(),
+      status: z.enum(TASK_STATUSES).optional(),
+      assigneeId: UserIdSchema.nullable().optional(),
+      project: text(MAX_TASK_PROJECT_LENGTH).optional(),
+      notes: multiline(MAX_TASK_NOTES_LENGTH).optional(),
+      attachments: attachments.optional(),
+    })
+    .refine((v) => Object.values(v).some((x) => x !== undefined), "nothing to update"),
+);
 
 export type CreateBoardInput = z.infer<typeof CreateBoardSchema>;
 export type AddBoardMembersInput = z.infer<typeof AddBoardMembersSchema>;

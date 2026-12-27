@@ -1,4 +1,5 @@
 import * as z from "zod";
+import { schema } from "./schema";
 
 // ---------------------------------------------------------------------------
 // AI Skills (Phase 44): the team's catalog of Claude Code skills. A skill is a
@@ -106,58 +107,71 @@ export function isSafeSkillPath(path: string): boolean {
   return path.toLowerCase() !== "skill.md";
 }
 
-const SkillFileSchema = z.object({
-  path: z.string().refine(isSafeSkillPath, { message: "not a safe relative file path" }),
-  content: z.string().refine((c) => utf8Bytes(c) <= MAX_SKILL_FILE_BYTES, {
-    message: "file too large",
+const SkillFileSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    path: z.string().refine(isSafeSkillPath, { message: "not a safe relative file path" }),
+    content: z.string().refine((c) => utf8Bytes(c) <= MAX_SKILL_FILE_BYTES, {
+      message: "file too large",
+    }),
   }),
-});
+);
 
-const SkillFilesSchema = z
-  .array(SkillFileSchema)
-  .max(MAX_SKILL_FILES)
-  .refine((files) => new Set(files.map((f) => f.path)).size === files.length, {
-    message: "two files have the same path",
-  })
-  .refine((files) => files.reduce((n, f) => n + utf8Bytes(f.content), 0) <= MAX_SKILL_TOTAL_BYTES, {
-    message: "the files are too large together",
-  });
+const SkillFilesSchema = /* @__PURE__ */ schema(() =>
+  z
+    .array(SkillFileSchema)
+    .max(MAX_SKILL_FILES)
+    .refine((files) => new Set(files.map((f) => f.path)).size === files.length, {
+      message: "two files have the same path",
+    })
+    .refine(
+      (files) => files.reduce((n, f) => n + utf8Bytes(f.content), 0) <= MAX_SKILL_TOTAL_BYTES,
+      {
+        message: "the files are too large together",
+      },
+    ),
+);
 
 /**
  * `POST /skills`: a team skill, new or (with `id`) edited. Either a whole
  * `SKILL.md` (its frontmatter gives the name and description) or a name and
  * description (the frontmatter is written for them), or both.
  */
-export const SaveSkillSchema = z
-  .object({
-    id: z.string().min(1).max(64).optional(),
-    name: z.string().trim().min(1).max(MAX_SKILL_SLUG).optional(),
-    description: z.string().trim().min(1).max(MAX_SKILL_DESCRIPTION).optional(),
-    category: z.enum(SKILL_CATEGORIES),
-    skillMd: z
-      .string()
-      .refine((s) => utf8Bytes(s) <= MAX_SKILL_MD_BYTES, { message: "SKILL.md is too large" })
-      .optional(),
-    files: SkillFilesSchema.optional(),
-  })
-  .refine((v) => (v.skillMd?.trim() ?? "") !== "" || (!!v.name && !!v.description), {
-    message: "send a SKILL.md, or a name and a description",
-  });
+export const SaveSkillSchema = /* @__PURE__ */ schema(() =>
+  z
+    .object({
+      id: z.string().min(1).max(64).optional(),
+      name: z.string().trim().min(1).max(MAX_SKILL_SLUG).optional(),
+      description: z.string().trim().min(1).max(MAX_SKILL_DESCRIPTION).optional(),
+      category: z.enum(SKILL_CATEGORIES),
+      skillMd: z
+        .string()
+        .refine((s) => utf8Bytes(s) <= MAX_SKILL_MD_BYTES, { message: "SKILL.md is too large" })
+        .optional(),
+      files: SkillFilesSchema.optional(),
+    })
+    .refine((v) => (v.skillMd?.trim() ?? "") !== "" || (!!v.name && !!v.description), {
+      message: "send a SKILL.md, or a name and a description",
+    }),
+);
 export type SaveSkillInput = z.infer<typeof SaveSkillSchema>;
 
 /** `POST /skills/import-github` (also "Sync from GitHub"). */
-export const ImportGithubSkillSchema = z.object({
-  repoUrl: z.string().trim().min(1).max(500),
-  category: z.enum(SKILL_CATEGORIES).optional(),
-  /** Only read and parse it, without saving (the import modal's preview). */
-  preview: z.boolean().optional(),
-});
+export const ImportGithubSkillSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    repoUrl: z.string().trim().min(1).max(500),
+    category: z.enum(SKILL_CATEGORIES).optional(),
+    /** Only read and parse it, without saving (the import modal's preview). */
+    preview: z.boolean().optional(),
+  }),
+);
 export type ImportGithubSkillInput = z.infer<typeof ImportGithubSkillSchema>;
 
 /** `POST /skills/generate`: an idea in plain words. */
-export const GenerateSkillSchema = z.object({
-  prompt: z.string().trim().min(10).max(MAX_SKILL_PROMPT),
-});
+export const GenerateSkillSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    prompt: z.string().trim().min(10).max(MAX_SKILL_PROMPT),
+  }),
+);
 export type GenerateSkillInput = z.infer<typeof GenerateSkillSchema>;
 
 export interface GeneratedSkill {

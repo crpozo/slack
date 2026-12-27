@@ -1,4 +1,5 @@
 import * as z from "zod";
+import { schema } from "./schema";
 import type { Role } from "./roles";
 
 // ---------------------------------------------------------------------------
@@ -98,21 +99,25 @@ const b64url = (max: number) =>
     .regex(/^[A-Za-z0-9_-]+$/);
 
 /** `POST /vault/passkey`: this device, enrolled (the Vault is open with the PIN). */
-export const RegisterVaultPasskeySchema = z.object({
-  id: b64url(1400),
-  publicKey: b64url(2000),
-  alg: z.number().int(),
-  clientDataJSON: b64url(4000),
-  name: z.string().trim().max(80).default(""),
-});
+export const RegisterVaultPasskeySchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    id: b64url(1400),
+    publicKey: b64url(2000),
+    alg: z.number().int(),
+    clientDataJSON: b64url(4000),
+    name: z.string().trim().max(80).default(""),
+  }),
+);
 
 /** `POST /vault/passkey/verify`: the device's answer to the challenge. */
-export const VerifyVaultPasskeySchema = z.object({
-  id: b64url(1400),
-  clientDataJSON: b64url(4000),
-  authenticatorData: b64url(2000),
-  signature: b64url(2000),
-});
+export const VerifyVaultPasskeySchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    id: b64url(1400),
+    clientDataJSON: b64url(4000),
+    authenticatorData: b64url(2000),
+    signature: b64url(2000),
+  }),
+);
 
 /** Admins see every secret; anyone else only the ones they saved or are listed in. Guests none. */
 export function canAccessVaultSecret(
@@ -199,62 +204,73 @@ const optionalText = (max: number) =>
     .optional()
     .transform((v) => v || undefined);
 
-const websiteField = optionalText(MAX_VAULT_WEBSITE).refine(
-  (v) => v === undefined || !!normalizeWebsite(v),
-  { message: "use a web address like https://example.com" },
+const websiteField = /* @__PURE__ */ schema(() =>
+  optionalText(MAX_VAULT_WEBSITE).refine((v) => v === undefined || !!normalizeWebsite(v), {
+    message: "use a web address like https://example.com",
+  }),
 );
 // Kept as typed: leading or trailing spaces can be part of a password.
-const passwordField = z
-  .string()
-  .min(1)
-  .max(MAX_VAULT_PASSWORD)
-  .refine((v) => v.trim().length > 0, { message: "the password is empty" });
-const allowedField = z
-  .array(z.string().min(1).max(128))
-  .max(MAX_VAULT_ALLOWED)
-  .transform((ids) => [...new Set(ids)]);
+const passwordField = /* @__PURE__ */ schema(() =>
+  z
+    .string()
+    .min(1)
+    .max(MAX_VAULT_PASSWORD)
+    .refine((v) => v.trim().length > 0, { message: "the password is empty" }),
+);
+const allowedField = /* @__PURE__ */ schema(() =>
+  z
+    .array(z.string().min(1).max(128))
+    .max(MAX_VAULT_ALLOWED)
+    .transform((ids) => [...new Set(ids)]),
+);
 
 /** `POST /vault`. */
-export const CreateVaultSecretSchema = z.object({
-  channelId: z.string().min(1).max(256),
-  name: z.string().trim().min(1).max(MAX_VAULT_NAME),
-  username: optionalText(MAX_VAULT_USERNAME),
-  website: websiteField,
-  password: passwordField,
-  /**
-   * Who else may see it (Phase 46). Omitted with `share` (`/secret`): the
-   * channel's members, as the card is posted for them.
-   */
-  allowedUserIds: allowedField.optional(),
-  /** Also post a "🔒 Shared a Secret" card in the channel (`/secret`). */
-  share: z.boolean().optional(),
-  /**
-   * Phase 72: a password sent as a secret message is kept in the Vault of who
-   * sent it and who received it: the channel's members get access as with
-   * `share`, with no card (the message is already there). Refused like `share`
-   * in a channel with people from outside MindfulTech.
-   */
-  withChannel: z.boolean().optional(),
-});
+export const CreateVaultSecretSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    channelId: z.string().min(1).max(256),
+    name: z.string().trim().min(1).max(MAX_VAULT_NAME),
+    username: optionalText(MAX_VAULT_USERNAME),
+    website: websiteField,
+    password: passwordField,
+    /**
+     * Who else may see it (Phase 46). Omitted with `share` (`/secret`): the
+     * channel's members, as the card is posted for them.
+     */
+    allowedUserIds: allowedField.optional(),
+    /** Also post a "🔒 Shared a Secret" card in the channel (`/secret`). */
+    share: z.boolean().optional(),
+    /**
+     * Phase 72: a password sent as a secret message is kept in the Vault of who
+     * sent it and who received it: the channel's members get access as with
+     * `share`, with no card (the message is already there). Refused like `share`
+     * in a channel with people from outside MindfulTech.
+     */
+    withChannel: z.boolean().optional(),
+  }),
+);
 export type CreateVaultSecretInput = z.input<typeof CreateVaultSecretSchema>;
 
 /** `PUT /vault/secrets/{secretId}` (Phase 46): what changes; a new password only when typed. */
-export const UpdateVaultSecretSchema = z.object({
-  channelId: z.string().min(1).max(256),
-  name: z.string().trim().min(1).max(MAX_VAULT_NAME),
-  // `""` clears them; the schema turns it into `undefined`.
-  username: optionalText(MAX_VAULT_USERNAME),
-  website: websiteField,
-  allowedUserIds: allowedField,
-  password: passwordField.optional(),
-});
+export const UpdateVaultSecretSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    channelId: z.string().min(1).max(256),
+    name: z.string().trim().min(1).max(MAX_VAULT_NAME),
+    // `""` clears them; the schema turns it into `undefined`.
+    username: optionalText(MAX_VAULT_USERNAME),
+    website: websiteField,
+    allowedUserIds: allowedField,
+    password: passwordField.optional(),
+  }),
+);
 export type UpdateVaultSecretInput = z.input<typeof UpdateVaultSecretSchema>;
 
 /**
  * `POST /vault/secrets/{secretId}/share` (Phase 68): tags a saved secret in a
  * conversation. Its members get access and a card there opens it.
  */
-export const ShareVaultSecretSchema = z.object({ channelId: z.string().min(1).max(256) });
+export const ShareVaultSecretSchema = /* @__PURE__ */ schema(() =>
+  z.object({ channelId: z.string().min(1).max(256) }),
+);
 
 // --- The Vault PIN (Phase 46) -----------------------------------------------
 
@@ -284,16 +300,20 @@ export function vaultPinProblem(pin: string): string | null {
   return null;
 }
 
-const pinField = z.string().regex(/^\d{4}$/, { message: "use exactly 4 digits" });
+const pinField = /* @__PURE__ */ schema(() =>
+  z.string().regex(/^\d{4}$/, { message: "use exactly 4 digits" }),
+);
 
 /** `POST /vault/pin`: the first PIN (a weak one is refused). */
-export const SetVaultPinSchema = z.object({
-  pin: pinField.refine((p) => vaultPinProblem(p) === null, {
-    message: "too easy to guess: avoid repeated or consecutive digits",
+export const SetVaultPinSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    pin: pinField.refine((p) => vaultPinProblem(p) === null, {
+      message: "too easy to guess: avoid repeated or consecutive digits",
+    }),
   }),
-});
+);
 /** `POST /vault/pin/verify` and `POST /vault/reveal/{secretId}`. */
-export const VaultPinSchema = z.object({ pin: pinField });
+export const VaultPinSchema = /* @__PURE__ */ schema(() => z.object({ pin: pinField }));
 
 /** `GET /vault/pin`. */
 export interface VaultPinStatus {

@@ -1,4 +1,5 @@
 import * as z from "zod";
+import { schema } from "./schema";
 // ---------------------------------------------------------------------------
 // AI News (Phase 35b; several sources since Phase 41): the latest AI stories
 // from a few publishers' feeds, read live by a stateless proxy (`GET /news`)
@@ -552,16 +553,20 @@ export const MAX_NEWS_CHAT_TURN_LENGTH = 4_000;
 /** How many earlier turns (questions and answers) go with a question. */
 export const MAX_NEWS_CHAT_HISTORY = 10;
 
-export const NewsChatTurnSchema = z.object({
-  role: z.enum(["user", "assistant"]),
-  content: z.string().trim().min(1).max(MAX_NEWS_CHAT_TURN_LENGTH),
-});
+export const NewsChatTurnSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    role: z.enum(["user", "assistant"]),
+    content: z.string().trim().min(1).max(MAX_NEWS_CHAT_TURN_LENGTH),
+  }),
+);
 export type NewsChatTurn = z.infer<typeof NewsChatTurnSchema>;
 
-export const AskNewsSchema = z.object({
-  question: z.string().trim().min(1).max(MAX_NEWS_QUESTION_LENGTH),
-  history: z.array(NewsChatTurnSchema).max(MAX_NEWS_CHAT_HISTORY).default([]),
-});
+export const AskNewsSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    question: z.string().trim().min(1).max(MAX_NEWS_QUESTION_LENGTH),
+    history: z.array(NewsChatTurnSchema).max(MAX_NEWS_CHAT_HISTORY).default([]),
+  }),
+);
 export type AskNewsInput = z.input<typeof AskNewsSchema>;
 
 /** A story an answer cites (`[3]` in its text), as the feed has it. */
@@ -585,10 +590,12 @@ export interface AskNewsResponse {
 // only for someone who can see the conversation.
 // ---------------------------------------------------------------------------
 
-export const AskChannelSchema = z.object({
-  question: z.string().trim().min(1).max(MAX_NEWS_QUESTION_LENGTH),
-  history: z.array(NewsChatTurnSchema).max(MAX_NEWS_CHAT_HISTORY).default([]),
-});
+export const AskChannelSchema = /* @__PURE__ */ schema(() =>
+  z.object({
+    question: z.string().trim().min(1).max(MAX_NEWS_QUESTION_LENGTH),
+    history: z.array(NewsChatTurnSchema).max(MAX_NEWS_CHAT_HISTORY).default([]),
+  }),
+);
 export type AskChannelInput = z.input<typeof AskChannelSchema>;
 
 /** `POST /channels/{channelId}/ask`. */
