@@ -92,10 +92,10 @@ const seed = (expiresIn) => {
     localStorage.setItem("slack.session", JSON.stringify({userId:"${ME}",email:"persona0@example.test",role:"admin"}));`;
 };
 
-
 /** Cada pantalla: su ruta y cuándo está su contenido de verdad (no el esqueleto). */
 const has = (selector) => `!!document.querySelector(${JSON.stringify(selector)})`;
-const says = (text) => `document.querySelector("main").textContent.includes(${JSON.stringify(text)})`;
+const says = (text) =>
+  `document.querySelector("main").textContent.includes(${JSON.stringify(text)})`;
 const SCREENS = {
   // Aparte: el tablero se abre desde su canal, con la app recién abierta.
   tablero: { path: "/app/tasks/b4", ready: says("Tarea 0"), alone: true },
@@ -246,7 +246,8 @@ async function session(names) {
   await page.until(`document.querySelector("main") && ${HOME}`);
   await page.until(`!!document.querySelector('[aria-label*="unread"]')`);
   await wait(300);
-  for (const turn of later ? ["1ª"] : ["1ª", "2ª"]) for (const name of names) await measure(page, name, turn);
+  for (const turn of later ? ["1ª"] : ["1ª", "2ª"])
+    for (const name of names) await measure(page, name, turn);
   if (page.errors.length) console.error(page.errors.join("\n"));
   await page.close();
   slowFeeds = false;
