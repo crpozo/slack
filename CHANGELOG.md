@@ -71,6 +71,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 
 ### Changed
 
+- **The app opens at once, and without a connection:** it starts from a copy saved on the device
+  instead of waiting for the network, and looks for a newer version behind it. The first time you
+  open it after an update you may see "New version available" a moment later: Reload opens the
+  new one, and so does the next launch.
+- **AI News' headline font no longer delays the app:** it loads without holding up the first
+  screen.
 - **Three quick reactions:** the bar next to a message offers your three most used reactions
   (it had six); the rest are in the picker, and the right-click menu still shows six.
 - **Standby channels drop to the bottom:** a channel put on standby moves below the rest of

@@ -698,6 +698,23 @@ front, when the browser comes back online and every 15 minutes while visible (it
 `index.html` again, uncached, and compares the bundle it names with its own). When one is up, a
 banner at the top offers **Reload**; **Later** hides it for that tab.
 
+The app opens from a copy saved on the device: the service worker (`apps/web/public/sw.js`) keeps
+`index.html`, `config.json` and the `/assets/*` files in Cache Storage, answers with them at once
+(also offline) and checks for newer ones behind it. So the first launch after a deploy still runs
+the previous version for a moment: once the new one is saved, the same banner shows, and Reload or
+the next launch opens it. Good to know:
+
+- Every launch checks the saved page and settings; after a week without a check, the launch waits
+  up to 4 seconds for it, so nobody opens a very old version. Files under `/assets/`
+  never change (their name carries a hash); those of older versions are deleted, except the
+  version just replaced. All of it is public and the same for everyone: no API answers, messages
+  or attachments are saved.
+- A new version replaces the saved one only when every file its `index.html` names is saved. A
+  deploy that lacks a file leaves people on the previous version.
+- Call links (`/call/*`) and everything else go to the network, as always.
+- **To switch it off:** set `SAVE_APP = false` in `sw.js` and deploy. Each device deletes its
+  copy the next time it opens the app and goes back to loading from the network.
+
 ## App logo and icons
 
 The official logo lives at `apps/web/public/logo.webp` (square, ideally 1024×1024). Every icon

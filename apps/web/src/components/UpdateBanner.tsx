@@ -1,16 +1,18 @@
 import { useEffect, useState } from "react";
-import { watchForUpdates } from "../lib/updates";
+import { reloadToLatest, watchForUpdates } from "../lib/updates";
 
 /**
  * "A new version is available" (Phase 39b): shown at the top of the window
  * once a deploy has replaced the bundle this tab is running (see
- * lib/updates.ts). Reload gets the new one; Later hides it for this tab
- * (nothing is stored, so the next load, which is the new version anyway,
- * starts clean).
+ * lib/updates.ts), or right after opening the app from the copy saved on the
+ * device if a newer one came down behind it. Reload gets the new one; Later
+ * hides it for this tab (nothing is stored, so the next load, which is the
+ * new version anyway, starts clean).
  */
 export function UpdateBanner() {
   const [available, setAvailable] = useState(false);
   const [dismissed, setDismissed] = useState(false);
+  const [reloading, setReloading] = useState(false);
 
   useEffect(() => watchForUpdates(() => setAvailable(true)), []);
 
@@ -29,7 +31,16 @@ export function UpdateBanner() {
           <strong className="font-semibold">New version available.</strong> Reload to get the latest
           update.
         </span>
-        <button type="button" onClick={() => location.reload()} className="btn-primary px-3 py-1">
+        <button
+          type="button"
+          disabled={reloading}
+          onClick={() => {
+            setReloading(true);
+            // Back on if the person chose to stay (something was still being sent).
+            void reloadToLatest().finally(() => setReloading(false));
+          }}
+          className="btn-primary px-3 py-1"
+        >
           Reload
         </button>
         <button
