@@ -1,24 +1,12 @@
-import { App } from "aws-cdk-lib";
-import { Match, Template } from "aws-cdk-lib/assertions";
+import { Match, type Template } from "aws-cdk-lib/assertions";
 import { beforeAll, describe, expect, it } from "vitest";
-import { SlackStack } from "../lib/slack-stack";
 import { RECONCILE_INPUT } from "../lib/user-sync";
 import { policiesOf } from "./policies";
-
-const synth = (context: Record<string, unknown> = {}) => {
-  const app = new App({
-    context: { "aws:cdk:bundling-stacks": [], budgetEmail: "alerts@example.com", ...context },
-  });
-  const stack = new SlackStack(app, "TestUserSync", {
-    env: { account: "123456789012", region: "us-east-1" },
-    stage: "dev",
-  });
-  return Template.fromStack(stack);
-};
+import { synth } from "./synth";
 
 let template: Template;
 beforeAll(() => {
-  template = synth();
+  template = synth("dev");
 }, 60_000);
 
 describe("Cognito → users sync", () => {
@@ -94,7 +82,7 @@ describe("Cognito → users sync", () => {
 
   it("creates a trail only when asked (-c cognitoTrail=true)", () => {
     expect(Object.keys(template.findResources("AWS::CloudTrail::Trail"))).toHaveLength(0);
-    synth({ cognitoTrail: "true" }).hasResourceProperties("AWS::CloudTrail::Trail", {
+    synth("dev", { cognitoTrail: "true" }).hasResourceProperties("AWS::CloudTrail::Trail", {
       TrailName: "slack-dev-management-events",
       IsLogging: true,
       EventSelectors: [

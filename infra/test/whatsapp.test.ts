@@ -4,18 +4,12 @@ import { Template } from "aws-cdk-lib/assertions";
 import { beforeAll, describe, expect, it } from "vitest";
 import { SlackStack } from "../lib/slack-stack";
 import { policiesOf } from "./policies";
+import { synth } from "./synth";
 
 let template: Template;
 
 beforeAll(() => {
-  const app = new App({
-    context: { "aws:cdk:bundling-stacks": [], budgetEmail: "alerts@example.com" },
-  });
-  const stack = new SlackStack(app, "TestWhatsApp", {
-    env: { account: "123456789012", region: "us-east-1" },
-    stage: "dev",
-  });
-  template = Template.fromStack(stack);
+  template = synth("dev");
 }, 60_000);
 
 type Statement = { Action: string | string[]; Resource: unknown };

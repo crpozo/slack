@@ -1,21 +1,13 @@
-import { App } from "aws-cdk-lib";
-import { Template } from "aws-cdk-lib/assertions";
+import type { Template } from "aws-cdk-lib/assertions";
 import { beforeAll, describe, expect, it } from "vitest";
-import { SlackStack } from "../lib/slack-stack";
 import { MESSAGES_ROUTES } from "../lib/tasks-api";
 import { roleStatements } from "./policies";
+import { synth } from "./synth";
 
 // Phase 61: the image gallery's sparse index on the messages table, and its route.
 let template: Template;
 beforeAll(() => {
-  const app = new App({
-    context: { "aws:cdk:bundling-stacks": [], budgetEmail: "alerts@example.com" },
-  });
-  const stack = new SlackStack(app, "TestGallery", {
-    env: { account: "123456789012", region: "us-east-1" },
-    stage: "dev",
-  });
-  template = Template.fromStack(stack);
+  template = synth("dev");
 }, 60_000);
 
 const statementsOf = (prefix: string) => roleStatements(template, prefix);
