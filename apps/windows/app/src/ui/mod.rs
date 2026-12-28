@@ -472,6 +472,10 @@ impl Shell {
                     ConversationEvent::Edit(id) => {
                         this.open_form(Form::Edit(id.clone()), window, cx)
                     }
+                    // Until they are here: the conversation of the web, which has both.
+                    ConversationEvent::Schedule(id) | ConversationEvent::Vault(id) => {
+                        this.with_web(cx, |web, cx| web.open(&format!("/app/{id}"), cx))
+                    }
                     ConversationEvent::Invite(id) => {
                         this.open_form(Form::Invite(id.clone()), window, cx)
                     }

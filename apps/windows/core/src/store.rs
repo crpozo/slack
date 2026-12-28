@@ -281,6 +281,25 @@ impl Store {
 
     // The server has the last word on these four; they only decide what is offered.
 
+    /// This person's newest message here, to change it with ↑.
+    pub fn my_last(&self) -> Option<&Message> {
+        let mut messages = self.messages().iter().rev();
+        messages.find(|m| m.user_id == self.me.user_id && !m.text.is_empty() && self.can_edit(m))
+    }
+
+    /// Whether a password sent here can be kept in the Vault: it is only the team's.
+    pub fn has_vault(&self, channel_id: &str) -> bool {
+        let guest = |id: &str| self.users.get(id).is_some_and(|u| u.role == Role::Guest);
+        let outside = match dm_members(channel_id) {
+            Some((one, other)) => guest(one) || guest(other),
+            None => match self.channels.get(channel_id) {
+                Some(channel) => channel.members.iter().any(|id| guest(id)),
+                None => true,
+            },
+        };
+        self.me.role != Role::Guest && !outside
+    }
+
     pub fn can_edit(&self, message: &Message) -> bool {
         self.can_react(message)
             && message.user_id == self.me.user_id
@@ -396,12 +415,22 @@ impl Store {
             Some(user) if !user.display_name.is_empty() => user.display_name.clone(),
             Some(user) => local_part(&user.email).to_owned(),
             None if user_id == self.me.user_id => local_part(&self.me.email).to_owned(),
+            None if user_id.starts_with(WHATSAPP_AUTHOR) => whatsapp_number(user_id),
             None => "unknown".to_owned(),
         }
     }
 
     /// The author's name: someone no longer in the directory still has their email.
     pub fn author_of(&self, message: &Message) -> String {
+        let theirs = message.whatsapp.as_ref();
+        if let Some(them) = theirs.filter(|it| it.direction.as_deref() == Some("in"))
+            && them
+                .name
+                .as_deref()
+                .is_some_and(|name| !name.trim().is_empty())
+        {
+            return them.called();
+        }
         if self.users.contains_key(&message.user_id) || message.user_email.is_empty() {
             self.name_of(&message.user_id)
         } else {

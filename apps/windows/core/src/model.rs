@@ -88,9 +88,9 @@ pub struct Channel {
     pub priority: u8,
     #[serde(default, deserialize_with = "status_of")]
     pub project_status: ProjectStatus,
-    /// A WhatsApp conversation, for whoever draws its icon.
-    #[serde(default, deserialize_with = "is_there")]
-    pub whatsapp: bool,
+    /// Of a WhatsApp conversation: who is on the other side.
+    #[serde(default, deserialize_with = "if_read")]
+    pub whatsapp: Option<WhatsApp>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,6 +114,62 @@ fn is_there<'de, D: Deserializer<'de>>(from: D) -> Result<bool, D::Error> {
         value,
         serde_json::Value::Null | serde_json::Value::Bool(false)
     ))
+}
+
+/// Something that can't be read is as good as nothing.
+fn if_read<'de, D: Deserializer<'de>, T: DeserializeOwned>(from: D) -> Result<Option<T>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(from)?).ok())
+}
+
+/// The bridge with WhatsApp: packages/shared/src/whatsapp.ts.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WhatsApp {
+    /// Their number: digits, with the country's.
+    pub wa_id: String,
+    /// The name of their profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Of a conversation: when they wrote last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_inbound_at: Option<i64>,
+    /// Of a message: `in` if they wrote it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<String>,
+}
+
+/// Whoever writes from WhatsApp has no account: their number says who they are.
+pub const WHATSAPP_AUTHOR: &str = "whatsapp:";
+/// For this long after they write, WhatsApp lets us answer whatever we want.
+const WHATSAPP_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
+
+impl WhatsApp {
+    pub fn number(&self) -> String {
+        whatsapp_number(&self.wa_id)
+    }
+
+    pub fn called(&self) -> String {
+        let name = self.name.as_deref().map(str::trim).unwrap_or_default();
+        match name.is_empty() {
+            true => self.number(),
+            false => name.to_owned(),
+        }
+    }
+
+    /// Until when it can be answered; `None`: they never wrote.
+    pub fn open_until(&self) -> Option<i64> {
+        self.last_inbound_at.map(|at| at + WHATSAPP_WINDOW_MS)
+    }
+
+    pub fn is_open(&self, now_ms: i64) -> bool {
+        self.open_until().is_some_and(|end| now_ms < end)
+    }
+}
+
+/// `+593991234567`
+pub fn whatsapp_number(id: &str) -> String {
+    let digits: String = id.chars().filter(char::is_ascii_digit).collect();
+    format!("+{digits}")
 }
 
 /// What can be changed of a channel from the sidebar; what isn't here stays.
@@ -256,6 +312,16 @@ pub struct Message {
     pub ai_notes: Option<AiNotes>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vault: Option<VaultCard>,
+    /// It came from WhatsApp or went there.
+    #[serde(
+        default,
+        deserialize_with = "if_read",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub whatsapp: Option<WhatsApp>,
+    /// `whatsapp`: its author wrote it from their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
     /// Set on thread replies, which never belong in the channel's own list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_sk: Option<String>,

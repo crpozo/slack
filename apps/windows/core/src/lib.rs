@@ -17,8 +17,10 @@ pub mod mentions;
 pub mod model;
 pub mod net;
 pub mod notify;
+pub mod paste;
 pub mod presign;
 pub mod session;
 pub mod store;
+pub mod writing;
 
 pub use background::Background;

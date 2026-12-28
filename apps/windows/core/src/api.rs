@@ -7,10 +7,11 @@ use std::time::Duration;
 use reqwest::{Client, Method, Response, Url, redirect};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::model::{Attachment, Message, readable};
 use crate::session::{TokenError, TokenSource};
+use crate::writing::VaultDraft;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// A transcription takes a while; API Gateway itself gives up after 30 seconds.
@@ -193,6 +194,37 @@ impl Api {
         let url = self.url(&["messages", channel_id, sk, "transcribe"])?;
         let answer: Answer = json(self.request(Method::POST, url).await?).await?;
         Ok(answer.transcript)
+    }
+
+    /// Keeps a password in the Vault, for whoever is in this conversation. `card`: also says so
+    /// there. The name it got, and whether the card was posted.
+    pub async fn keep_secret(
+        &self,
+        channel_id: &str,
+        draft: VaultDraft,
+        card: bool,
+    ) -> Result<(String, bool), ApiError> {
+        #[derive(Deserialize)]
+        struct Named {
+            name: String,
+        }
+        #[derive(Deserialize)]
+        struct Answer {
+            secret: Named,
+            #[serde(default)]
+            shared: bool,
+        }
+        let mut body = json!({
+            "channelId": channel_id,
+            "name": draft.name,
+            "password": draft.password.as_str(),
+        });
+        body[if card { "share" } else { "withChannel" }] = true.into();
+        if let Some(username) = draft.username {
+            body["username"] = username.into();
+        }
+        let answer: Answer = self.call(Method::POST, &["vault"], &[], Some(body)).await?;
+        Ok((answer.secret.name, answer.shared))
     }
 
     /// A conversation's pinned messages, the last one pinned first.

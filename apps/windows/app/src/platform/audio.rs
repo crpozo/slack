@@ -137,9 +137,15 @@ impl Player {
 
 impl Drop for Player {
     fn drop(&mut self) {
-        let _ = self.player.Pause();
-        let _ = self.player.Close();
-        let _ = self.source.Close();
+        let (player, source) = (self.player.clone(), self.source.clone());
+        // Closing waits, and Windows attends the window's messages meanwhile: not on its thread.
+        let closing = move || {
+            let _ = player.Pause();
+            let _ = player.Close();
+            let _ = source.Close();
+        };
+        let named = std::thread::Builder::new().name("audio".into());
+        drop(named.spawn(closing));
     }
 }
 

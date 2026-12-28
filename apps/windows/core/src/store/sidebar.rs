@@ -127,7 +127,7 @@ fn glyph_of(channel: &Channel) -> Glyph {
             Glyph::Marketing,
         ),
     ];
-    if channel.whatsapp {
+    if channel.whatsapp.is_some() {
         return Glyph::WhatsApp;
     }
     if channel.kind != ChannelType::Private {

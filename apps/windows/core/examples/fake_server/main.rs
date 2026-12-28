@@ -11,6 +11,7 @@
 //!   reply <text>     someone answers in the first thread there is (#general's)
 //!   mention <text>   someone mentions you in a public channel that isn't open
 //!   dm <text>        someone writes you a direct message, in one that isn't open
+//!   event <json>     that event, to everyone: a new task, an invitation…
 //!   drop             cuts every socket, without a close frame
 //!   down <seconds>   the same, and refuses new ones for that long
 //!   quit
@@ -248,6 +249,10 @@ fn obey(line: &str, world: &Shared) -> bool {
                 }
             });
         }
+        "event" => match serde_json::from_str(rest) {
+            Ok(event) => lock(world).push_event(event),
+            Err(_) => println!("that isn't an event"),
+        },
         "drop" => {
             println!("drop");
             lock(world).push(Push::Cut);
@@ -722,6 +727,9 @@ impl World {
                     json!({ "projectStatus": "standby", "isProject": c % 2 == 1 })
                 }
                 12 => json!({ "projectStatus": "completed" }),
+                5 | 8 => json!({ "whatsapp": {
+                    "waId": "593990000001", "phoneNumberId": "1", "name": "Rocío Vélez",
+                    "lastInboundAt": started - if c == 5 { 2 } else { 30 } * 60 * MINUTE } }),
                 23 => json!({ "archived": true }),
                 _ => json!({}),
             },
@@ -1514,11 +1522,19 @@ fn fill_general(general: &mut Channel, files: &mut HashMap<String, File>) {
                 "pdf" => "application/pdf",
                 "md" => "text/markdown",
                 "csv" => "text/csv",
+                // As a browser records it: the file doesn't say how long it is.
+                "webm" => "audio/webm",
                 _ => "application/octet-stream",
             };
             Some(add(&name, kind, std::fs::read(entry.path()).ok()?))
         });
-        let shown: Vec<Value> = shown.collect();
+        let mut shown: Vec<Value> = shown.collect();
+        for file in shown
+            .iter_mut()
+            .filter(|it| it["contentType"] == "audio/webm")
+        {
+            file["durationMs"] = 14_000.into();
+        }
         general.messages[OLD - 1 - 1]["text"] = "De todo un poco:".into();
         general.messages[OLD - 1 - 1]["attachments"] = shown.into();
     }

@@ -1,5 +1,6 @@
 //! One message.
 
+use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
 
@@ -38,6 +39,8 @@ pub struct View {
     /// It was just jumped to.
     pub marked: bool,
     pub me: String,
+    /// What to say of each reaction: who it is from.
+    pub reacted: BTreeMap<String, String>,
     pub can_react: bool,
     pub side: Side,
     /// The page of its first link, once it is known.
@@ -135,6 +138,8 @@ pub fn render(
     }
     let mine = message.user_id == view.me;
     let edited = message.is_edited && message.deleted_at.is_none();
+    // Its author wrote it from their own WhatsApp.
+    let from_whatsapp = message.via.as_deref() == Some("whatsapp");
     let faded = message.delivery == Some(Delivery::Pending);
     let sent = message.delivery.is_none() && message.deleted_at.is_none();
     let id = message.message_id.clone();
@@ -171,6 +176,7 @@ pub fn render(
                         .child(view.author.clone()),
                 )
                 .child(small(when::time_of(message.created_at)))
+                .children(from_whatsapp.then(|| small("via WhatsApp".into())))
                 .children(edited.then(|| small("(edited)".into())))
         }))
         .children(message.pinned_at.map(|_| {
@@ -195,6 +201,7 @@ pub fn render(
                 },
             ),
         )
+        .children((from_whatsapp && view.grouped).then(|| small("via WhatsApp".into())))
         .children((edited && view.grouped).then(|| small("(edited)".into())))
         .children(card)
         .children(videos)
@@ -338,6 +345,19 @@ fn quote(
     )
 }
 
+/// `You, Ana and Luis reacted with 👍`: three names, and how many more.
+pub fn who_reacted(names: &[String], emoji: &str) -> String {
+    let who = match names {
+        [] => return String::new(),
+        [one] => one.clone(),
+        [one, other] => format!("{one} and {other}"),
+        [one, two, three] => format!("{one}, {two} and {three}"),
+        [shown @ .., _] if shown.len() == 3 => format!("{} and 1 other", shown.join(", ")),
+        names => format!("{} and {} others", names[..3].join(", "), names.len() - 3),
+    };
+    format!("{who} reacted with {emoji}")
+}
+
 fn reactions(message: &Message, view: &View, cx: &Context<ConversationView>) -> Option<AnyElement> {
     let any = message.reactions.values().any(|people| !people.is_empty());
     any.then(|| {
@@ -354,6 +374,7 @@ fn reactions(message: &Message, view: &View, cx: &Context<ConversationView>) -> 
                     .map(|(emoji, people)| {
                         let mine = people.contains(&view.me);
                         let (sk, emoji) = (message.sk.clone(), emoji.clone());
+                        let who = view.reacted.get(&emoji).cloned().unwrap_or_default();
                         div()
                             .id(gpui::ElementId::Name(emoji.clone().into()))
                             .h(px(24.))
@@ -370,6 +391,7 @@ fn reactions(message: &Message, view: &View, cx: &Context<ConversationView>) -> 
                             })
                             .text_color(color(if mine { theme::TEXT } else { theme::MUTED }))
                             .cursor_pointer()
+                            .tooltip(tip(who.into()))
                             .child(emoji.clone())
                             .child(
                                 div()
@@ -1055,7 +1077,25 @@ pub fn size(bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{line_breaks, stage_size};
+    use super::{line_breaks, stage_size, who_reacted};
+
+    #[test]
+    fn a_reaction_says_whose_it_is() {
+        let names = ["You", "Ana", "Luis", "Zoë", "Iván"].map(str::to_owned);
+        assert_eq!(who_reacted(&names[..1], "👍"), "You reacted with 👍");
+        assert_eq!(
+            who_reacted(&names[..3], "👍"),
+            "You, Ana and Luis reacted with 👍"
+        );
+        assert_eq!(
+            who_reacted(&names[..4], "👍"),
+            "You, Ana, Luis and 1 other reacted with 👍"
+        );
+        assert_eq!(
+            who_reacted(&names, "👍"),
+            "You, Ana, Luis and 2 others reacted with 👍"
+        );
+    }
 
     #[test]
     fn a_video_fits_where_it_plays() {

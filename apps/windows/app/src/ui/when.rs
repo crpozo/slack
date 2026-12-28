@@ -31,6 +31,12 @@ pub fn short(ms: i64) -> String {
     }
 }
 
+/// `Mon 09:05`
+pub fn weekday_time(ms: i64) -> String {
+    let weekday: String = day_of(ms).weekday().to_string().chars().take(3).collect();
+    format!("{weekday} {}", time_of(ms))
+}
+
 /// `Today`, `Yesterday` or `Monday, December 28`.
 pub fn day_label(day: Date, today: Date) -> String {
     match (today - day).whole_days() {

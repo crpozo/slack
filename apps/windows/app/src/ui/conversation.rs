@@ -1,7 +1,7 @@
 //! A list of messages with its header and its composer: the open conversation, or the
 //! thread beside it.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::rc::Rc;
 use std::time::Duration;
@@ -14,7 +14,7 @@ use gpui::{
 };
 use gpui_base::Scrollbar;
 use slack_core::links::Video;
-use slack_core::model::{Attachment, ChannelType, Message};
+use slack_core::model::{Attachment, ChannelChange, ChannelType, Message, WhatsApp};
 use slack_core::store::{Mark, Store, is_grouped};
 
 use super::attachments::Actions;
@@ -22,12 +22,13 @@ use super::composer::{ComposerEvent, ComposerView};
 use super::details::Tab;
 use super::emoji::{EmojiEvent, EmojiPicker};
 use super::images::Images;
+use super::kit::quiet;
 use super::spot::Spot;
 use super::{Cover, icon_button, message, sidebar, tip, when};
 use crate::assets::{Icon, icon};
 use crate::chat::{Chat, ChatEvent, now_ms};
 use crate::settings::Settings;
-use crate::theme::{self, Token, color};
+use crate::theme::{self, Token, color, tint};
 use crate::webapps::{WebApps, WebEvent, Which};
 
 /// Ask for the page before when this few rows are left above.
@@ -96,6 +97,10 @@ pub enum ConversationEvent {
     Details(Tab),
     Edit(String),
     Invite(String),
+    /// A meeting with who is in this conversation.
+    Schedule(String),
+    /// A password of the Vault, for this conversation.
+    Vault(String),
 }
 
 enum Row {
@@ -169,8 +174,15 @@ impl ConversationView {
             cx.subscribe_in(&chat, window, |this, _, event, window, cx| {
                 this.on_chat(event, window, cx)
             }),
-            cx.subscribe(&composer, |this, _, event, _| match event {
-                ComposerEvent::Sent => this.list.scroll_to_end(),
+            cx.subscribe(&composer, |this, _, event, cx| {
+                let store = &this.chat.read(cx).store;
+                let id = store.active().unwrap_or_default().to_owned();
+                match event {
+                    ComposerEvent::Sent => this.list.scroll_to_end(),
+                    ComposerEvent::Schedule => cx.emit(ConversationEvent::Schedule(id)),
+                    ComposerEvent::Vault => cx.emit(ConversationEvent::Vault(id)),
+                    ComposerEvent::Go(path) => cx.emit(ConversationEvent::Web(path.clone())),
+                }
             }),
             // A picture arrived: the space was already kept for it, so nothing moves.
             cx.observe(&images, |_, _, cx| cx.notify()),
@@ -623,6 +635,7 @@ impl ConversationView {
                     room,
                     preview,
                     transcribing: chat.is_transcribing(&message.sk),
+                    reacted: reacted(store, &message),
                     author: store.author_of(&message),
                     quoted: message.reply_to.as_ref().map(|r| store.name_of(&r.user_id)),
                     grouped: *grouped,
@@ -1101,6 +1114,66 @@ impl ConversationView {
     }
 }
 
+fn reacted(store: &Store, message: &Message) -> BTreeMap<String, String> {
+    let me = &store.me().user_id;
+    let says = |(emoji, people): (&String, &Vec<String>)| {
+        let names: Vec<String> = people
+            .iter()
+            .map(|id| match id == me {
+                true => "You".to_owned(),
+                false => store.name_of(id),
+            })
+            .collect();
+        (emoji.clone(), message::who_reacted(&names, emoji))
+    };
+    message.reactions.iter().map(says).collect()
+}
+
+/// Over the box of a WhatsApp conversation: where what is written goes, or why nothing can be.
+fn on_whatsapp(them: &WhatsApp, now: i64) -> AnyElement {
+    let open = them.is_open(now);
+    let text = match (open, them.open_until()) {
+        (true, end) => format!(
+            "Your reply is sent to {} ({}) on WhatsApp, as plain text{}.",
+            them.called(),
+            them.number(),
+            end.map(|end| format!(", until {}", when::weekday_time(end)))
+                .unwrap_or_default(),
+        ),
+        (false, Some(_)) => "More than 24 hours since their last message: WhatsApp only allows an \
+                             approved template now. Templates are coming next; until then you can \
+                             reply once they write again."
+            .into(),
+        (false, None) => {
+            "They haven't written yet: WhatsApp only allows an approved template now. \
+                          Templates are coming next; until then you can reply once they write \
+                          again."
+                .into()
+        }
+    };
+    let tone = if open { theme::ONLINE } else { theme::WARNING };
+    div()
+        .mx_4()
+        .mb_1()
+        .px_3()
+        .py_1()
+        .flex()
+        .gap_2()
+        .rounded_md()
+        .bg(tint(tone, 0.1))
+        .text_size(px(12.))
+        .line_height(px(17.))
+        .child(
+            div()
+                .flex_none()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(color(tone))
+                .child("WhatsApp"),
+        )
+        .child(div().min_w_0().text_color(color(theme::MUTED)).child(text))
+        .into_any_element()
+}
+
 fn rule(label: SharedString, edge: Token, text: Token) -> AnyElement {
     let line = || div().flex_1().h(px(1.)).bg(color(edge));
     div()
@@ -1138,7 +1211,13 @@ impl Render for ConversationView {
             _ => None,
         };
         let open = store.active().and_then(|id| store.channel(id));
-        let writable = open.is_some_and(|c| !c.archived);
+        let archived = open.filter(|c| c.archived).map(|c| c.channel_id.clone());
+        let whatsapp = open
+            .filter(|c| !c.archived)
+            .and_then(|c| c.whatsapp.as_ref());
+        // After a day without a word of theirs, WhatsApp takes no answer.
+        let shut = whatsapp.is_some_and(|them| !them.is_open(now_ms()));
+        let writable = open.is_some_and(|c| !c.archived) && !shut;
         let messages = match note {
             Some(note) => div()
                 .size_full()
@@ -1166,16 +1245,39 @@ impl Render for ConversationView {
                     .children(note.is_none().then(|| Scrollbar::vertical(&self.list))),
             )
             .children(self.below(cx))
+            .children(whatsapp.map(|them| on_whatsapp(them, now_ms())))
             .children(match writable {
                 true => Some(self.composer.clone().into_any_element()),
-                false => open.map(|_| {
-                    div()
-                        .p_4()
-                        .text_sm()
-                        .text_color(color(theme::MUTED))
-                        .child("This channel is archived: you can read it, not write in it.")
-                        .into_any_element()
-                }),
+                false => {
+                    archived.map(|id| {
+                        div()
+                            .p_4()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap_3()
+                            .text_sm()
+                            .text_color(color(theme::MUTED))
+                            .child(icon(Icon::Archive, 15.))
+                            .child("This channel is archived. You can read it, but not post.")
+                            .children(store.row_options(&id).is_some_and(|it| it.archives).then(
+                                || {
+                                    quiet("unarchive", "Unarchive").on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            let change = ChannelChange {
+                                                archived: Some(false),
+                                                ..Default::default()
+                                            };
+                                            this.chat.update(cx, |chat, cx| {
+                                                chat.change_channel(&id, change, cx)
+                                            });
+                                        },
+                                    ))
+                                },
+                            ))
+                            .into_any_element()
+                    })
+                }
             })
             .children(self.menu(cx))
             .children(self.more(cx))

@@ -22,6 +22,7 @@ use slack_core::notify::{Alert, alert_for, alert_for_app};
 use slack_core::presign::Presigner;
 use slack_core::session::{TokenSource, cache};
 use slack_core::store::{Changed, Draft, Store};
+use slack_core::writing::VaultDraft;
 
 use crate::platform::audio::{AudioEvent, Player};
 use crate::ui::attachments::AudioState;
@@ -394,6 +395,40 @@ impl Chat {
     }
 
     // --- What the server knows of a conversation --------------------------------------------
+
+    /// Keeps a password in the Vault for whoever is in the open conversation. `card`: it is
+    /// shared here with a card (`/secret`); otherwise it was also sent as a secret message.
+    pub fn share_secret(&mut self, draft: VaultDraft, card: bool, cx: &mut Context<Self>) {
+        let Some(channel_id) = self.store.active().map(str::to_owned) else {
+            return;
+        };
+        if card && !self.store.has_vault(&channel_id) {
+            let text = "The Vault is for the MindfulTech team";
+            return cx.emit(ChatEvent::Toast(text.into()));
+        }
+        let kept = self.ask(
+            move |api| async move { api.keep_secret(&channel_id, draft, card).await },
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            let text = match (kept.await, card) {
+                (Ok((name, true)), true) => format!("🔒 {name} saved to the Vault and shared here"),
+                (Ok((name, false)), true) => {
+                    format!("{name} saved to the Vault; the card couldn't be posted")
+                }
+                (Err(err), true) => format!("Couldn't save the secret: {err}"),
+                (Ok((name, _)), false) => format!(
+                    "🔒 Sent as a secret and saved to the Vault as \"{name}\" for you and who \
+                     received it"
+                ),
+                (Err(_), false) => "Sent as a secret (deleted in 24 hours); it couldn't be saved \
+                                    to the Vault"
+                    .into(),
+            };
+            let _ = this.update(cx, |_, cx| cx.emit(ChatEvent::Toast(text)));
+        })
+        .detach();
+    }
 
     /// Asks the HTTP API for something. The error is for the person.
     fn ask<T, F>(
@@ -916,32 +951,37 @@ impl Chat {
         }
         self.stop_audio(cx);
         let (key, url) = (file.key.clone(), self.address(file, None));
+        let background = self.background.clone();
         cx.spawn(async move |this, cx| {
-            let url = url.await;
-            let _ = this.update(cx, |this, cx| {
-                let (events, mut heard) = mpsc::unbounded();
-                let player = url.and_then(|url| {
-                    Player::play(&url, events).map_err(|_| "Couldn't play it.".to_owned())
-                });
-                match player {
-                    Ok(player) => {
-                        player.set_rate(this.rate);
-                        let _events = cx.spawn(async move |this, cx| {
-                            while let Some(event) = heard.next().await {
-                                let _ = this.update(cx, |this, cx| this.on_audio(event, cx));
-                            }
-                        });
-                        this.audio = Some(Playing {
-                            key,
-                            player,
-                            playing: false,
-                            _events,
-                            _ticks: None,
-                        });
-                        cx.emit(ChatEvent::Audio);
-                    }
-                    Err(err) => cx.emit(ChatEvent::Toast(err)),
+            let (events, mut heard) = mpsc::unbounded();
+            // Not on the window's thread: Windows attends messages meanwhile, and the window
+            // can't be drawn in the middle of something else.
+            let player = match url.await {
+                Ok(url) => {
+                    let opened = background.run(async move { Player::play(&url, events) });
+                    let opened = opened.await.ok().and_then(Result::ok);
+                    opened.ok_or_else(|| "Couldn't play it.".to_owned())
                 }
+                Err(err) => Err(err),
+            };
+            let _ = this.update(cx, |this, cx| match player {
+                Ok(player) => {
+                    player.set_rate(this.rate);
+                    let _events = cx.spawn(async move |this, cx| {
+                        while let Some(event) = heard.next().await {
+                            let _ = this.update(cx, |this, cx| this.on_audio(event, cx));
+                        }
+                    });
+                    this.audio = Some(Playing {
+                        key,
+                        player,
+                        playing: false,
+                        _events,
+                        _ticks: None,
+                    });
+                    cx.emit(ChatEvent::Audio);
+                }
+                Err(err) => cx.emit(ChatEvent::Toast(err)),
             });
         })
         .detach();
