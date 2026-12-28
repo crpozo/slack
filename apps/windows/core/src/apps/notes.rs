@@ -511,7 +511,7 @@ pub enum Stage {
 }
 
 /// Some notes asked for: where from, and of which topic.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Asked {
     pub cursor: Option<String>,
     pub topic: Option<String>,
