@@ -60,6 +60,8 @@ pub struct SidebarView {
     desk: Option<String>,
     /// They are one of the few who may see the platform's insights.
     insights: bool,
+    /// The AI reads the news.
+    analyzing: bool,
     scroll: ScrollHandle,
     _events: Subscription,
 }
@@ -171,12 +173,18 @@ impl SidebarView {
             closed: None,
             desk: None,
             insights: false,
+            analyzing: false,
             scroll: ScrollHandle::new(),
             _events,
         };
         this.sync(cx);
         this.ask_for_insights(cx);
         this
+    }
+
+    pub fn set_analyzing(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.analyzing = on;
+        cx.notify();
     }
 
     /// Once per session, as the web does.
@@ -486,6 +494,12 @@ impl SidebarView {
         let insights = self.insights;
         let app = |label: &'static str, glyph: Icon, path: &'static str| {
             let here = self.desk.as_deref().is_some_and(|at| at.starts_with(path));
+            let busy = self.analyzing && path == "/app/news";
+            let side = if rail { 18. } else { 15. };
+            let says = match busy {
+                true => "AI News: analizando las noticias…",
+                false => label,
+            };
             let row = div()
                 .id(label)
                 .w_full()
@@ -496,7 +510,10 @@ impl SidebarView {
                 .gap_2()
                 .rounded_md()
                 .cursor_pointer()
-                .child(icon(glyph, if rail { 18. } else { 15. }))
+                .child(match busy {
+                    true => icon(Icon::Refresh, side).text_color(color(theme::ACCENT)),
+                    false => icon(glyph, side),
+                })
                 .on_click(cx.listener(move |_, _, _, cx| match path.starts_with('/') {
                     true => cx.emit(SidebarEvent::App(path.to_owned())),
                     // Another site.
@@ -511,10 +528,13 @@ impl SidebarView {
                     .hover(|s| s.bg(color(theme::HOVER)).text_color(color(theme::TEXT))),
             };
             match rail {
-                true => row.justify_center().tooltip(tip(label.into())),
-                false => row
-                    .child(div().flex_1().min_w_0().truncate().child(label))
-                    .children((!path.starts_with('/')).then(|| icon(Icon::Link, 12.).opacity(0.6))),
+                true => row.justify_center().tooltip(tip(says.into())),
+                false => match busy {
+                    true => row.tooltip(tip(says.into())),
+                    false => row,
+                }
+                .child(div().flex_1().min_w_0().truncate().child(label))
+                .children((!path.starts_with('/')).then(|| icon(Icon::Link, 12.).opacity(0.6))),
             }
             .into_any_element()
         };

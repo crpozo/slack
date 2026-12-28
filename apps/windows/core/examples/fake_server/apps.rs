@@ -57,6 +57,7 @@ pub fn all(now: i64) -> Vec<Box<dyn App>> {
         Box::new(super::calendar::Calendar::new(now)),
         Box::new(super::insights::Insights::new(now)),
         Box::new(super::music::Music::new(now)),
+        Box::new(super::news::News::new(now)),
         Box::new(super::skills::Skills::new(now)),
         Box::new(super::tasks::Tasks::new(now)),
         Box::new(super::team::Team::new(now)),

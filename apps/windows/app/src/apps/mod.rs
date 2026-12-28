@@ -5,6 +5,7 @@ pub mod assistant;
 pub mod calendar;
 pub mod insights;
 pub mod music;
+pub mod news;
 pub mod skills;
 pub mod tasks;
 pub mod team;

@@ -21,6 +21,12 @@ pub struct Settings {
     pub music_volume: u8,
     /// Where their player was left.
     pub music_place: Option<(f32, f32)>,
+    /// Of the news read aloud.
+    pub news_rate: f64,
+    /// The chat about the news shows beside them.
+    pub news_chat: bool,
+    /// The last breaking story that was closed.
+    pub news_alert: Option<String>,
     /// The channels that show their board beside them.
     pub boards_open: Vec<String>,
     /// How wide what goes beside the conversation is: a thread, a board.
@@ -42,6 +48,9 @@ impl Default for Settings {
             tools_open: true,
             music_volume: 60,
             music_place: None,
+            news_rate: 1.,
+            news_chat: false,
+            news_alert: None,
             boards_open: Vec::new(),
             thread_width: 400.,
             board_width: 500.,

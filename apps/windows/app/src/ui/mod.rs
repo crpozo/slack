@@ -42,6 +42,7 @@ use slack_core::store::Store;
 use crate::apps::assistant::Assistant;
 use crate::apps::calendar::ScheduleMeeting;
 use crate::apps::music::{Music, MusicEvent, MusicPage};
+use crate::apps::news::{News, NewsAudio, NewsEvent};
 use crate::apps::tasks::{BoardPane, TimeLog};
 use crate::apps::team::Team;
 use crate::apps::vault::ShareFromVault;
@@ -138,6 +139,8 @@ struct Open {
     board: Option<(Entity<BoardPane>, Subscription)>,
     /// Once the music has been opened.
     music: Option<(Entity<Music>, Subscription)>,
+    /// Once the news have been opened: what is read aloud goes on without their page.
+    news: Option<(Entity<NewsAudio>, Subscription)>,
     /// Absent without a server.
     calls: Option<Entity<Calls>>,
     web: Option<Entity<WebApps>>,
@@ -585,6 +588,7 @@ impl Shell {
             desk: None,
             board: None,
             music: None,
+            news: None,
             calls: None,
             web: None,
             _events,
@@ -682,13 +686,16 @@ impl Shell {
             let told = move |event: &AppEvent, window: &mut Window, cx: &mut App| {
                 let _ = shell.update(cx, |this, cx| this.on_app(event, window, cx));
             };
-            let desk = match path.starts_with("/app/music") {
-                true => {
-                    let music = self.music(host, window, cx);
-                    let page = cx.new(|cx| MusicPage::new(music, window, cx));
-                    Some(Desk::new(path, page, window, cx, told))
-                }
-                false => Desk::open(path, host, window, cx, told),
+            let desk = if path.starts_with("/app/music") {
+                let music = self.music(host, window, cx);
+                let page = cx.new(|cx| MusicPage::new(music, window, cx));
+                Some(Desk::new(path, page, window, cx, told))
+            } else if path.starts_with("/app/news") {
+                let audio = self.news(host, window, cx);
+                let page = cx.new(|cx| News::new(audio, window, cx));
+                Some(Desk::new(path, page, window, cx, told))
+            } else {
+                Desk::open(path, host, window, cx, told)
             };
             let Some(desk) = desk else {
                 // Not here yet: the web's, in a window.
@@ -728,6 +735,33 @@ impl Shell {
         });
         open.music = Some((music.clone(), events));
         music
+    }
+
+    /// The news of the session, and their voice, which goes on when their page is left.
+    fn news(
+        &mut self,
+        host: Host,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<NewsAudio> {
+        let Screen::Chat(open) = &mut self.screen else {
+            return cx.new(|cx| NewsAudio::new(host, cx));
+        };
+        if let Some((news, _)) = &open.news {
+            return news.clone();
+        }
+        let news = cx.new(|cx| NewsAudio::new(host, cx));
+        let events = cx.subscribe_in(&news, window, |this, _, event, window, cx| match event {
+            NewsEvent::Open => this.go("/app/news", window, cx),
+            NewsEvent::Analyzing(on) => {
+                if let Screen::Chat(open) = &this.screen {
+                    open.sidebar
+                        .update(cx, |view, cx| view.set_analyzing(*on, cx));
+                }
+            }
+        });
+        open.news = Some((news.clone(), events));
+        news
     }
 
     /// The board of the open project, if it shows here: a thread takes its place.
@@ -1493,6 +1527,13 @@ impl Render for Shell {
             Screen::Chat(open) => open.music.as_ref().map(|(music, _)| music.clone()),
             _ => None,
         };
+        // What is read aloud, anywhere but on the news themselves.
+        let pill = match &self.screen {
+            Screen::Chat(open) if !open.desk.as_ref().is_some_and(|it| it.has("/app/news")) => {
+                open.news.as_ref().map(|(news, _)| news.clone())
+            }
+            _ => None,
+        };
         let ringing = self.ringing(cx);
         let overlay = self.overlay.as_ref().map(|overlay| match overlay {
             Overlay::Palette(view, _) => view.clone().into_any_element(),
@@ -1524,6 +1565,7 @@ impl Render for Shell {
             })
             .child(content)
             .children(player)
+            .children(pill)
             .child(Cover::while_drawn(
                 "shell",
                 self.overlay.is_some() || ringing.is_some(),
