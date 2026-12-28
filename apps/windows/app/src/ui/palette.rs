@@ -13,8 +13,9 @@ use gpui::{
 };
 use gpui_base::input::{Input, InputEvent, InputState};
 use slack_core::api::{SearchResponse, SearchResult, search_terms};
-use slack_core::store::{Found, Target};
+use slack_core::store::{Found, Mark, Target};
 
+use super::sidebar::channel_icon;
 use super::when;
 use crate::chat::{Chat, now_ms};
 use crate::theme::{self, color};
@@ -191,18 +192,18 @@ impl Palette {
     }
 
     fn conversation(&self, ix: usize, found: &Found, cx: &Context<Self>) -> AnyElement {
-        let mark = match (found.dm, found.private) {
-            (true, _) => {
+        let mark = match found.mark {
+            Mark::Channel(kind) => channel_icon(kind, 15.).into_any_element(),
+            Mark::Person { online } => {
                 let dot = div().size(px(8.)).rounded_full().border_1();
-                match found.online {
+                match online {
                     true => dot
                         .bg(color(theme::ONLINE))
                         .border_color(color(theme::ONLINE)),
                     false => dot.border_color(color(theme::MUTED)),
                 }
+                .into_any_element()
             }
-            (_, true) => div().text_size(px(11.)).child("🔒"),
-            _ => div().child("#"),
         };
         self.row(ix, cx)
             .flex()

@@ -15,16 +15,17 @@ use gpui::{
 use gpui_base::Scrollbar;
 use gpui_base::input::Escape;
 use slack_core::model::{Attachment, ChannelType, Message};
-use slack_core::store::{Store, is_grouped};
+use slack_core::store::{Mark, Store, is_grouped};
 
 use super::attachments::Actions;
 use super::composer::{ComposerEvent, ComposerView};
 use super::emoji::{EmojiEvent, EmojiPicker};
 use super::images::Images;
-use super::{message, when};
+use super::{icon_button, message, sidebar, tip, when};
+use crate::assets::{Icon, icon};
 use crate::chat::{Chat, ChatEvent, now_ms};
 use crate::settings::Settings;
-use crate::theme::{self, color};
+use crate::theme::{self, Token, color};
 
 /// Ask for the page before when this few rows are left above.
 const OLDER_AHEAD: usize = 12;
@@ -110,6 +111,8 @@ pub struct ConversationView {
     /// The message jumped to.
     marked: Option<(String, Task<()>)>,
     typing: Vec<String>,
+    /// Whether the other person of a direct message is connected.
+    online: bool,
     /// How many people are in this channel's call.
     in_call: usize,
     _typing: Task<()>,
@@ -171,6 +174,7 @@ impl ConversationView {
             menu: None,
             marked: None,
             typing: Vec::new(),
+            online: false,
             in_call: 0,
             _typing: Task::ready(()),
             _subscriptions,
@@ -200,6 +204,14 @@ impl ConversationView {
             }
             (ChatEvent::Jump(sk), Side::Channel) => self.jump(sk.clone(), cx),
             (ChatEvent::Typing, Side::Channel) => self.sync_typing(cx),
+            (ChatEvent::Sidebar, Side::Channel) => {
+                let store = &self.chat.read(cx).store;
+                let online = store.active().is_some_and(|id| store.is_online(id));
+                if online != self.online {
+                    self.online = online;
+                    cx.notify();
+                }
+            }
             (ChatEvent::Audio, _) => {
                 let has_audio = |m: &&Message| {
                     let audio = |a: &Attachment| a.content_type.starts_with("audio/");
@@ -456,9 +468,9 @@ impl ConversationView {
         let store = &self.chat.read(cx).store;
         let id = store.active()?;
         let bar = div()
-            .h(px(52.))
+            .h(px(56.))
             .flex_none()
-            .px_5()
+            .px_4()
             .flex()
             .items_center()
             .gap_3()
@@ -466,54 +478,73 @@ impl ConversationView {
             .border_color(color(theme::BORDER));
         let title = |text: String| {
             div()
-                .flex_none()
-                .font_weight(FontWeight::BOLD)
-                .text_color(color(theme::STRONG))
+                .truncate()
+                .text_size(px(16.))
+                .line_height(px(20.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(color(theme::TEXT))
                 .child(text)
-        };
-        let quiet = |id: &'static str, label: &'static str| {
-            div()
-                .id(id)
-                .flex_none()
-                .text_sm()
-                .cursor_pointer()
-                .text_color(color(theme::MUTED))
-                .hover(|s| s.text_color(color(theme::STRONG)))
-                .child(label)
         };
         if self.side == Side::Thread {
             return Some(
                 bar.child(title("Thread".into()))
                     .child(div().flex_1())
                     .child(
-                        quiet("close-thread", "✕").on_click(cx.listener(|this, _, _, cx| {
-                            this.chat.update(cx, |chat, cx| chat.close_thread(cx));
-                        })),
+                        icon_button("close-thread", Icon::Close, 17.).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.chat.update(cx, |chat, cx| chat.close_thread(cx));
+                            },
+                        )),
                     )
                     .into_any_element(),
             );
         }
         let channel = store.channel(id)?;
-        let label = match channel.kind {
-            ChannelType::Dm => store.label_of(id),
-            _ => format!("# {}", store.label_of(id)),
+        let mark = match store.glyph(id) {
+            Some(Mark::Channel(kind)) => Some(sidebar::channel_icon(kind, 17.)),
+            _ => None,
         };
+        let presence = (channel.kind == ChannelType::Dm).then(|| {
+            let dot = div().size(px(10.)).rounded_full();
+            let (dot, says) = match store.is_online(id) {
+                true => (dot.bg(color(theme::ONLINE)), "Online"),
+                false => (dot.border_2().border_color(color(theme::MUTED)), "Offline"),
+            };
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(12.))
+                .text_color(color(theme::MUTED))
+                .child(dot)
+                .child(says)
+        });
         let topic = channel.topic.clone().filter(|t| !t.is_empty());
+        let topic = topic.map(|topic| {
+            div()
+                .truncate()
+                .text_size(px(12.))
+                .line_height(px(15.))
+                .text_color(color(theme::MUTED))
+                .child(topic)
+        });
         let url = format!("{}/app/{id}", super::SITE);
         Some(
-            bar.child(title(label))
+            bar.children(mark)
                 .child(
                     div()
-                        .flex_1()
                         .min_w_0()
-                        .truncate()
-                        .text_sm()
-                        .text_color(color(theme::MUTED))
+                        .child(title(store.label_of(id)))
                         .children(topic),
                 )
+                .children(presence)
+                .child(div().flex_1())
                 .child(self.call_buttons(id, cx))
                 .child(
-                    quiet("open-in-browser", "Open in browser")
+                    icon_button("open-in-browser", Icon::Link, 17.)
+                        .size(px(34.))
+                        .tooltip(tip("Open in browser: files, pins and settings".into()))
                         .on_click(move |_, _, cx| super::open_link(&url, cx)),
                 )
                 .into_any_element(),
@@ -521,37 +552,44 @@ impl ConversationView {
     }
 
     fn call_buttons(&self, channel_id: &str, cx: &Context<Self>) -> AnyElement {
-        let button = |id: &'static str, video: bool| {
+        let button = |button: gpui::Stateful<gpui::Div>, video: bool| {
             let channel_id = channel_id.to_owned();
-            div()
-                .id(id)
-                .flex_none()
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .cursor_pointer()
-                .text_sm()
-                .hover(|s| s.bg(color(theme::HOVER)))
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(ConversationEvent::Call {
-                        channel_id: channel_id.clone(),
-                        video,
-                    })
-                }))
+            button.on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(ConversationEvent::Call {
+                    channel_id: channel_id.clone(),
+                    video,
+                })
+            }))
         };
         let voice = match self.in_call {
-            0 => button("call", false).child("📞"),
-            people => button("call", false)
+            0 => button(icon_button("call", Icon::Phone, 17.), false)
+                .size(px(34.))
+                .tooltip(tip("Voice call".into())),
+            people => button(div().id("call"), false)
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .h(px(30.))
+                .px_3()
+                .rounded_md()
+                .cursor_pointer()
+                .font_weight(FontWeight::SEMIBOLD)
                 .bg(color(theme::ONLINE))
-                .text_color(color(theme::ON_ACCENT))
+                .text_color(color(theme::ON_COLOR))
+                .child(icon(Icon::Phone, 14.).text_color(color(theme::ON_COLOR)))
                 .child(format!("Join the call · {people}")),
         };
         div()
             .flex_none()
             .flex()
+            .items_center()
             .gap_1()
             .child(voice)
-            .child(button("video-call", true).child("🎥"))
+            .child(
+                button(icon_button("video-call", Icon::Video, 18.), true)
+                    .size(px(34.))
+                    .tooltip(tip("Video call".into())),
+            )
             .into_any_element()
     }
 
@@ -580,7 +618,7 @@ impl ConversationView {
             div()
                 .h(px(18.))
                 .flex_none()
-                .px_5()
+                .px_4()
                 .truncate()
                 .text_size(px(12.))
                 .text_color(color(theme::MUTED))
@@ -616,14 +654,28 @@ impl ConversationView {
         let message = store.message(sk)?;
         type Act = fn(&mut ConversationView, String, &mut Window, &mut Context<ConversationView>);
         let entry = |id: &'static str, label: &'static str, danger: bool| {
+            let glyph = match id {
+                "reply" => Icon::Reply,
+                "thread" => Icon::Message,
+                "copy" => Icon::Copy,
+                "pin" => Icon::Pin,
+                "unpin" => Icon::PinOff,
+                "edit" => Icon::Pencil,
+                _ => Icon::Trash,
+            };
+            let tone = |quiet| color(if danger { theme::DANGER } else { quiet });
             div()
                 .id(id)
-                .px_3()
-                .py_1()
+                .h(px(32.))
+                .px_2()
+                .flex()
+                .items_center()
+                .gap_2()
                 .cursor_pointer()
                 .rounded_md()
-                .text_color(color(if danger { theme::DANGER } else { theme::TEXT }))
+                .text_color(tone(theme::TEXT))
                 .hover(|s| s.bg(color(theme::HOVER)))
+                .child(icon(glyph, 15.).text_color(tone(theme::MUTED)))
                 .child(label)
         };
         let item = |id: &'static str, label: &'static str, danger: bool, act: Act| {
@@ -640,7 +692,7 @@ impl ConversationView {
         let edits = store.can_edit(message);
         let deletes = store.can_delete(message);
         let actions = div()
-            .min_w(px(180.))
+            .min_w(px(200.))
             .p_1()
             .flex()
             .flex_col()
@@ -707,11 +759,11 @@ impl ConversationView {
     }
 }
 
-fn rule(label: SharedString, edge: u32, text: u32) -> AnyElement {
+fn rule(label: SharedString, edge: Token, text: Token) -> AnyElement {
     let line = || div().flex_1().h(px(1.)).bg(color(edge));
     div()
         .w_full()
-        .px_5()
+        .px_4()
         .py_2()
         .flex()
         .items_center()

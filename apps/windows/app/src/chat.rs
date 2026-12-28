@@ -12,7 +12,9 @@ use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Ta
 use slack_core::Background;
 use slack_core::api::{Api, SearchResponse};
 use slack_core::files::{self, Meta, Source};
-use slack_core::model::{Attachment, ClientAction, GENERAL_CHANNEL_ID, ListOp, ServerEvent};
+use slack_core::model::{
+    Attachment, ChannelChange, ClientAction, GENERAL_CHANNEL_ID, ListOp, ServerEvent,
+};
 use slack_core::net::{Connection, Status, Update};
 use slack_core::notify::{Alert, alert_for};
 use slack_core::presign::Presigner;
@@ -565,6 +567,37 @@ impl Chat {
     pub fn pin(&mut self, sk: &str, pinned: bool, cx: &mut Context<Self>) {
         let action = self.store.set_pinned(sk, pinned);
         self.act(action, cx);
+    }
+
+    // --- The list's own menu -------------------------------------------------------------
+
+    pub fn pin_chat(&mut self, channel_id: &str, pinned: bool, cx: &mut Context<Self>) {
+        match self.store.pin_chat(channel_id, pinned) {
+            Ok(action) => {
+                self.send(action);
+                cx.emit(ChatEvent::Sidebar);
+            }
+            Err(why) => cx.emit(ChatEvent::Toast(why)),
+        }
+    }
+
+    pub fn move_channel(&mut self, channel_id: &str, target: &str, cx: &mut Context<Self>) {
+        if let Some(action) = self.store.move_channel(channel_id, target) {
+            self.send(action);
+            cx.emit(ChatEvent::Sidebar);
+        }
+    }
+
+    pub fn change_channel(
+        &mut self,
+        channel_id: &str,
+        change: ChannelChange,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(action) = self.store.change_channel(channel_id, change) {
+            self.send(action);
+            cx.emit(ChatEvent::Sidebar);
+        }
     }
 
     fn act(&mut self, action: Option<ClientAction>, cx: &mut Context<Self>) {

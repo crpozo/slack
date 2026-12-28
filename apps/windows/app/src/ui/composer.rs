@@ -16,10 +16,12 @@ use slack_core::model::text_too_long;
 use super::conversation::Side;
 use super::emoji::{EmojiEvent, EmojiPicker};
 use super::message::size;
+use super::{icon_button, tip};
+use crate::assets::{Icon, icon};
 use crate::chat::{Chat, ChatEvent, Outgoing, Upload, UploadState};
 use crate::platform::audio::Recorder;
 use crate::settings::Settings;
-use crate::theme::{self, color};
+use crate::theme::{self, color, tint};
 
 const MAX_FILES: usize = 10;
 /// A voice message sends itself at this length.
@@ -127,7 +129,10 @@ impl ComposerView {
             let store = &self.chat.read(cx).store;
             let channel_id = store.active().map(str::to_owned);
             let draft = channel_id.as_deref().and_then(|id| store.draft(id));
-            let label = channel_id.as_deref().map(|id| store.label_of(id));
+            let label = channel_id.as_deref().map(|id| match store.is_dm(id) {
+                true => store.label_of(id),
+                false => format!("#{}", store.label_of(id)),
+            });
             match self.side {
                 Side::Channel => (
                     channel_id.clone(),
@@ -457,6 +462,10 @@ impl ComposerView {
 
     fn banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let store = &self.chat.read(cx).store;
+        let glyph = match self.editing {
+            Some(_) => Icon::Pencil,
+            None => Icon::Reply,
+        };
         let text = if self.editing.is_some() {
             "Editing. Enter saves, Esc cancels.".to_owned()
         } else {
@@ -475,14 +484,21 @@ impl ComposerView {
         Some(
             div()
                 .flex()
+                .items_center()
                 .gap_2()
-                .text_sm()
+                .px_3()
+                .py_1()
+                .border_b_1()
+                .border_color(color(theme::BORDER))
                 .text_color(color(theme::MUTED))
+                .child(icon(glyph, 15.).text_color(color(theme::ACCENT)))
                 .child(div().flex_1().min_w_0().truncate().child(text))
                 .child(
-                    link("cancel", "Cancel").on_click(cx.listener(|this, _, window, cx| {
-                        this.cancel(window, cx);
-                    })),
+                    icon_button("cancel", Icon::Close, 15.)
+                        .tooltip(tip("Cancel (Esc)".into()))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.cancel(window, cx);
+                        })),
                 )
                 .into_any_element(),
         )
@@ -499,11 +515,9 @@ impl ComposerView {
         }
         let looks = self.looks_secret && !self.as_text;
         match (self.takes_secrets(), self.secret, looks) {
-            (true, true, _) => {
-                Some("🔒 It will be sent as a secret: hidden, and deleted in 24 hours.")
-            }
-            (true, _, true) => Some("🔒 This looks like a password: it will be sent as a secret."),
-            (false, _, true) => Some("🔒 This looks like a password. It can't be hidden here."),
+            (true, true, _) => Some("Secret: hidden until revealed, and deleted in 24 hours."),
+            (true, _, true) => Some("Looks like a password: it will be sent as a secret."),
+            (false, _, true) => Some("Looks like a password. It can't be hidden here."),
             _ => None,
         }
     }
@@ -513,9 +527,15 @@ impl ComposerView {
         Some(
             div()
                 .flex()
+                .items_center()
                 .gap_2()
-                .text_sm()
-                .text_color(color(theme::ACCENT))
+                .px_3()
+                .py_2()
+                .border_b_1()
+                .border_color(color(theme::BORDER))
+                .bg(tint(theme::WARNING, 0.1))
+                .text_color(color(theme::MUTED))
+                .child(icon(Icon::Lock, 15.).text_color(color(theme::WARNING)))
                 .child(div().flex_1().min_w_0().child(text))
                 .child(
                     link("as-text", action).on_click(cx.listener(|this, _, _, cx| {
@@ -534,6 +554,9 @@ impl ComposerView {
                 .flex()
                 .flex_wrap()
                 .gap_2()
+                .p_2()
+                .border_b_1()
+                .border_color(color(theme::BORDER))
                 .children(self.files.iter().enumerate().map(|(ix, file)| {
                     let upload = file.upload.read(cx);
                     let state = match &upload.state {
@@ -582,10 +605,13 @@ impl ComposerView {
         })
     }
 
-    fn buttons(&self, cx: &Context<Self>) -> AnyElement {
+    /// What goes after the text, or the recording under way.
+    fn ending(&self, cx: &Context<Self>) -> AnyElement {
         if let Some(recording) = &self.recording {
             let seconds = recording.since.elapsed().as_secs();
             return div()
+                .h(px(36.))
+                .pr_2()
                 .flex()
                 .items_center()
                 .gap_3()
@@ -600,43 +626,70 @@ impl ComposerView {
                 ))
                 .into_any_element();
         }
-        let icon = |id: &'static str, glyph: &'static str| {
-            div()
-                .id(id)
-                .size(px(28.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_md()
-                .cursor_pointer()
-                .text_color(color(theme::MUTED))
-                .hover(|s| s.bg(color(theme::HOVER)).text_color(color(theme::STRONG)))
-                .child(glyph)
-        };
+        let ready = !self.input.read(cx).value().trim().is_empty() || !self.files.is_empty();
         div()
             .flex()
             .items_center()
             .gap_1()
             .child(
-                icon("attach", "📎")
-                    .on_click(cx.listener(|this, _, window, cx| this.choose_files(window, cx))),
-            )
-            .child(
-                icon("emoji", "🙂")
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_picker(window, cx))),
-            )
-            .child(
-                icon("voice", "🎤")
+                icon_button("voice", Icon::Mic, 17.)
+                    .size(px(36.))
+                    .tooltip(tip("Voice message".into()))
                     .on_click(cx.listener(|this, _, window, cx| this.record(window, cx))),
             )
             .child(
-                icon("secret", "🔒")
-                    .opacity(if self.secret { 1. } else { 0.6 })
+                div()
+                    .id("send")
+                    .size(px(36.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(color(theme::PRIMARY))
+                    .opacity(if ready { 1. } else { 0.5 })
+                    .tooltip(tip("Send (Enter)".into()))
+                    .child(icon(Icon::Send, 16.).text_color(color(theme::ON_ACCENT)))
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.secret = !this.secret;
+                        let text = this.input.read(cx).value().to_string();
+                        this.send(text, false, window, cx);
                         this.focus(window, cx);
-                        cx.notify();
                     })),
+            )
+            .into_any_element()
+    }
+
+    /// What goes before the text.
+    fn beginning(&self, cx: &Context<Self>) -> AnyElement {
+        let button = |id: &'static str, glyph: Icon, says: &'static str| {
+            icon_button(id, glyph, 17.)
+                .size(px(36.))
+                .tooltip(tip(says.into()))
+        };
+        let secret = button("secret", Icon::Lock, "Send as a secret");
+        // A thread has no secrets.
+        let secret = (self.side == Side::Channel).then(|| {
+            match self.secret {
+                true => secret.bg(tint(theme::WARNING, 0.2)),
+                false => secret,
+            }
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.secret = !this.secret;
+                this.focus(window, cx);
+                cx.notify();
+            }))
+        });
+        div()
+            .flex()
+            .items_center()
+            .children(secret)
+            .child(
+                button("attach", Icon::Paperclip, "Attach files")
+                    .on_click(cx.listener(|this, _, window, cx| this.choose_files(window, cx))),
+            )
+            .child(
+                button("emoji", Icon::Smile, "Emoji")
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_picker(window, cx))),
             )
             .into_any_element()
     }
@@ -662,9 +715,11 @@ impl Render for ComposerView {
         div()
             .relative()
             .flex_none()
-            .px_5()
-            .pb_4()
-            .pt_1()
+            .px_4()
+            .pb_2()
+            .pt_2()
+            .border_t_1()
+            .border_color(color(theme::BORDER))
             .flex()
             .flex_col()
             .gap_1()
@@ -689,38 +744,57 @@ impl Render for ComposerView {
                     div()
                         .absolute()
                         .bottom_full()
-                        .left(px(20.))
+                        .left(px(16.))
                         .child(picker.clone()),
                 )
                 .with_priority(1)
             }))
-            .children(self.banner(cx))
-            .children(self.secret_note(cx))
-            .children(self.chips(cx))
             .child(
                 div()
-                    .id("composer")
-                    .flex()
-                    .items_end()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
-                    .rounded_lg()
+                    .rounded(px(12.))
+                    .overflow_hidden()
                     .border_1()
                     .border_color(color(edge))
-                    .bg(color(theme::RAISED))
-                    .on_click(move |_, window, cx| {
-                        input.update(cx, |state, cx| state.focus(window, cx));
-                    })
+                    .bg(tint(theme::RAISED, 0.6))
+                    .children(self.banner(cx))
+                    .children(self.secret_note(cx))
+                    .children(self.chips(cx))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .py(px(3.))
-                            .child(Textarea::new(&self.input)),
-                    )
-                    .child(self.buttons(cx)),
+                            .id("composer")
+                            .flex()
+                            .items_end()
+                            .gap_1()
+                            .p(px(6.))
+                            .on_click(move |_, window, cx| {
+                                input.update(cx, |state, cx| state.focus(window, cx));
+                            })
+                            .child(self.beginning(cx))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .py(px(7.))
+                                    .child(Textarea::new(&self.input)),
+                            )
+                            .child(self.ending(cx)),
+                    ),
             )
+            .children((self.side == Side::Channel && !self.too_long).then(|| {
+                let key =
+                    |text: &'static str| div().font_weight(gpui::FontWeight::BOLD).child(text);
+                div()
+                    .px_1()
+                    .flex()
+                    .gap_1()
+                    .text_size(px(11.))
+                    .line_height(px(15.))
+                    .text_color(color(theme::MUTED))
+                    .child(key("Enter"))
+                    .child("to send ·")
+                    .child(key("Shift + Enter"))
+                    .child("for a new line · **bold** _italic_ `code`")
+            }))
             .children(self.too_long.then(|| {
                 div()
                     .text_sm()

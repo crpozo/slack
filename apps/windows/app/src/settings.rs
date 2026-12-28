@@ -9,6 +9,12 @@ use slack_core::session::data_dir;
 pub struct Settings {
     pub sounds: bool,
     pub notifications: bool,
+    pub light: bool,
+    /// The sidebar as a rail of icons.
+    pub rail: bool,
+    /// The sidebar's archived channels and tools, unfolded.
+    pub archived_open: bool,
+    pub tools_open: bool,
     /// Most recent first.
     pub recent_emoji: Vec<String>,
 }
@@ -18,6 +24,10 @@ impl Default for Settings {
         Self {
             sounds: true,
             notifications: true,
+            light: false,
+            rail: false,
+            archived_open: false,
+            tools_open: true,
             recent_emoji: Vec::new(),
         }
     }

@@ -138,6 +138,8 @@ struct Channel {
     replies: Vec<Value>,
     /// Per person, the last message they have read.
     reads: Value,
+    /// How the sidebar lists it: `priority`, `projectStatus` and the like.
+    listed: Value,
 }
 
 #[derive(Clone)]
@@ -598,7 +600,8 @@ impl Channel {
     }
 
     fn row(&self) -> Value {
-        let mut row = json!({
+        let mut row = self.listed.clone();
+        for (field, value) in json!({
             "channelId": self.id,
             "name": self.name,
             "type": self.kind,
@@ -606,7 +609,13 @@ impl Channel {
             "createdAt": self.created,
             "archived": self.name == CHANNELS[CHANNELS.len() - 1],
             "reads": self.reads,
-        });
+        })
+        .as_object()
+        .into_iter()
+        .flatten()
+        {
+            row[field] = value.clone();
+        }
         if let Some(last) = self.last {
             row["lastMessageAt"] = last.into();
         }
@@ -639,6 +648,14 @@ impl World {
             messages: Vec::new(),
             replies: Vec::new(),
             reads: json!({}),
+            listed: match c {
+                1..=3 => json!({ "priority": c, "isProject": c == 2 }),
+                7 | 10 | 11 | 13 | 16 => {
+                    json!({ "projectStatus": "standby", "isProject": c % 2 == 1 })
+                }
+                12 => json!({ "projectStatus": "completed" }),
+                _ => json!({}),
+            },
         });
         // The last two have no DM yet: opening one creates it.
         let dms = (1..PEOPLE.len() - 2).map(|peer| new_dm(peer, started - 60 * DAY));
@@ -707,6 +724,18 @@ impl World {
         match (text_of(&frame, "action"), op) {
             ("channel", "list") => vec![self.channel_list()],
             ("channel", "dm") => self.open_dm(&frame),
+            ("channel", "update") => {
+                let channel = self.channels.iter_mut().find(|c| c.id == channel_id);
+                let Some(channel) = channel else {
+                    return error("CHANNEL_NOT_FOUND", &Value::Null);
+                };
+                for field in ["priority", "projectStatus", "marketing", "informational"] {
+                    if let Some(value) = frame.get(field) {
+                        channel.listed[field] = value.clone();
+                    }
+                }
+                vec![json!({ "type": "channel.updated", "channel": channel.row() })]
+            }
             ("user", "list") => vec![user_list(), self.user_prefs()],
             ("history", _) => {
                 if frame["thread"].is_null() {
@@ -1160,6 +1189,7 @@ fn new_dm(peer: usize, created: i64) -> Channel {
         messages: Vec::new(),
         replies: Vec::new(),
         reads: json!({}),
+        listed: json!({}),
     }
 }
 

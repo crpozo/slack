@@ -61,6 +61,66 @@ pub struct Channel {
     /// Per person, the newest message they have seen.
     #[serde(default)]
     pub reads: HashMap<String, ReadMark>,
+    #[serde(default)]
+    pub created_by: String,
+    #[serde(default)]
+    pub created_at: i64,
+    /// Of a private channel.
+    #[serde(default)]
+    pub members: Vec<String>,
+    /// Where the sidebar lists it and how: see `store::Section`.
+    #[serde(default)]
+    pub is_project: bool,
+    /// Absent: by its name.
+    #[serde(default)]
+    pub informational: Option<bool>,
+    #[serde(default)]
+    pub marketing: bool,
+    /// 1 first, 2 second, 3 third; 0 none.
+    #[serde(default)]
+    pub priority: u8,
+    #[serde(default, deserialize_with = "status_of")]
+    pub project_status: ProjectStatus,
+    /// A WhatsApp conversation, for whoever draws its icon.
+    #[serde(default, deserialize_with = "is_there")]
+    pub whatsapp: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProjectStatus {
+    #[default]
+    Active,
+    Standby,
+    Completed,
+}
+
+/// One this app doesn't know is as good as none: the channel is still a channel.
+fn status_of<'de, D: Deserializer<'de>>(from: D) -> Result<ProjectStatus, D::Error> {
+    let value = serde_json::Value::deserialize(from)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+fn is_there<'de, D: Deserializer<'de>>(from: D) -> Result<bool, D::Error> {
+    let value = serde_json::Value::deserialize(from)?;
+    Ok(!matches!(
+        value,
+        serde_json::Value::Null | serde_json::Value::Bool(false)
+    ))
+}
+
+/// What can be changed of a channel from the sidebar; what isn't here stays.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelChange {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub informational: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub marketing: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub priority: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_status: Option<ProjectStatus>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -516,6 +576,21 @@ pub enum ClientAction {
         sk: String,
         pinned: bool,
     },
+    /// Pins a conversation to the top of this person's sidebar.
+    #[serde(rename = "user", serialize_with = "pin_chat")]
+    PinChat {
+        channel_id: String,
+        pinned: bool,
+    },
+    #[serde(rename = "user", serialize_with = "order_channels")]
+    OrderChannels {
+        channel_order: Vec<String>,
+    },
+    #[serde(rename = "channel", serialize_with = "change_channel")]
+    ChangeChannel {
+        channel_id: String,
+        change: ChannelChange,
+    },
     /// Answered by `ServerEvent::DmOpened`.
     #[serde(rename = "channel", serialize_with = "open_dm")]
     OpenDm {
@@ -567,6 +642,25 @@ fn unsigned<S: Serializer>(files: &[Attachment], to: S) -> Result<S::Ok, S::Erro
 }
 
 // Several actions of the protocol share a name and differ in their `op`.
+
+fn pin_chat<S: Serializer>(channel_id: &str, pinned: &bool, to: S) -> Result<S::Ok, S::Error> {
+    json!({ "op": "pin", "channelId": channel_id, "pinned": pinned }).serialize(to)
+}
+
+fn order_channels<S: Serializer>(channel_order: &[String], to: S) -> Result<S::Ok, S::Error> {
+    json!({ "op": "order", "channelOrder": channel_order }).serialize(to)
+}
+
+fn change_channel<S: Serializer>(
+    channel_id: &str,
+    change: &ChannelChange,
+    to: S,
+) -> Result<S::Ok, S::Error> {
+    let mut body = json!(change);
+    body["op"] = json!("update");
+    body["channelId"] = json!(channel_id);
+    body.serialize(to)
+}
 
 fn open_dm<S: Serializer>(with_user_id: &str, request_id: &str, to: S) -> Result<S::Ok, S::Error> {
     json!({ "op": "dm", "withUserId": with_user_id, "requestId": request_id }).serialize(to)
@@ -626,6 +720,15 @@ impl ClientAction {
             Self::Edit { channel_id, sk, .. } => format!("edit:{channel_id}:{sk}"),
             Self::Typing { channel_id } => format!("typing:{channel_id}"),
             Self::Pin { channel_id, sk, .. } => format!("pin:{channel_id}:{sk}"),
+            Self::PinChat { channel_id, .. } => format!("pin-chat:{channel_id}"),
+            Self::OrderChannels { .. } => "order".into(),
+            // Each thing on its own: a new status doesn't take back a new priority.
+            Self::ChangeChannel { channel_id, change } => format!(
+                "channel:{channel_id}:{}{}{}",
+                change.priority.is_some(),
+                change.project_status.is_some(),
+                change.marketing.is_some() || change.informational.is_some()
+            ),
             Self::OpenDm { with_user_id, .. } => format!("dm:{with_user_id}"),
             Self::PresignPut { request_id, .. } | Self::PresignGet { request_id, .. } => {
                 format!("presign:{request_id}")
@@ -684,6 +787,17 @@ mod tests {
         assert_eq!(
             written(&message)["attachments"],
             json!([{ "key": "k", "name": "a.png", "size": 1, "contentType": "image/png" }])
+        );
+        assert_eq!(
+            written(&ClientAction::ChangeChannel {
+                channel_id: "ch_1".into(),
+                change: ChannelChange {
+                    project_status: Some(ProjectStatus::Standby),
+                    ..Default::default()
+                },
+            }),
+            json!({ "action": "channel", "op": "update", "channelId": "ch_1",
+                "projectStatus": "standby" })
         );
         assert_eq!(
             written(&ClientAction::OpenDm {

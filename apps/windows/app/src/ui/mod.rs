@@ -20,8 +20,8 @@ use futures::StreamExt as _;
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    KeyBinding, ParentElement as _, Render, StatefulInteractiveElement as _, StyleRefinement,
-    Styled as _, Subscription, SystemNotification, SystemNotificationAction,
+    KeyBinding, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    StyleRefinement, Styled as _, Subscription, SystemNotification, SystemNotificationAction,
     SystemNotificationResponse, Task, Window, WindowVisibility, actions, deferred, div, px,
 };
 use slack_core::Background;
@@ -32,12 +32,13 @@ use slack_core::notify::Alert;
 use slack_core::session::{Session, TokenSource, cache, data_dir};
 use slack_core::store::Store;
 
+use crate::assets::{Icon, icon};
 use crate::calls::{Calls, CallsEvent};
 use crate::chat::{Chat, ChatEvent};
 use crate::platform::tray::{Tray, TrayEvent};
 use crate::platform::{instance, placement, sound};
 use crate::settings::Settings;
-use crate::theme::{self, color};
+use crate::theme::{self, Token, color};
 use crate::updates::{Ready, Updates};
 use conversation::{ConversationEvent, ConversationView, Side};
 use images::Images;
@@ -52,10 +53,13 @@ const THREAD_WIDTH: f32 = 400.;
 /// The tag of the notification of someone calling.
 const CALLING: &str = "calling";
 
-actions!(shell, [Search]);
+actions!(shell, [Search, ToggleSidebar]);
 
 pub fn init(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("ctrl-k", Search, None)]);
+    cx.bind_keys([
+        KeyBinding::new("ctrl-k", Search, None),
+        KeyBinding::new("ctrl-b", ToggleSidebar, None),
+    ]);
     palette::init(cx);
     lightbox::init(cx);
     emoji::init(cx);
@@ -358,6 +362,7 @@ impl Shell {
             cx.subscribe_in(&chat, window, Self::on_chat),
             cx.subscribe_in(&sidebar, window, |this, _, event, window, cx| match event {
                 SidebarEvent::Search => this.open_palette(window, cx),
+                SidebarEvent::Resized => cx.notify(),
             }),
         ];
         for view in [&conversation, &thread] {
@@ -587,8 +592,10 @@ impl Shell {
         } else {
             "Voice call"
         };
-        let answer = |id: &'static str, label: &'static str, background: u32| {
-            button(id, label).bg(color(background))
+        let answer = |id: &'static str, label: &'static str, background: Token| {
+            button(id, label)
+                .bg(color(background))
+                .text_color(color(theme::ON_COLOR))
         };
         let card =
             div()
@@ -729,8 +736,8 @@ impl Shell {
         let fill = || StyleRefinement::default().size_full();
         let chat = open.chat.read(cx);
         let banner = match chat.status() {
-            Status::Open => None,
-            Status::Connecting => Some("Connecting…"),
+            // The sidebar says that one.
+            Status::Open | Status::Connecting => None,
             Status::Reconnecting => Some("Reconnecting… Your messages will be sent."),
         };
         let bar = |text: AnyElement| {
@@ -792,7 +799,10 @@ impl Shell {
             .flex()
             .child(
                 div()
-                    .w(px(264.))
+                    .w(px(match cx.global::<Settings>().rail {
+                        true => sidebar::RAIL,
+                        false => sidebar::WIDTH,
+                    }))
                     .h_full()
                     .flex_none()
                     .child(side(open.sidebar.clone().into())),
@@ -842,8 +852,13 @@ impl Render for Shell {
             .bg(color(theme::BACKGROUND))
             .text_color(color(theme::TEXT))
             .font_family("Segoe UI")
-            .text_size(px(15.))
+            .text_size(px(14.))
             .on_action(cx.listener(|this, _: &Search, window, cx| this.open_palette(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
+                if let Screen::Chat(open) = &this.screen {
+                    open.sidebar.update(cx, |view, cx| view.toggle_rail(cx));
+                }
+            }))
             .child(content)
             .children(self.ringing(cx))
             .children(overlay.map(|view| {
@@ -889,6 +904,70 @@ impl Render for Shell {
     }
 }
 
+/// A quiet square button with only an icon.
+pub fn icon_button(
+    id: impl Into<gpui::ElementId>,
+    glyph: Icon,
+    side: f32,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .size(px(28.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .cursor_pointer()
+        .hover(|s| s.bg(color(theme::HOVER)))
+        .child(icon(glyph, side))
+}
+
+/// A person's initial: green for this person, blue for everyone else.
+pub fn avatar(name: &str, mine: bool, side: f32) -> gpui::Div {
+    let initial: String = name.chars().take(1).flat_map(char::to_uppercase).collect();
+    let (fill, text) = match mine {
+        true => (theme::PRIMARY, theme::ON_ACCENT),
+        false => (theme::SKY, theme::ON_COLOR),
+    };
+    div()
+        .flex_none()
+        .size(px(side))
+        .rounded(px(8.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(if side > 30. { 14. } else { 12. }))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .bg(color(fill))
+        .text_color(color(text))
+        .child(initial)
+}
+
+struct Tip(SharedString);
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(color(theme::BORDER))
+            .bg(color(theme::RAISED))
+            .shadow_md()
+            .font_family("Segoe UI")
+            .text_size(px(12.))
+            .text_color(color(theme::TEXT))
+            .child(self.0.clone())
+    }
+}
+
+/// What a button does, for whoever rests the pointer on it.
+pub fn tip(text: SharedString) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
+    move |_, cx| cx.new(|_| Tip(text.clone())).into()
+}
+
 pub fn button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
@@ -896,7 +975,7 @@ pub fn button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div
         .py_2()
         .rounded_md()
         .cursor_pointer()
-        .bg(color(theme::ACCENT))
+        .bg(color(theme::PRIMARY))
         .text_color(color(theme::ON_ACCENT))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .child(label)

@@ -248,7 +248,7 @@ fn audio(ix: usize, file: &Attachment, actions: &Actions) -> AnyElement {
                 .size(px(36.))
                 .rounded_full()
                 .cursor_pointer()
-                .bg(color(theme::ACCENT))
+                .bg(color(theme::PRIMARY))
                 .text_color(color(theme::ON_ACCENT))
                 .on_click(move |_, window, cx| toggle(&toggled, window, cx)),
         )
@@ -314,7 +314,7 @@ fn bar(file: &Attachment, done: f32, actions: &Actions) -> impl IntoElement + us
                         .w(relative(done))
                         .h_full()
                         .rounded_full()
-                        .bg(color(theme::ACCENT)),
+                        .bg(color(theme::PRIMARY)),
                 ),
         )
         .on_click(move |event, window, cx| {

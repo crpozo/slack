@@ -137,7 +137,14 @@ impl Render for LoginView {
                     .gap_3()
                     .child(
                         div()
+                            .flex()
+                            .justify_center()
+                            .child(gpui::img(crate::assets::LOGO).size(px(72.))),
+                    )
+                    .child(
+                        div()
                             .pb_2()
+                            .text_center()
                             .text_size(px(22.))
                             .font_weight(FontWeight::BOLD)
                             .text_color(color(theme::STRONG))

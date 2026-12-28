@@ -2,6 +2,8 @@
 //! events leave them. Pure state, so every rule here is tested without a
 //! window; the interface draws it and says what it is looking at.
 
+mod sidebar;
+
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -11,6 +13,7 @@ use crate::credentials::is_credential;
 use crate::model::*;
 use crate::notify::mentions_me;
 use crate::session::cache::{MESSAGES_PER_CHANNEL, SNAPSHOT_VERSION, Snapshot};
+pub use sidebar::{ConversationRow, Glyph, Mark, RowOptions, Section, SidebarRow};
 
 const MAX_UNREAD: u32 = 100;
 /// Messages of one person this close together share one heading.
@@ -111,23 +114,7 @@ pub enum Target {
 pub struct Found {
     pub target: Target,
     pub label: String,
-    pub dm: bool,
-    pub private: bool,
-    pub online: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SidebarRow {
-    Section(&'static str),
-    Conversation {
-        channel_id: String,
-        label: String,
-        dm: bool,
-        private: bool,
-        online: bool,
-        unread: u32,
-        active: bool,
-    },
+    pub mark: Mark,
 }
 
 pub struct Store {
@@ -367,9 +354,7 @@ impl Store {
                 let at = Reverse(c.last_message_at.unwrap_or(0));
                 let found = Found {
                     target: Target::Channel(c.channel_id.clone()),
-                    dm: c.kind == ChannelType::Dm,
-                    private: c.kind == ChannelType::Private,
-                    online: peer.is_some_and(|id| self.online.contains(id)),
+                    mark: self.mark_of(c),
                     label,
                 };
                 Some(((rank, at, normalize_for_search(&found.label)), found))
@@ -386,9 +371,7 @@ impl Store {
                 let found = Found {
                     target: Target::Person(p.user_id),
                     label: p.name,
-                    dm: true,
-                    private: false,
-                    online: p.online,
+                    mark: Mark::Person { online: p.online },
                 };
                 Some((key, found))
             }));
@@ -432,58 +415,6 @@ impl Store {
                 .channels
                 .get(channel_id)
                 .map_or_else(|| channel_id.to_owned(), |c| c.name.clone()),
-        }
-    }
-
-    pub fn sidebar(&self) -> Vec<SidebarRow> {
-        let mut open: Vec<&Channel> = self.channels.values().filter(|c| !c.archived).collect();
-        let place = |c: &Channel| {
-            self.channel_order
-                .iter()
-                .position(|id| *id == c.channel_id)
-                .unwrap_or(usize::MAX)
-        };
-        // Yours first if you ordered them, then the latest to move. #general stays on top.
-        open.sort_by_cached_key(|c| {
-            (
-                c.channel_id != GENERAL_CHANNEL_ID,
-                place(c),
-                Reverse(c.last_message_at.unwrap_or(0)),
-                c.channel_id.clone(),
-            )
-        });
-        let is_pinned = |c: &&Channel| self.pinned.contains(&c.channel_id);
-        let is_dm = |c: &&Channel| c.kind == ChannelType::Dm;
-        let mut pinned: Vec<&Channel> = open.iter().copied().filter(is_pinned).collect();
-        pinned.sort_by_key(|c| self.pinned.iter().position(|id| *id == c.channel_id));
-
-        let mut rows = Vec::with_capacity(open.len() + 3);
-        let mut section = |title, channels: Vec<&Channel>| {
-            if channels.is_empty() {
-                return;
-            }
-            rows.push(SidebarRow::Section(title));
-            rows.extend(channels.into_iter().map(|c| self.sidebar_row(c)));
-        };
-        let rest = |c: &&Channel| !is_pinned(c);
-        section("Pinned", pinned);
-        let channels = open.iter().copied().filter(|c| rest(c) && !is_dm(c));
-        section("Channels", channels.collect());
-        let dms = open.iter().copied().filter(|c| rest(c) && is_dm(c));
-        section("Direct messages", dms.collect());
-        rows
-    }
-
-    fn sidebar_row(&self, channel: &Channel) -> SidebarRow {
-        let id = &channel.channel_id;
-        SidebarRow::Conversation {
-            channel_id: id.clone(),
-            label: self.label_of(id),
-            dm: channel.kind == ChannelType::Dm,
-            private: channel.kind == ChannelType::Private,
-            online: dm_peer(id, &self.me.user_id).is_some_and(|peer| self.online.contains(peer)),
-            unread: self.unread.get(id).copied().unwrap_or(0),
-            active: self.active.as_ref() == Some(id),
         }
     }
 
@@ -913,15 +844,12 @@ impl Store {
                 self.users.insert(user.user_id.clone(), user);
                 Changed::ALL
             }
-            ServerEvent::UserConnected { user_id } => {
-                let shown = self.has_dm_with(&user_id);
-                Changed {
-                    sidebar: self.online.insert(user_id) && shown,
-                    ..Changed::NOTHING
-                }
-            }
+            ServerEvent::UserConnected { user_id } => Changed {
+                sidebar: self.online.insert(user_id),
+                ..Changed::NOTHING
+            },
             ServerEvent::UserDisconnected { user_id } => Changed {
-                sidebar: self.online.remove(&user_id) && self.has_dm_with(&user_id),
+                sidebar: self.online.remove(&user_id),
                 ..Changed::NOTHING
             },
             ServerEvent::UserPrefs {
@@ -1022,12 +950,6 @@ impl Store {
             thread: self.thread.as_ref().is_some_and(|p| p.sk == parent_sk),
             ..Changed::NOTHING
         }
-    }
-
-    fn has_dm_with(&self, user_id: &str) -> bool {
-        self.channels
-            .keys()
-            .any(|id| dm_peer(id, &self.me.user_id) == Some(user_id))
     }
 
     /// Changes a message wherever it is: its conversation's list or a thread.

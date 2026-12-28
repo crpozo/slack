@@ -63,7 +63,15 @@ jobs:
           Copy-Item target/release/mindfultech-slack-windows.exe pack/
           # The previous package, if there is one, to make the small update from it.
           gh release download $env:RELEASE --dir releases --pattern "releases.*.json" --pattern "*-full.nupkg"
-          vpk pack --packId MindfulTechSlack --packTitle "MindfulTech Slack" --packAuthors MindfulTech `
+          # "Native" while the Tauri app is still in use: with the same name, one's
+          # shortcut in the Start menu would take the place of the other's.
+          # The shortcut and the app say they are the same one (APP_ID in updates.rs), or
+          # pinned to the taskbar they would be two icons.
+          $same = @()
+          if ((vpk pack --help | Out-String) -match '--aumid') {
+            $same = '--aumid', 'ec.mindfultech.slack.native'
+          }
+          vpk pack @same --packId MindfulTechSlack --packTitle "MindfulTech Slack Native" --packAuthors MindfulTech `
             --packVersion ${{ steps.version.outputs.version }} --packDir pack `
             --mainExe mindfultech-slack-windows.exe --outputDir releases `
             --icon ../desktop/src-tauri/icons/icon.ico --shortcuts StartMenuRoot

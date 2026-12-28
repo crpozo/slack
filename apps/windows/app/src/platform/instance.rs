@@ -14,6 +14,8 @@ use super::tray::TrayEvent;
 
 /// Whoever creates it is the first copy; the others only set it. `Local`: of this session.
 const SHOW: PCWSTR = w!(r"Local\ec.mindfultech.slack.native.show");
+/// Against a server on this computer it is another app: it runs beside the real one.
+const SHOW_LOCAL: PCWSTR = w!(r"Local\ec.mindfultech.slack.native.local.show");
 /// `<identifier>-sim`, from tauri-plugin-single-instance.
 const OLD_APP: PCWSTR = w!("ec.mindfultech.slack-sim");
 
@@ -24,8 +26,12 @@ pub struct Instance {
 
 /// `None`: another one runs, and it was asked to show itself.
 pub fn acquire() -> Option<Instance> {
+    let name = match std::env::var_os(slack_core::config::LOCAL_SERVER_VAR) {
+        Some(_) => SHOW_LOCAL,
+        None => SHOW,
+    };
     let (show, last_error) = unsafe {
-        let show = CreateEventW(None, false, false, SHOW);
+        let show = CreateEventW(None, false, false, name);
         (show, GetLastError())
     };
     let show = match show {

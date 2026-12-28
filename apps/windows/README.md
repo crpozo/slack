@@ -49,6 +49,13 @@ $env:MINDFULTECH_SLACK_LOCAL = "http://localhost:4310"; cargo run
 
 `cargo run -- --demo` opens a thousand invented messages with no server at all.
 
+## How it looks
+
+Like the web app: the sidebar's sections, order, icons and labels follow `Sidebar.tsx` and
+`channels.ts` (`core/src/store/sidebar.rs`), the two themes follow `styles.css`
+(`app/src/theme.rs`), and the icons are the web's (`app/assets/icons`, embedded by
+`app/src/assets.rs`). A new icon is a file there and a line in that list.
+
 ## What it keeps, and where
 
 `%LOCALAPPDATA%\MindfulTech Slack Native`: the session, the newest 50 messages of each
