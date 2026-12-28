@@ -246,7 +246,9 @@ impl SidebarView {
     // --- The list --------------------------------------------------------------------------
 
     fn row(&self, ix: usize, row: &ConversationRow, rail: bool, cx: &Context<Self>) -> AnyElement {
-        let bright = row.active || row.unread > 0;
+        // With an app open, no conversation is.
+        let active = row.active && self.desk.is_none();
+        let bright = active || row.unread > 0;
         let standby = row.status == ProjectStatus::Standby;
         let faded = standby && !bright;
         let mark = match row.mark {
@@ -285,7 +287,7 @@ impl SidebarView {
             .opacity(if faded { 0.6 } else { 1. })
             .on_click(cx.listener(move |this, _, _, cx| this.open(&target, cx)))
             .child(mark);
-        let button = match (row.active, bright) {
+        let button = match (active, bright) {
             (true, _) => button.bg(tint(theme::PRIMARY, 0.2)),
             _ => button.hover(|s| {
                 s.opacity(1.)

@@ -352,6 +352,52 @@ pub fn progress(part: f32, tone: Token) -> Div {
         )
 }
 
+/// Something between nothing and all, chosen with the pointer: `change` is given how much, from
+/// 0 to 1, where it is let go. `on`: it can be changed.
+pub fn slider(
+    id: impl Into<ElementId>,
+    part: f32,
+    on: bool,
+    change: impl Fn(f32, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
+    let measured = bounds.clone();
+    let part = part.clamp(0., 1.);
+    let knob = div()
+        .absolute()
+        .left(relative(part))
+        .ml(px(-6.))
+        .size(px(12.))
+        .rounded_full()
+        .bg(color(theme::PRIMARY));
+    let line = div()
+        .id(id)
+        .relative()
+        .flex_1()
+        .h(px(18.))
+        .flex()
+        .items_center()
+        .child(
+            canvas(move |at, _, _| measured.set(at), |_, _, _, _| {})
+                .absolute()
+                .size_full(),
+        )
+        .child(progress(part, theme::PRIMARY).h(px(4.)))
+        .children(on.then_some(knob));
+    match on {
+        false => line.opacity(0.6),
+        true => line.cursor_pointer().on_click(move |event, window, cx| {
+            let at = bounds.get();
+            let from = f32::from(event.position().x - at.left());
+            change(
+                (from / f32::from(at.size.width).max(1.)).clamp(0., 1.),
+                window,
+                cx,
+            )
+        }),
+    }
+}
+
 // --- What opens over the rest ------------------------------------------------------------
 
 /// Over the whole window, whoever draws it: for pop-ups (`dialog`, or a sheet's view).

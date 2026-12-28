@@ -2,3 +2,4 @@
 //! window. The shapes are those of packages/shared/src, one file each.
 
 pub mod assistant;
+pub mod music;

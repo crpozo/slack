@@ -2,6 +2,7 @@
 //! of the conversation, and it exists only while it is open: closing it frees all of it.
 
 pub mod assistant;
+pub mod music;
 
 use std::future::Future;
 
@@ -117,7 +118,7 @@ pub struct Desk {
 }
 
 impl Desk {
-    fn new<P: Page>(
+    pub fn new<P: Page>(
         path: &str,
         page: Entity<P>,
         window: &mut Window,

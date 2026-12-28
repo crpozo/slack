@@ -16,7 +16,7 @@ mod palette;
 mod preferences;
 mod reader;
 mod sidebar;
-mod spot;
+pub mod spot;
 pub mod when;
 
 use std::path::PathBuf;
@@ -40,6 +40,7 @@ use slack_core::session::{Session, TokenSource, cache, data_dir};
 use slack_core::store::Store;
 
 use crate::apps::assistant::Assistant;
+use crate::apps::music::{Music, MusicEvent, MusicPage};
 use crate::apps::{AppEvent, Desk, Host};
 use crate::assets::{Icon, icon};
 use crate::calls::{Calls, CallsEvent};
@@ -108,6 +109,8 @@ struct Open {
     images: Entity<Images>,
     /// The app that is open instead of the conversation.
     desk: Option<Desk>,
+    /// Once the music has been opened.
+    music: Option<(Entity<Music>, Subscription)>,
     /// Absent without a server.
     calls: Option<Entity<Calls>>,
     web: Option<Entity<WebApps>>,
@@ -522,6 +525,7 @@ impl Shell {
             thread,
             images,
             desk: None,
+            music: None,
             calls: None,
             web: None,
             _events,
@@ -615,12 +619,25 @@ impl Shell {
             let told = move |event: &AppEvent, window: &mut Window, cx: &mut App| {
                 let _ = shell.update(cx, |this, cx| this.on_app(event, window, cx));
             };
-            let Some(desk) = Desk::open(path, host, window, cx, told) else {
+            let desk = match path.starts_with("/app/music") {
+                true => {
+                    let music = self.music(host, window, cx);
+                    let page = cx.new(|cx| MusicPage::new(music, window, cx));
+                    Some(Desk::new(path, page, window, cx, told))
+                }
+                false => Desk::open(path, host, window, cx, told),
+            };
+            let Some(desk) = desk else {
                 // Not here yet: the web's, in a window.
                 return self.with_web(cx, |web, cx| web.open(path, cx));
             };
-            open.desk = Some(desk);
+            if let Screen::Chat(open) = &mut self.screen {
+                open.desk = Some(desk);
+            }
         }
+        let Screen::Chat(open) = &self.screen else {
+            return;
+        };
         let path = Some(path.to_owned());
         open.chat.update(cx, |chat, cx| {
             chat.close_thread(cx);
@@ -629,6 +646,24 @@ impl Shell {
         // A video of the conversation doesn't go on where nobody sees it.
         self.with_web(cx, |web, cx| web.stop(cx));
         cx.notify();
+    }
+
+    /// The music rooms, which go on when their page is left.
+    fn music(&mut self, host: Host, window: &mut Window, cx: &mut Context<Self>) -> Entity<Music> {
+        let Screen::Chat(open) = &mut self.screen else {
+            return cx.new(|cx| Music::new(host, None, cx));
+        };
+        if let Some((music, _)) = &open.music {
+            return music.clone();
+        }
+        let web = open.web.clone();
+        let music = cx.new(|cx| Music::new(host, web, cx));
+        let events = cx.subscribe_in(&music, window, |this, _, event, window, cx| match event {
+            MusicEvent::Open => this.go("/app/music", window, cx),
+            MusicEvent::Toast(text) => this.say(text.clone(), None, cx),
+        });
+        open.music = Some((music.clone(), events));
+        music
     }
 
     /// Something of an app over whatever is there.
@@ -1269,6 +1304,10 @@ impl Render for Shell {
             Screen::Login { login, .. } => login.clone().into_any_element(),
             Screen::Chat(open) => self.conversations(open, cx),
         };
+        let player = match &self.screen {
+            Screen::Chat(open) => open.music.as_ref().map(|(music, _)| music.clone()),
+            _ => None,
+        };
         let ringing = self.ringing(cx);
         let overlay = self.overlay.as_ref().map(|overlay| match overlay {
             Overlay::Palette(view, _) => view.clone().into_any_element(),
@@ -1299,6 +1338,7 @@ impl Render for Shell {
                 }
             })
             .child(content)
+            .children(player)
             .child(Cover::while_drawn(
                 "shell",
                 self.overlay.is_some() || ringing.is_some(),

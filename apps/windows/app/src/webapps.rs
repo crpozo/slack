@@ -185,6 +185,118 @@ const DEVICES_SCRIPT: &str = r#"(() => {
   });
 })()"#;
 
+/// The song of a music room, in YouTube's own player. It keeps itself on the room's clock and
+/// says where it is; the app only tells it when the room changes.
+const MUSIC_SCRIPT: &str = r#"(() => {
+  if (window.top !== window) return;
+  const app = window.chrome.webview, YOUTUBE = "https://www.youtube-nocookie.com";
+  const DRIFT = 2, ENDED = 0, PLAYING = 1, BUFFERING = 3;
+  const style = new CSSStyleSheet();
+  style.replaceSync(`html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+    iframe { width: 100%; height: 100%; border: 0; pointer-events: none; }
+    span { position: absolute; bottom: 4px; display: grid; justify-items: center; font-size: 26px;
+      animation: up 3s ease-out forwards; }
+    small { padding: 0 4px; border-radius: 4px; background: rgb(0 0 0 / 0.55); color: #fff;
+      font: 600 10px "Segoe UI", sans-serif; }
+    @keyframes up { to { transform: translateY(-140px); opacity: 0; } }`);
+  document.adoptedStyleSheets = [style];
+  let room = null, frame = null, on = "", over = "", shown = "", since = 0;
+  let info = { time: 0, state: -1, duration: 0, at: 0 };
+  const post = (message) => frame?.contentWindow?.postMessage(JSON.stringify(message), YOUTUBE);
+  const press = (func, args = []) => post({ event: "command", func, args });
+  const expected = () =>
+    (room.playing ? Math.max(0, room.positionMs + Date.now() - room.at) : room.positionMs) / 1000;
+  const hello = () => {
+    post({ event: "listening", id: "music", channel: "widget" });
+    press("setVolume", [room.volume]);
+  };
+  const put = () => {
+    frame?.remove();
+    frame = null;
+    if (!room.videoId) return;
+    const start = Math.floor(expected());
+    info = { time: start, state: -1, duration: 0, at: Date.now() };
+    over = "";
+    since = Date.now();
+    frame = document.createElement("iframe");
+    frame.allow = "autoplay; encrypted-media";
+    frame.referrerPolicy = "strict-origin-when-cross-origin";
+    frame.src = `${YOUTUBE}/embed/${encodeURIComponent(room.videoId)}?enablejsapi=1&autoplay=1&controls=0&disablekb=1&playsinline=1&rel=0&start=${start}&origin=${encodeURIComponent(location.origin)}`;
+    frame.addEventListener("load", hello);
+    document.body.append(frame);
+  };
+  const tick = () => {
+    if (!room || !frame) return;
+    hello();
+    const want = expected(), { state, time, at, duration } = info;
+    const going = state === PLAYING || state === BUFFERING;
+    const actual = state === PLAYING ? time + (Date.now() - at) / 1000 : time;
+    if (room.playing) {
+      if (!going && state !== ENDED) press("playVideo");
+      if (Math.abs(actual - want) > DRIFT && (!duration || want < duration)) {
+        press("seekTo", [want, true]);
+        info.time = want;
+        info.at = Date.now();
+      }
+    } else {
+      if (going) press("pauseVideo");
+      if (Math.abs(time - want) > DRIFT) press("seekTo", [want, true]);
+    }
+    const now = { time: Math.floor(Math.min(want, duration || want)), duration: Math.floor(duration),
+      held: room.playing && !going && Date.now() - since > 5000 };
+    const text = JSON.stringify(now);
+    if (text !== shown) app.postMessage({ kind: "now", ...now });
+    shown = text;
+  };
+  addEventListener("message", (event) => {
+    if (event.origin !== YOUTUBE || event.source !== frame?.contentWindow) return;
+    let data;
+    try {
+      data = JSON.parse(String(event.data));
+    } catch {
+      return;
+    }
+    const told = data.info;
+    if (!told || (data.event !== "infoDelivery" && data.event !== "initialDelivery")) return;
+    if (typeof told.currentTime === "number") Object.assign(info, { time: told.currentTime, at: Date.now() });
+    if (typeof told.duration === "number" && told.duration > 0) info.duration = told.duration;
+    if (typeof told.playerState !== "number") return;
+    info.state = told.playerState;
+    if (info.state === ENDED && room.trackId && over !== room.trackId) {
+      over = room.trackId;
+      app.postMessage({ kind: "ended", trackId: over });
+    }
+  });
+  app.addEventListener("message", ({ data }) => {
+    if (data.kind === "room") {
+      room = data;
+      const track = data.trackId ?? "";
+      if (track !== on) {
+        on = track;
+        put();
+      }
+      tick();
+    } else if (data.kind === "volume" && room) {
+      room.volume = data.volume;
+      press("setVolume", [data.volume]);
+    } else if (data.kind === "press") {
+      press("playVideo");
+    } else if (data.kind === "react") {
+      const one = document.createElement("span"), name = document.createElement("small");
+      one.append(data.emoji, name);
+      name.textContent = data.name;
+      one.style.left = `${10 + Math.random() * 70}%`;
+      one.addEventListener("animationend", () => one.remove());
+      document.body.append(one);
+    }
+  });
+  addEventListener("DOMContentLoaded", () => {
+    document.body.replaceChildren();
+    setInterval(tick, 1500);
+    app.postMessage({ kind: "ready" });
+  });
+})()"#;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct Device {
     pub id: String,
@@ -209,6 +321,10 @@ pub enum WebEvent {
     /// A video began or ended inside the app.
     Playing,
     Devices(Devices),
+    /// What the player of a music room says.
+    Music(Value),
+    /// It closed by itself.
+    MusicGone,
 }
 
 /// A video inside the app: which one, and how to open it in a window of its own.
@@ -241,6 +357,7 @@ pub struct WebApps {
     playing: Option<Playing>,
     document: Option<Open>,
     devices: Option<Open>,
+    music: Option<Open>,
 }
 
 impl EventEmitter<WebEvent> for WebApps {}
@@ -251,6 +368,7 @@ pub enum Which {
     Video,
     Document,
     Devices,
+    Music,
 }
 
 impl WebApps {
@@ -272,6 +390,7 @@ impl WebApps {
             playing: None,
             document: None,
             devices: None,
+            music: None,
         }
     }
 
@@ -281,6 +400,7 @@ impl WebApps {
             Which::Video => &mut self.video,
             Which::Document => &mut self.document,
             Which::Devices => &mut self.devices,
+            Which::Music => &mut self.music,
         }
     }
 
@@ -389,6 +509,33 @@ impl WebApps {
         self.show(Which::Devices, page, "", cx);
     }
 
+    /// The player of a music room, inside the app; nothing if it is already there.
+    pub fn start_music(&mut self, parent: isize, cx: &mut Context<Self>) {
+        if self.music.is_some() {
+            return;
+        }
+        let page = Page {
+            url: format!("{}{DOOR}", self.site),
+            title: "Música".into(),
+            size: NORMAL,
+            script: Some(MUSIC_SCRIPT.into()),
+            private: true,
+            frames: Some(YOUTUBE.into()),
+            parent: Some(parent),
+        };
+        self.show(Which::Music, page, "", cx);
+    }
+
+    pub fn tell_music(&self, message: &Value) {
+        if let Some(open) = self.music.as_ref().filter(|open| open.here) {
+            open.window.post(message);
+        }
+    }
+
+    pub fn stop_music(&mut self) {
+        self.music = None;
+    }
+
     /// `key`: `audioInputId` or `videoInputId`.
     pub fn choose_device(&self, key: &'static str, id: &str) {
         if let Some(open) = &self.devices {
@@ -463,6 +610,12 @@ impl WebApps {
         match event {
             CallEvent::Page(message) => match which {
                 Which::App => self.on_page(&message, cx),
+                Which::Music => {
+                    if let Some(open) = &mut self.music {
+                        open.here = true;
+                    }
+                    cx.emit(WebEvent::Music(message));
+                }
                 Which::Devices if message["kind"] == "devices" => {
                     if let Ok(devices) = serde_json::from_value(message) {
                         cx.emit(WebEvent::Devices(devices));
@@ -482,6 +635,9 @@ impl WebApps {
         *self.slot(which) = None;
         if which == Which::Video && self.playing.take().is_some() {
             cx.emit(WebEvent::Playing);
+        }
+        if which == Which::Music {
+            cx.emit(WebEvent::MusicGone);
         }
     }
 
@@ -531,6 +687,7 @@ impl WebApps {
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.app = None;
         self.video = None;
+        self.music = None;
         self.close_inner();
         self.stop(cx);
     }

@@ -20,6 +20,7 @@
 
 mod apps;
 mod assistant;
+mod music;
 
 use std::collections::HashMap;
 use std::io::{BufRead, Cursor};

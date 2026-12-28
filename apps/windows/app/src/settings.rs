@@ -17,6 +17,10 @@ pub struct Settings {
     /// The sidebar's archived channels and tools, unfolded.
     pub archived_open: bool,
     pub tools_open: bool,
+    /// Of the music rooms, from 0 to 100.
+    pub music_volume: u8,
+    /// Where their player was left.
+    pub music_place: Option<(f32, f32)>,
     /// Most recent first.
     pub recent_emoji: Vec<String>,
 }
@@ -31,6 +35,8 @@ impl Default for Settings {
             rail: false,
             archived_open: false,
             tools_open: true,
+            music_volume: 60,
+            music_place: None,
             recent_emoji: Vec::new(),
         }
     }
