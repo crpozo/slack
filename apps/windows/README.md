@@ -1,0 +1,73 @@
+# MindfulTech Slack, native for Windows
+
+A Rust client for the same server as the web app: one process, no browser inside, and no work
+while nothing happens. It will replace `apps/desktop` after a while of being used every day.
+
+**Does:** channels and direct messages, threads, reactions, editing and deleting, pictures, files and
+voice messages, search, messages that hide a password, notifications, the tray, calls, and its own
+updates. **Leaves to the browser** (a link opens it): cards, boards, the calendar, pins, channel
+settings and the rest of the apps.
+
+```
+core/   protocol, connection, session, storage and state: no interface, all of the rules
+app/    the window (GPUI)
+```
+
+## Build
+
+Rust (stable) and the Visual Studio Build Tools with the Windows SDK. From this folder:
+
+```powershell
+cargo run                  # against production
+cargo test                 # core's rules, the sign-in maths, the connection
+cargo build --release      # target\release\mindfultech-slack-windows.exe
+```
+
+`.cargo/config.toml` limits it to 4 jobs. GPUI is pinned to a commit: `Cargo.toml` says why.
+
+## Calls
+
+They are the web's own calls (`apps/web/src/lib/call.ts`), in a WebView2 window that exists only
+while a call does: `/call/native`, a page with nothing but the call. It opens no connection of its
+own. The app lends it its WebSocket and its token (`core/src/net`, `app/src/calls.rs`, and
+`apps/web/src/lib/nativeCall.ts` on the other side), so the server sees one device.
+
+## Publish a version
+
+Push a tag `windows-v1.2.3`: `.github/workflows/windows-app.yml` tests, builds, and leaves the
+installer and the updates in the release `windows-app`, where every installed copy looks for them.
+It isn't signed, so Windows warns the first time it is installed.
+
+## Try it without the real server
+
+A stand-in with invented people, on this computer only:
+
+```powershell
+cargo run -p slack-core --example fake_server     # then type: msg hola, burst 20, drop, down 10
+$env:MINDFULTECH_SLACK_LOCAL = "http://localhost:4310"; cargo run
+```
+
+`cargo run -- --demo` opens a thousand invented messages with no server at all.
+
+## How it looks
+
+Like the web app: the sidebar's sections, order, icons and labels follow `Sidebar.tsx` and
+`channels.ts` (`core/src/store/sidebar.rs`), the two themes follow `styles.css`
+(`app/src/theme.rs`), and the icons are the web's (`app/assets/icons`, embedded by
+`app/src/assets.rs`). A new icon is a file there and a line in that list.
+
+## What it keeps, and where
+
+`%LOCALAPPDATA%\MindfulTech Slack Native`: the session, the newest 50 messages of each
+conversation and what was being written in it, all encrypted by Windows for your user (DPAPI).
+Never the password, nor a message with one. Also your settings, the window's place, and the folder
+of the calls' WebView2. `MINDFULTECH_SLACK_LOG=<file>` writes a log, which has no names, texts or tokens.
+
+## Staying at zero
+
+Measured, not hoped for: a visible window nobody touches must use no processor at all.
+
+- Views draw only on their own event (`ChatEvent`), and the sidebar only if its rows changed.
+- The caret doesn't blink and nothing is animated: each would redraw the window for ever.
+- The connection is one read and one timer, the heartbeat every 3 minutes.
+- The local copy is written once, 30 seconds after something changed, or on leaving the window.

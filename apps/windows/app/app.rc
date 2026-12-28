@@ -1,0 +1,2 @@
+// GPUI gives the window the icon with id 1. The same one as the current desktop app.
+1 ICON "../../desktop/src-tauri/icons/icon.ico"

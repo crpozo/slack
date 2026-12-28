@@ -56,8 +56,16 @@ export async function getCurrentUser(): Promise<SessionUser | null> {
   }
 }
 
+let tokensElsewhere: (() => Promise<string>) | null = null;
+
+/** The native app's call window (`/call/native`) has no session: the app lends it its token. */
+export function takeTokensFrom(source: () => Promise<string>): void {
+  tokensElsewhere = source;
+}
+
 /** Fresh id token for the WebSocket handshake. */
 export async function getIdToken(): Promise<string> {
+  if (tokensElsewhere) return tokensElsewhere();
   const token = (await fetchAuthSession()).tokens?.idToken?.toString();
   if (!token) throw new SessionExpiredError("No active session");
   return token;

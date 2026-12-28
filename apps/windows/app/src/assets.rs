@@ -1,0 +1,119 @@
+//! The web app's icons and logo, inside the program. The icons are `icons.tsx`'s and
+//! lucide's (ISC licence), one file each.
+
+use std::borrow::Cow;
+
+use gpui::{AssetSource, SharedString, Styled as _, Svg, px, svg};
+
+use crate::theme::{self, color};
+
+macro_rules! icons {
+    ($($icon:ident = $file:literal),* $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Icon {
+            $($icon),*
+        }
+
+        impl Icon {
+            fn path(self) -> &'static str {
+                match self {
+                    $(Self::$icon => concat!("icons/", $file, ".svg")),*
+                }
+            }
+        }
+
+        const FILES: &[(&str, &[u8])] = &[
+            (LOGO, include_bytes!("../assets/logo.png")),
+            $((
+                concat!("icons/", $file, ".svg"),
+                include_bytes!(concat!("../assets/icons/", $file, ".svg")),
+            )),*
+        ];
+    };
+}
+
+pub const LOGO: &str = "logo.png";
+
+icons! {
+    Archive = "archive",
+    BellOff = "bell-off",
+    Bell = "bell",
+    Browser = "browser",
+    Calendar = "calendar",
+    Check = "check",
+    ChevronDown = "chevron-down",
+    ChevronUp = "chevron-up",
+    Close = "close",
+    Code = "code",
+    Coins = "coins",
+    Compass = "compass",
+    Copy = "copy",
+    Database = "database",
+    External = "external",
+    Hash = "hash",
+    Kanban = "kanban",
+    Layers = "layers",
+    LifeBuoy = "life-buoy",
+    Link = "link",
+    Lock = "lock",
+    LogOut = "log-out",
+    Megaphone = "megaphone",
+    Message = "message",
+    Mic = "mic",
+    Moon = "moon",
+    More = "more",
+    Music = "music",
+    Newspaper = "newspaper",
+    PanelClose = "panel-close",
+    PanelOpen = "panel-open",
+    Paperclip = "paperclip",
+    PenTool = "pen-tool",
+    Pencil = "pencil",
+    Phone = "phone",
+    PinOff = "pin-off",
+    Pin = "pin",
+    Play = "play",
+    Plus = "plus",
+    Puzzle = "puzzle",
+    Reply = "reply",
+    Sales = "sales",
+    Search = "search",
+    Send = "send",
+    Settings = "settings",
+    Smartphone = "smartphone",
+    SmilePlus = "smile-plus",
+    Smile = "smile",
+    Sparkles = "sparkles",
+    Sun = "sun",
+    Tools = "tools",
+    Trash = "trash",
+    Users = "users",
+    Video = "video",
+    Whatsapp = "whatsapp",
+}
+
+/// An icon, in grey unless told another colour: it doesn't take the one of the text around it.
+pub fn icon(icon: Icon, side: f32) -> Svg {
+    svg()
+        .path(icon.path())
+        .size(px(side))
+        .flex_none()
+        .text_color(color(theme::MUTED))
+}
+
+pub struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        let file = FILES.iter().find(|(name, _)| *name == path);
+        Ok(file.map(|(_, bytes)| Cow::Borrowed(*bytes)))
+    }
+
+    fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
+        let names = FILES.iter().map(|(name, _)| *name);
+        Ok(names
+            .filter(|name| name.starts_with(path))
+            .map(Into::into)
+            .collect())
+    }
+}

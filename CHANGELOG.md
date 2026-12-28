@@ -7,6 +7,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 
 ### Added
 
+- **A native app for Windows** (`apps/windows`, in Rust): the same conversations with no browser
+  inside, about 80 MB instead of 500 and no processor while nothing happens. Its calls open in a
+  window of their own, `/call/native`, a page with only the call that nobody else uses.
+
 - **Calls on a phone start on the earpiece, with a speaker button:** a voice call made or taken
   from a phone no longer blasts out of the loudspeaker. It sounds on the earpiece, like a phone
   call, and the call's controls have a **speaker** button to move it to the loudspeaker and back

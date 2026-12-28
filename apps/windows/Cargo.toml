@@ -1,0 +1,33 @@
+[workspace]
+resolver = "2"
+members = ["core", "app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1"
+futures = "0.3"
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# GPUI 0.3.0 (crates.io, 9 Dec 2026) redraws a visible idle window on every
+# vsync. Fixed by zed-industries/gpui#711 and #757 (18 Dec). This commit, of 23 Dec,
+# has both and is the last one gpui-base 1.2.0 compiles with (#972 and #822 changed
+# what it calls). Drop the patch when gpui-base moves to the next GPUI release.
+[patch.crates-io]
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "f5fe9997c0b81cd866f2ef6ddf66ab0bff49de15" }
+gpui-macros = { git = "https://github.com/zed-industries/gpui", rev = "f5fe9997c0b81cd866f2ef6ddf66ab0bff49de15" }
+gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "f5fe9997c0b81cd866f2ef6ddf66ab0bff49de15" }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+opt-level = 3
+codegen-units = 16
+panic = "abort"
+strip = true
