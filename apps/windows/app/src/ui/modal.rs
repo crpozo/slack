@@ -1,8 +1,9 @@
 //! The frame of what opens over the window: a title, a body that scrolls and some buttons.
 
 use gpui::{
-    AnyElement, App, Div, FontWeight, InteractiveElement as _, MouseDownEvent, ParentElement as _,
-    ScrollHandle, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, px, rgba,
+    AnyElement, App, Div, FontWeight, InteractiveElement as _, MouseButton, MouseDownEvent,
+    ParentElement as _, ScrollHandle, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Window, div, px, rgba,
 };
 use gpui_base::Scrollbar;
 
@@ -38,8 +39,13 @@ where
         .items_center()
         .p_8()
         .bg(rgba(0x00000080))
+        // Only what is outside of the frame: a list that opens from it may go beyond its edges.
+        .on_mouse_down(MouseButton::Left, move |_: &MouseDownEvent, window, cx| {
+            outside(window, cx)
+        })
         .child(
             div()
+                .occlude()
                 .w(px(modal.width))
                 .max_h_full()
                 .flex()
@@ -50,7 +56,6 @@ where
                 .border_color(color(theme::BORDER))
                 .bg(color(theme::RAISED))
                 .shadow_lg()
-                .on_mouse_down_out(move |_: &MouseDownEvent, window, cx| outside(window, cx))
                 .child(
                     div()
                         .flex_none()

@@ -88,6 +88,9 @@ pub struct Channel {
     pub priority: u8,
     #[serde(default, deserialize_with = "status_of")]
     pub project_status: ProjectStatus,
+    /// The board of a project.
+    #[serde(default)]
+    pub linked_board_id: Option<String>,
     /// Of a WhatsApp conversation: who is on the other side.
     #[serde(default, deserialize_with = "if_read")]
     pub whatsapp: Option<WhatsApp>,

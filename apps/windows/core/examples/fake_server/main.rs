@@ -20,7 +20,12 @@
 
 mod apps;
 mod assistant;
+mod calendar;
+mod insights;
 mod music;
+mod tasks;
+mod team;
+mod vault;
 
 use std::collections::HashMap;
 use std::io::{BufRead, Cursor};
@@ -369,7 +374,15 @@ async fn http(stream: TcpStream, port: u16, world: &Shared) -> anyhow::Result<()
             let found = lock(world).search(&query);
             respond_json(request.stream, &found).await
         }
-        ("GET", ["api", "channels", channel_id, what]) => {
+        (
+            "GET",
+            [
+                "api",
+                "channels",
+                channel_id,
+                what @ ("pins" | "files" | "links"),
+            ],
+        ) => {
             let found = lock(world).shared(channel_id, what);
             respond_json(request.stream, &found).await
         }
@@ -724,7 +737,9 @@ impl World {
             replies: Vec::new(),
             reads: json!({}),
             listed: match c {
-                1..=3 => json!({ "priority": c, "isProject": c == 2 }),
+                2 => json!({ "priority": c, "isProject": true,
+                    "linkedBoardId": tasks::board_id(1) }),
+                1 | 3 => json!({ "priority": c }),
                 7 | 10 | 11 | 13 | 16 => {
                     json!({ "projectStatus": "standby", "isProject": c % 2 == 1 })
                 }

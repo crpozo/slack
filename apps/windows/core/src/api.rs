@@ -8,6 +8,7 @@ use reqwest::{Client, Method, Response, Url, redirect};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use zeroize::Zeroizing;
 
 use crate::model::{Attachment, Message, readable};
 use crate::session::{TokenError, TokenSource};
@@ -362,22 +363,29 @@ impl Api {
         self.send(method, url, None).await
     }
 
+    /// What the server says, whatever it is, for who reads its refusals too. `header`: one more,
+    /// of the app's own.
+    pub(crate) async fn reply(
+        &self,
+        method: Method,
+        path: &[&str],
+        header: Option<(&'static str, &str)>,
+        body: Option<Value>,
+    ) -> Result<(u16, Zeroizing<Vec<u8>>), ApiError> {
+        let url = self.url(path)?;
+        let response = self.raw(method, url, header, body).await?;
+        let status = response.status().as_u16();
+        let said = response.bytes().await.map_err(|_| unreachable_server())?;
+        Ok((status, Zeroizing::new(said.to_vec())))
+    }
+
     async fn send(
         &self,
         method: Method,
         url: Url,
         body: Option<Value>,
     ) -> Result<Response, ApiError> {
-        let token = self.0.tokens.id_token().await.map_err(|err| match err {
-            TokenError::Expired => expired(),
-            TokenError::Unavailable => unreachable_server(),
-        })?;
-        let mut sent = self.client()?.request(method, url).bearer_auth(token);
-        if let Some(body) = body {
-            sent = sent.json(&body);
-        }
-        // The error itself could quote the address: it isn't logged.
-        let response = sent.send().await.map_err(|_| unreachable_server())?;
+        let response = self.raw(method, url, None, body).await?;
         let status = response.status().as_u16();
         if response.status().is_success() {
             return Ok(response);
@@ -394,6 +402,28 @@ impl Api {
             status,
             message: said.map_or_else(|_| format!("Request failed ({status})"), |r| r.message),
         })
+    }
+
+    async fn raw(
+        &self,
+        method: Method,
+        url: Url,
+        header: Option<(&'static str, &str)>,
+        body: Option<Value>,
+    ) -> Result<Response, ApiError> {
+        let token = self.0.tokens.id_token().await.map_err(|err| match err {
+            TokenError::Expired => expired(),
+            TokenError::Unavailable => unreachable_server(),
+        })?;
+        let mut sent = self.client()?.request(method, url).bearer_auth(token);
+        if let Some((name, value)) = header {
+            sent = sent.header(name, value);
+        }
+        if let Some(body) = body {
+            sent = sent.json(&body);
+        }
+        // The error itself could quote the address: it isn't logged.
+        sent.send().await.map_err(|_| unreachable_server())
     }
 
     fn client(&self) -> Result<Client, ApiError> {

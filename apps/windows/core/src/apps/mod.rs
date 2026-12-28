@@ -2,4 +2,11 @@
 //! window. The shapes are those of packages/shared/src, one file each.
 
 pub mod assistant;
+pub mod calendar;
+pub mod insights;
 pub mod music;
+pub mod recurrence;
+pub mod tasks;
+pub mod team;
+pub mod timelog;
+pub mod vault;

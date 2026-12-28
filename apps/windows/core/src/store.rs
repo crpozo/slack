@@ -171,6 +171,15 @@ impl Store {
         self.active.as_deref()
     }
 
+    pub fn channels(&self) -> impl Iterator<Item = &Channel> {
+        self.channels.values()
+    }
+
+    /// Everyone, from outside too.
+    pub fn users(&self) -> impl Iterator<Item = &UserProfile> {
+        self.users.values()
+    }
+
     pub fn channel(&self, channel_id: &str) -> Option<&Channel> {
         self.channels.get(channel_id)
     }

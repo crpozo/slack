@@ -41,6 +41,8 @@ use slack_core::store::Store;
 
 use crate::apps::assistant::Assistant;
 use crate::apps::music::{Music, MusicEvent, MusicPage};
+use crate::apps::team::Team;
+use crate::apps::vault::ShareFromVault;
 use crate::apps::{AppEvent, Desk, Host};
 use crate::assets::{Icon, icon};
 use crate::calls::{Calls, CallsEvent};
@@ -500,8 +502,14 @@ impl Shell {
                             Assistant::new(host, id, window, cx)
                         })
                     }
-                    // Until they are here: the conversation of the web, which has both.
-                    ConversationEvent::Schedule(id) | ConversationEvent::Vault(id) => {
+                    ConversationEvent::Vault(id) => {
+                        let id = id.clone();
+                        this.open_sheet(window, cx, |host, window, cx| {
+                            ShareFromVault::new(host, id, window, cx)
+                        })
+                    }
+                    // Until it is here: the conversation of the web, which has it.
+                    ConversationEvent::Schedule(id) => {
                         this.with_web(cx, |web, cx| web.open(&format!("/app/{id}"), cx))
                     }
                     ConversationEvent::Invite(id) => {
@@ -884,7 +892,7 @@ impl Shell {
         let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
             this.close_overlay(window, cx);
             if matches!(event, PreferencesEvent::Team) {
-                this.with_web(cx, |web, cx| web.open("/app/ch_general#team", cx));
+                this.open_sheet(window, cx, Team::new);
             }
         });
         self.put_over(Some(Overlay::Preferences(view, events)), cx);

@@ -54,6 +54,11 @@ pub trait App: Send {
 pub fn all(now: i64) -> Vec<Box<dyn App>> {
     vec![
         Box::new(super::assistant::Assistant),
+        Box::new(super::calendar::Calendar::new(now)),
+        Box::new(super::insights::Insights::new(now)),
         Box::new(super::music::Music::new(now)),
+        Box::new(super::tasks::Tasks::new(now)),
+        Box::new(super::team::Team::new(now)),
+        Box::new(super::vault::Vault::new(now)),
     ]
 }

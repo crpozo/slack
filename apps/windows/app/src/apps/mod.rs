@@ -2,7 +2,11 @@
 //! of the conversation, and it exists only while it is open: closing it frees all of it.
 
 pub mod assistant;
+pub mod insights;
 pub mod music;
+pub mod tasks;
+pub mod team;
+pub mod vault;
 
 use std::future::Future;
 
@@ -154,8 +158,22 @@ impl Desk {
         cx: &mut App,
         tell: impl Fn(&AppEvent, &mut Window, &mut App) + 'static,
     ) -> Option<Self> {
-        let _ = (host, window, cx, tell, path);
-        None
+        let parts = parts(path);
+        match parts.first()?.as_str() {
+            "tasks" => {
+                let page = cx.new(|cx| tasks::Tasks::new(host, &parts, window, cx));
+                Some(Self::new(path, page, window, cx, tell))
+            }
+            "vault" => {
+                let page = cx.new(|cx| vault::Vault::new(host, &parts, window, cx));
+                Some(Self::new(path, page, window, cx, tell))
+            }
+            "insights" => {
+                let page = cx.new(|cx| insights::Insights::new(host, &parts, window, cx));
+                Some(Self::new(path, page, window, cx, tell))
+            }
+            _ => None,
+        }
     }
 
     /// Whether `path` is another place of the same app.
