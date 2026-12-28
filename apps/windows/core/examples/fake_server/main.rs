@@ -23,6 +23,7 @@ mod assistant;
 mod calendar;
 mod insights;
 mod music;
+mod skills;
 mod tasks;
 mod team;
 mod vault;

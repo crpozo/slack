@@ -504,7 +504,7 @@ impl Vault {
             (Room::Narrow, Some(website)) => {
                 let says = format!("Open {website}");
                 Some(
-                    kit::tool("launch", Icon::External, says)
+                    kit::tool("launch", Icon::Link, says)
                         .on_click(move |_, _, cx| open_link(&website, cx)),
                 )
             }

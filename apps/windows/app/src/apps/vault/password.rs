@@ -430,7 +430,7 @@ pub fn launch(website: String) -> gpui::Stateful<Div> {
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(color(theme::ACCENT))
         .tooltip(crate::ui::tip(format!("Open {website}").into()))
-        .child(icon(Icon::External, 13.).text_color(color(theme::ACCENT)))
+        .child(icon(Icon::Link, 13.).text_color(color(theme::ACCENT)))
         .child("Launch")
         .on_click(move |_, _, cx| open_link(&website, cx))
 }

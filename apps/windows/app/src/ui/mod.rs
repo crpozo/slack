@@ -108,6 +108,24 @@ pub fn handle_of(window: &Window) -> Option<isize> {
     }
 }
 
+struct Covering;
+
+impl Covering {
+    const NAME: &'static str = "drawn";
+
+    fn new(cx: &mut Context<Self>) -> Self {
+        cx.global_mut::<Cover>().0.push(Self::NAME);
+        cx.on_release(|_, cx| {
+            let open = &mut cx.global_mut::<Cover>().0;
+            if let Some(at) = open.iter().position(|it| *it == Self::NAME) {
+                open.remove(at);
+            }
+        })
+        .detach();
+        Self
+    }
+}
+
 struct Open {
     chat: Entity<Chat>,
     sidebar: Entity<SidebarView>,
@@ -171,6 +189,19 @@ impl gpui::Global for Cover {}
 impl Cover {
     pub fn any(cx: &App) -> bool {
         !cx.global::<Self>().0.is_empty()
+    }
+
+    /// Covers for as long as it is drawn, whoever draws it.
+    pub fn as_drawn() -> impl IntoElement {
+        gpui::canvas(
+            |_, window, cx| {
+                // It goes when the element does.
+                let _ = window.use_keyed_state("covering", cx, |_, cx| Covering::new(cx));
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .size(px(0.))
     }
 
     /// Says it each time its view is drawn, which is when it changes.
@@ -664,6 +695,7 @@ impl Shell {
                 return self.with_web(cx, |web, cx| web.open(path, cx));
             };
             if let Screen::Chat(open) = &mut self.screen {
+                desk.ask(window, cx);
                 open.desk = Some(desk);
             }
         }

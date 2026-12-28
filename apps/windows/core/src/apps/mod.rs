@@ -6,6 +6,7 @@ pub mod calendar;
 pub mod insights;
 pub mod music;
 pub mod recurrence;
+pub mod skills;
 pub mod tasks;
 pub mod team;
 pub mod timelog;

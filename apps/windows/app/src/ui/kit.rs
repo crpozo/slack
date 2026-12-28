@@ -20,7 +20,7 @@ use slack_core::store::Person;
 use time::Date;
 
 use super::modal::{self, Modal};
-use super::{avatar, tip};
+use super::{Cover, avatar, tip};
 use crate::assets::{Icon, icon};
 use crate::chat::Chat;
 use crate::theme::{self, Token, color, tint};
@@ -430,9 +430,14 @@ pub fn slider(
 pub fn over(content: impl IntoElement, window: &Window) -> AnyElement {
     let all = window.viewport_size();
     deferred(
-        anchored()
-            .position(point(px(0.), px(0.)))
-            .child(div().w(all.width).h(all.height).occlude().child(content)),
+        anchored().position(point(px(0.), px(0.))).child(
+            div()
+                .w(all.width)
+                .h(all.height)
+                .occlude()
+                .child(content)
+                .child(Cover::as_drawn()),
+        ),
     )
     .with_priority(3)
     .into_any_element()
@@ -502,7 +507,8 @@ pub fn menu(
                     .border_color(color(theme::BORDER))
                     .bg(color(theme::RAISED))
                     .shadow_lg()
-                    .child(content),
+                    .child(content)
+                    .child(Cover::as_drawn()),
             ),
     )
     // Over a pop-up too: some are opened from one.

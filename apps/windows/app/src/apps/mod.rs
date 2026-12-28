@@ -5,6 +5,7 @@ pub mod assistant;
 pub mod calendar;
 pub mod insights;
 pub mod music;
+pub mod skills;
 pub mod tasks;
 pub mod team;
 pub mod vault;
@@ -95,6 +96,9 @@ pub trait Page: Render + EventEmitter<AppEvent> {
     /// Another address of the same app, in its parts: `["tasks", "b_1"]`.
     fn go(&mut self, _path: &[String], _window: &mut Window, _cx: &mut Context<Self>) {}
 
+    /// What comes after the `?` of an address.
+    fn asked(&mut self, _query: &str, _window: &mut Window, _cx: &mut Context<Self>) {}
+
     /// An event of the server's that isn't the chat's: `board.updated`, `calendar.…`.
     fn heard(&mut self, _kind: &str, _event: &Value, _cx: &mut Context<Self>) {}
 
@@ -108,6 +112,7 @@ pub trait Page: Render + EventEmitter<AppEvent> {
 }
 
 type Go = Box<dyn Fn(&[String], &mut Window, &mut App)>;
+type Asked = Box<dyn Fn(&str, &mut Window, &mut App)>;
 type Heard = Box<dyn Fn(&str, &Value, &mut App)>;
 
 /// The page that is open.
@@ -116,6 +121,7 @@ pub struct Desk {
     pub path: String,
     pub view: AnyView,
     go: Go,
+    asked: Asked,
     heard: Heard,
     reconnected: Box<dyn Fn(&mut App)>,
     dismiss: Box<dyn Fn(&mut Window, &mut App) -> bool>,
@@ -134,11 +140,15 @@ impl Desk {
             tell(event, window, cx)
         });
         let (go, heard, back, dismiss) = (page.clone(), page.clone(), page.clone(), page.clone());
+        let asked = page.clone();
         Self {
             path: path.to_owned(),
             view: page.into(),
             go: Box::new(move |path, window, cx| {
                 go.update(cx, |page, cx| page.go(path, window, cx))
+            }),
+            asked: Box::new(move |query, window, cx| {
+                asked.update(cx, |page, cx| page.asked(query, window, cx))
             }),
             heard: Box::new(move |kind, event, cx| {
                 heard.update(cx, |page, cx| page.heard(kind, event, cx))
@@ -169,6 +179,10 @@ impl Desk {
                 let page = cx.new(|cx| calendar::Calendar::new(host, &parts, window, cx));
                 Some(Self::new(path, page, window, cx, tell))
             }
+            "skills" => {
+                let page = cx.new(|cx| skills::Skills::new(host, &parts, window, cx));
+                Some(Self::new(path, page, window, cx, tell))
+            }
             "vault" => {
                 let page = cx.new(|cx| vault::Vault::new(host, &parts, window, cx));
                 Some(Self::new(path, page, window, cx, tell))
@@ -189,6 +203,14 @@ impl Desk {
     pub fn go(&mut self, path: &str, window: &mut Window, cx: &mut App) {
         self.path = path.to_owned();
         (self.go)(&parts(path), window, cx);
+        self.ask(window, cx);
+    }
+
+    /// Tells the page what its address asks for, if anything.
+    pub fn ask(&self, window: &mut Window, cx: &mut App) {
+        if let Some((_, query)) = self.path.split_once('?') {
+            (self.asked)(query, window, cx);
+        }
     }
 
     pub fn heard(&self, kind: &str, event: &Value, cx: &mut App) {
