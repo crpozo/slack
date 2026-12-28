@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use crate::apps::recurrence::Rule;
 use reqwest::Url;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -109,14 +110,6 @@ pub enum ProjectStatus {
 fn status_of<'de, D: Deserializer<'de>>(from: D) -> Result<ProjectStatus, D::Error> {
     let value = serde_json::Value::deserialize(from)?;
     Ok(serde_json::from_value(value).unwrap_or_default())
-}
-
-fn is_there<'de, D: Deserializer<'de>>(from: D) -> Result<bool, D::Error> {
-    let value = serde_json::Value::deserialize(from)?;
-    Ok(!matches!(
-        value,
-        serde_json::Value::Null | serde_json::Value::Bool(false)
-    ))
 }
 
 /// Something that can't be read is as good as nothing.
@@ -365,9 +358,20 @@ pub struct Meeting {
     pub end_at: i64,
     #[serde(default)]
     pub participants: Vec<String>,
-    /// How it repeats is the calendar's business.
-    #[serde(default, rename = "recurrence", deserialize_with = "is_there")]
-    pub repeats: bool,
+    /// Of what lasts whole days: the first and the last, `YYYY-MM-DD`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_date: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_date: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "if_read",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub recurrence: Option<Rule>,
+    /// The dates of the series that were cancelled.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exceptions: Vec<String>,
     #[serde(default)]
     pub cancelled: bool,
 }
@@ -395,7 +399,11 @@ pub struct AiNotes {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultCard {
+    #[serde(default)]
+    pub secret_id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub website: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
 }

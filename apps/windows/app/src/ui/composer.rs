@@ -196,7 +196,15 @@ impl ComposerView {
             input.set_placeholder(placeholder, window, cx);
         });
         self.changed(cx);
-        self.focus(window, cx);
+        // Not from an app that covers the conversation, nor for a thread that closes.
+        let chat = self.chat.read(cx);
+        let seen = match self.side {
+            Side::Channel => true,
+            Side::Thread => chat.store.thread().is_some(),
+        };
+        if seen && chat.desk().is_none() {
+            self.focus(window, cx);
+        }
     }
 
     fn reset(&mut self) {

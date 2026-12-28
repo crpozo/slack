@@ -6,11 +6,11 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Anchor, AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, Div, ElementId, Entity,
-    EventEmitter, FontWeight, InteractiveElement as _, IntoElement, MouseDownEvent,
-    ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, anchored, canvas, deferred,
-    div, point, px, relative,
+    Anchor, AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, DispatchPhase, Div,
+    ElementId, Entity, EventEmitter, FontWeight, InteractiveElement as _, IntoElement,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render,
+    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, anchored, canvas, deferred, div, point, px, relative,
 };
 use gpui_base::Scrollbar;
 use gpui_base::input::{Input, InputEvent, InputState, TextareaState};
@@ -350,6 +350,32 @@ pub fn progress(part: f32, tone: Token) -> Div {
                 .rounded_full()
                 .bg(color(tone)),
         )
+}
+
+/// While something is held, the pointer counts wherever it is: `moved` is told where, and
+/// whether it was let go. Drawn only meanwhile.
+pub fn follow_pointer(
+    moved: impl Fn(Point<Pixels>, bool, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let moved = Rc::new(moved);
+    canvas(
+        |_, _, _| {},
+        move |_, (), window, _| {
+            let moves = moved.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    moves(event.position, false, window, cx);
+                }
+            });
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    moved(event.position, true, window, cx);
+                }
+            });
+        },
+    )
+    .absolute()
+    .size(px(0.))
 }
 
 /// Something between nothing and all, chosen with the pointer: `change` is given how much, from

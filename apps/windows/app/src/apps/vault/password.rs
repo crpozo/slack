@@ -288,7 +288,6 @@ impl EventEmitter<AppEvent> for SecretCard {}
 
 impl SecretCard {
     /// `mine`: this person shared it.
-    #[allow(dead_code)] // Until the chat draws its cards with it.
     pub fn new(
         host: Host,
         secret_id: String,

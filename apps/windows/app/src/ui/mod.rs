@@ -40,7 +40,9 @@ use slack_core::session::{Session, TokenSource, cache, data_dir};
 use slack_core::store::Store;
 
 use crate::apps::assistant::Assistant;
+use crate::apps::calendar::ScheduleMeeting;
 use crate::apps::music::{Music, MusicEvent, MusicPage};
+use crate::apps::tasks::{BoardPane, TimeLog};
 use crate::apps::team::Team;
 use crate::apps::vault::ShareFromVault;
 use crate::apps::{AppEvent, Desk, Host};
@@ -50,12 +52,12 @@ use crate::chat::{Chat, ChatEvent};
 use crate::platform::tray::{Tray, TrayEvent};
 use crate::platform::{instance, placement, sound};
 use crate::settings::Settings;
-use crate::theme::{self, Token, color};
+use crate::theme::{self, Token, color, tint};
 use crate::updates::{Ready, Updates};
 use crate::webapps::{WebApps, WebEvent};
 use attachments::{Kind, kind_of};
 use channel_form::{ChannelForm, Form, FormEvent};
-use conversation::{ConversationEvent, ConversationView, Side};
+use conversation::{ConversationEvent, ConversationView, Side, board_of};
 use details::{Details, DetailsEvent, Tab};
 use images::Images;
 use lightbox::{Lightbox, LightboxEvent};
@@ -67,7 +69,10 @@ use sidebar::{SidebarEvent, SidebarView};
 
 pub const SITE: &str = config::SITE;
 const TOAST: Duration = Duration::from_secs(5);
-const THREAD_WIDTH: f32 = 400.;
+/// What the conversation keeps, whatever goes beside it.
+const LEAST: f32 = 380.;
+/// The least of what goes beside it.
+const BESIDE: f32 = 320.;
 /// The tag of the notification of someone calling.
 const CALLING: &str = "calling";
 
@@ -111,6 +116,8 @@ struct Open {
     images: Entity<Images>,
     /// The app that is open instead of the conversation.
     desk: Option<Desk>,
+    /// The board beside a project's conversation.
+    board: Option<(Entity<BoardPane>, Subscription)>,
     /// Once the music has been opened.
     music: Option<(Entity<Music>, Subscription)>,
     /// Absent without a server.
@@ -194,6 +201,8 @@ pub struct Shell {
     overlay: Option<Overlay>,
     /// What it says, and the file it is about.
     toast: Option<(String, Option<PathBuf>, Task<()>)>,
+    /// The edge between the conversation and what is beside it is held.
+    resizing: bool,
     tray: Option<Tray>,
     updates: Updates,
     update: Option<Ready>,
@@ -289,6 +298,7 @@ impl Shell {
             screen: Screen::Starting,
             overlay: None,
             toast: None,
+            resizing: false,
             tray: None,
             updates: Updates::default(),
             update: None,
@@ -496,6 +506,13 @@ impl Shell {
                     ConversationEvent::Edit(id) => {
                         this.open_form(Form::Edit(id.clone()), window, cx)
                     }
+                    ConversationEvent::Hours(id) => {
+                        let id = id.clone();
+                        this.open_sheet(window, cx, |host, window, cx| {
+                            TimeLog::new(host, id, window, cx)
+                        })
+                    }
+                    ConversationEvent::Board(id) => this.toggle_board(id, window, cx),
                     ConversationEvent::Assistant(id) => {
                         let id = id.clone();
                         this.open_sheet(window, cx, |host, window, cx| {
@@ -508,9 +525,11 @@ impl Shell {
                             ShareFromVault::new(host, id, window, cx)
                         })
                     }
-                    // Until it is here: the conversation of the web, which has it.
                     ConversationEvent::Schedule(id) => {
-                        this.with_web(cx, |web, cx| web.open(&format!("/app/{id}"), cx))
+                        let id = id.clone();
+                        this.open_sheet(window, cx, |host, window, cx| {
+                            ScheduleMeeting::new(host, id, window, cx)
+                        })
                     }
                     ConversationEvent::Invite(id) => {
                         this.open_form(Form::Invite(id.clone()), window, cx)
@@ -533,6 +552,7 @@ impl Shell {
             thread,
             images,
             desk: None,
+            board: None,
             music: None,
             calls: None,
             web: None,
@@ -551,8 +571,12 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         match event {
-            ChatEvent::Status | ChatEvent::ThreadOpened => cx.notify(),
-            ChatEvent::Opened => self.sync_calls(cx),
+            ChatEvent::Status => cx.notify(),
+            ChatEvent::ThreadOpened | ChatEvent::Sidebar => self.sync_board(window, cx),
+            ChatEvent::Opened => {
+                self.sync_calls(cx);
+                self.sync_board(window, cx);
+            }
             ChatEvent::Unread(count) => self.set_unread(*count),
             ChatEvent::Alert(alert) => self.alert(alert, cx),
             ChatEvent::Chosen => self.leave_desk(cx),
@@ -672,6 +696,124 @@ impl Shell {
         });
         open.music = Some((music.clone(), events));
         music
+    }
+
+    /// The board of the open project, if it shows here: a thread takes its place.
+    fn sync_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Screen::Chat(open) = &self.screen else {
+            return;
+        };
+        let store = &open.chat.read(cx).store;
+        let wanted = store
+            .active()
+            .and_then(|id| store.channel(id))
+            .filter(|channel| {
+                let boards = &cx.global::<Settings>().boards_open;
+                store.thread().is_none() && boards.contains(&channel.channel_id)
+            })
+            .and_then(|channel| {
+                let board = board_of(channel, store)?;
+                Some((channel.channel_id.clone(), board.to_owned()))
+            });
+        let here = open.board.as_ref().map(|(pane, _)| {
+            let pane = pane.read(cx);
+            (pane.channel_id.clone(), pane.board_id.clone())
+        });
+        cx.notify();
+        if here == wanted {
+            return;
+        }
+        let host = open.host(&self.background, cx);
+        let board = wanted.zip(host).map(|((channel_id, board_id), host)| {
+            let pane = cx.new(|cx| BoardPane::new(host, channel_id, board_id, window, cx));
+            let events =
+                cx.subscribe_in(&pane, window, |this, pane, event, window, cx| match event {
+                    AppEvent::Close => {
+                        let id = pane.read(cx).channel_id.clone();
+                        this.toggle_board(&id, window, cx)
+                    }
+                    event => this.on_app(event, window, cx),
+                });
+            (pane, events)
+        });
+        if let Screen::Chat(open) = &mut self.screen {
+            open.board = board;
+        }
+    }
+
+    fn toggle_board(&mut self, channel_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        Settings::change(cx, |s| {
+            let open = &mut s.boards_open;
+            match open.iter().position(|id| id == channel_id) {
+                Some(at) => drop(open.remove(at)),
+                None => open.push(channel_id.to_owned()),
+            }
+        });
+        if let Screen::Chat(open) = &self.screen {
+            open.conversation.update(cx, |_, cx| cx.notify());
+        }
+        self.sync_board(window, cx);
+    }
+
+    /// What is beside the conversation, its width dragged by its edge.
+    fn beside(&self, view: AnyElement, thread: bool, cx: &Context<Self>) -> gpui::Div {
+        let settings = cx.global::<Settings>();
+        let width = match thread {
+            true => settings.thread_width,
+            false => settings.board_width,
+        };
+        let held = self.resizing.then(|| {
+            let shell = cx.weak_entity();
+            kit::follow_pointer(move |to, done, window, cx| {
+                let all = f32::from(window.viewport_size().width);
+                let left = match cx.global::<Settings>().rail {
+                    true => sidebar::RAIL,
+                    false => sidebar::WIDTH,
+                };
+                let most = (all - left - LEAST).max(BESIDE);
+                let width = (all - f32::from(to.x)).clamp(BESIDE, most);
+                let _ = shell.update(cx, |this, cx| {
+                    let settings = cx.global_mut::<Settings>();
+                    match thread {
+                        true => settings.thread_width = width,
+                        false => settings.board_width = width,
+                    }
+                    if done {
+                        this.resizing = false;
+                        Settings::keep(cx);
+                    }
+                    cx.notify();
+                });
+            })
+        });
+        let edge = div()
+            .id("edge")
+            .absolute()
+            .left(px(-3.))
+            .top_0()
+            .w(px(7.))
+            .h_full()
+            .cursor_col_resize()
+            .hover(|s| s.bg(tint(theme::PRIMARY, 0.4)))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.resizing = true;
+                    cx.notify();
+                }),
+            );
+        div()
+            .relative()
+            .w(px(width))
+            // A smaller window: the conversation doesn't disappear.
+            .max_w(gpui::relative(0.65))
+            .h_full()
+            .flex_none()
+            .border_l_1()
+            .border_color(color(theme::BORDER))
+            .child(view)
+            .child(edge)
+            .children(held)
     }
 
     /// Something of an app over whatever is there.
@@ -1176,6 +1318,10 @@ impl Shell {
                 .desk
                 .as_ref()
                 .is_some_and(|desk| desk.dismiss(window, cx))
+            || open
+                .board
+                .as_ref()
+                .is_some_and(|(pane, _)| pane.update(cx, |pane, cx| pane.dismiss(cx)))
             || views
                 .iter()
                 .any(|view| view.update(cx, |view, cx| view.dismiss(cx)))
@@ -1257,15 +1403,14 @@ impl Shell {
         });
         // Cached: each side is drawn again only when it says so.
         let side = |view: gpui::AnyView| view.cached(fill());
-        let thread = chat.store.thread().is_some().then(|| {
-            div()
-                .w(px(THREAD_WIDTH))
-                .h_full()
-                .flex_none()
-                .border_l_1()
-                .border_color(color(theme::BORDER))
-                .child(side(open.thread.clone().into()))
-        });
+        let thread = chat.store.thread().is_some();
+        let board = open.board.as_ref().filter(|_| open.desk.is_none());
+        let beside = match (thread, board) {
+            (true, _) => Some(side(open.thread.clone().into())),
+            (false, Some((pane, _))) => Some(side(pane.clone().into())),
+            _ => None,
+        };
+        let beside = beside.map(|view| self.beside(view.into_any_element(), thread, cx));
         div()
             .size_full()
             .flex()
@@ -1294,7 +1439,7 @@ impl Shell {
                         None => open.conversation.clone().into(),
                     }))),
             )
-            .children(thread)
+            .children(beside)
             .into_any_element()
     }
 }

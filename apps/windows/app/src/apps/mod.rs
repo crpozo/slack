@@ -2,6 +2,7 @@
 //! of the conversation, and it exists only while it is open: closing it frees all of it.
 
 pub mod assistant;
+pub mod calendar;
 pub mod insights;
 pub mod music;
 pub mod tasks;
@@ -162,6 +163,10 @@ impl Desk {
         match parts.first()?.as_str() {
             "tasks" => {
                 let page = cx.new(|cx| tasks::Tasks::new(host, &parts, window, cx));
+                Some(Self::new(path, page, window, cx, tell))
+            }
+            "calendar" => {
+                let page = cx.new(|cx| calendar::Calendar::new(host, &parts, window, cx));
                 Some(Self::new(path, page, window, cx, tell))
             }
             "vault" => {

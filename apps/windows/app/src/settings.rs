@@ -21,6 +21,11 @@ pub struct Settings {
     pub music_volume: u8,
     /// Where their player was left.
     pub music_place: Option<(f32, f32)>,
+    /// The channels that show their board beside them.
+    pub boards_open: Vec<String>,
+    /// How wide what goes beside the conversation is: a thread, a board.
+    pub thread_width: f32,
+    pub board_width: f32,
     /// Most recent first.
     pub recent_emoji: Vec<String>,
 }
@@ -37,6 +42,9 @@ impl Default for Settings {
             tools_open: true,
             music_volume: 60,
             music_place: None,
+            boards_open: Vec::new(),
+            thread_width: 400.,
+            board_width: 560.,
             recent_emoji: Vec::new(),
         }
     }
@@ -63,13 +71,18 @@ impl Settings {
         if settings == *cx.global::<Self>() {
             return;
         }
-        let written = serde_json::to_vec(&settings)
+        cx.set_global(settings);
+        Self::keep(cx);
+    }
+
+    /// On the disk, as they are now.
+    pub fn keep(cx: &App) {
+        let written = serde_json::to_vec(cx.global::<Self>())
             .map_err(std::io::Error::from)
             .and_then(|json| std::fs::write(Self::file()?, json));
         if let Err(err) = written {
             log::warn!("the settings weren't kept: {}", err.kind());
         }
-        cx.set_global(settings);
     }
 
     pub fn used_emoji(cx: &mut App, emoji: &str) {

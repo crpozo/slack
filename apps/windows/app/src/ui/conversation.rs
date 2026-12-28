@@ -1,7 +1,7 @@
 //! A list of messages with its header and its composer: the open conversation, or the
 //! thread beside it.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::rc::Rc;
 use std::time::Duration;
@@ -14,7 +14,7 @@ use gpui::{
 };
 use gpui_base::Scrollbar;
 use slack_core::links::Video;
-use slack_core::model::{Attachment, ChannelChange, ChannelType, Message, WhatsApp};
+use slack_core::model::{Attachment, Channel, ChannelChange, ChannelType, Message, Role, WhatsApp};
 use slack_core::store::{Mark, Store, is_grouped};
 
 use super::attachments::Actions;
@@ -25,6 +25,8 @@ use super::images::Images;
 use super::kit::quiet;
 use super::spot::Spot;
 use super::{Cover, icon_button, message, sidebar, tip, when};
+use crate::apps::vault::SecretCard;
+use crate::apps::{AppEvent, Host};
 use crate::assets::{Icon, icon};
 use crate::chat::{Chat, ChatEvent, now_ms};
 use crate::settings::Settings;
@@ -103,6 +105,10 @@ pub enum ConversationEvent {
     Vault(String),
     /// Its AI.
     Assistant(String),
+    /// Its hours of work.
+    Hours(String),
+    /// Shows its board beside it, or hides it.
+    Board(String),
 }
 
 enum Row {
@@ -156,6 +162,7 @@ pub struct ConversationView {
     spot: Spot,
     /// How wide a message's text can be, and how tall the list is.
     room: (f32, f32),
+    secrets: HashMap<String, (Entity<SecretCard>, Subscription)>,
     _reveal: Task<()>,
     _typing: Task<()>,
     _subscriptions: [Subscription; 4],
@@ -237,6 +244,7 @@ impl ConversationView {
             player: None,
             spot: Spot::default(),
             room: (0., 0.),
+            secrets: HashMap::new(),
             _reveal: Task::ready(()),
             _typing: Task::ready(()),
             _subscriptions,
@@ -309,6 +317,54 @@ impl ConversationView {
         true
     }
 
+    /// What the apps work with; `None` without a server.
+    fn host(&self, cx: &App) -> Option<Host> {
+        let chat = self.chat.read(cx);
+        Some(Host {
+            chat: self.chat.clone(),
+            images: self.images.clone(),
+            api: chat.api()?,
+            background: chat.background().clone(),
+        })
+    }
+
+    /// The card of a message's secret: it lives while the conversation is open.
+    fn secret_of(
+        &mut self,
+        message: &Message,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<SecretCard>> {
+        let secret = message.vault.clone()?;
+        if let Some((card, _)) = self.secrets.get(&message.message_id) {
+            return Some(card.clone());
+        }
+        let host = self.host(cx)?;
+        let mine = message.user_id == host.me(cx);
+        let card = cx.new(|cx| {
+            SecretCard::new(
+                host,
+                secret.secret_id,
+                secret.name,
+                secret.username,
+                secret.website,
+                mine,
+                cx,
+            )
+        });
+        let events = cx.subscribe(&card, |this, _, event, cx| match event {
+            AppEvent::Toast(text) => {
+                let text = text.clone();
+                this.chat
+                    .update(cx, |_, cx| cx.emit(ChatEvent::Toast(text)));
+            }
+            AppEvent::Go(path) => cx.emit(ConversationEvent::Web(path.clone())),
+            _ => {}
+        });
+        self.secrets
+            .insert(message.message_id.clone(), (card.clone(), events));
+        Some(card)
+    }
+
     /// Closes the menu that is open. False: none was.
     pub(super) fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
         let open = self.menu.take().is_some() | self.more.take().is_some();
@@ -372,6 +428,7 @@ impl ConversationView {
     fn opened(&mut self, cx: &mut Context<Self>) {
         self.stop(cx);
         self.revealed.clear();
+        self.secrets.clear();
         self.menu = None;
         self.marked = None;
         self.typing.clear();
@@ -618,6 +675,8 @@ impl ConversationView {
                 let Some(message) = self.side.message(store, *index).cloned() else {
                     return div().into_any_element();
                 };
+                let grouped = *grouped;
+                let secret = self.secret_of(&message, cx);
                 let preview = message::preview_link(&message).and_then(|link| {
                     let page = self.chat.read(cx).preview(&link).cloned();
                     if page.is_none() {
@@ -638,9 +697,10 @@ impl ConversationView {
                     preview,
                     transcribing: chat.is_transcribing(&message.sk),
                     reacted: reacted(store, &message),
+                    secret,
                     author: store.author_of(&message),
                     quoted: message.reply_to.as_ref().map(|r| store.name_of(&r.user_id)),
-                    grouped: *grouped,
+                    grouped,
                     revealed: self.revealed.contains(&message.message_id),
                     marked: self
                         .marked
@@ -744,8 +804,27 @@ impl ConversationView {
                         })),
                 )
                 .children(presence)
+                .children(self.board_button(channel, cx))
                 .child(div().flex_1())
                 .child(self.segments(pins, cx))
+                .children((channel.kind != ChannelType::Dm).then(|| {
+                    let id = id.to_owned();
+                    icon_button("hours", Icon::Clock, 17.)
+                        .size(px(34.))
+                        .tooltip(tip("Horas: registra tu trabajo del día".into()))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(ConversationEvent::Hours(id.clone()))
+                        }))
+                }))
+                .child({
+                    let id = id.to_owned();
+                    icon_button("ask-ai", Icon::Sparkles, 17.)
+                        .size(px(34.))
+                        .tooltip(tip("Pregúntale a la IA sobre este chat".into()))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(ConversationEvent::Assistant(id.clone()))
+                        }))
+                })
                 .child(self.call_buttons(id, cx))
                 .child(
                     icon_button("more-of-it", Icon::More, 17.)
@@ -881,12 +960,6 @@ impl ConversationView {
                     ConversationEvent::Edit,
                 )
             }))
-            .child(item(
-                "ai",
-                Icon::Sparkles,
-                "Ask the AI about this chat",
-                |id| ConversationEvent::Assistant(id),
-            ))
             .child(item("hours", Icon::Clock, "Hours and board", |id| {
                 ConversationEvent::Web(format!("/app/{id}"))
             }))
@@ -908,6 +981,40 @@ impl ConversationView {
             )
             .with_priority(2)
             .into_any_element(),
+        )
+    }
+
+    /// Of a project: its board, beside the conversation.
+    fn board_button(&self, channel: &Channel, cx: &Context<Self>) -> Option<AnyElement> {
+        board_of(channel, &self.chat.read(cx).store)?;
+        let id = channel.channel_id.clone();
+        let open = cx.global::<Settings>().boards_open.contains(&id);
+        let (says, fill, edge) = match open {
+            true => ("Hide the board", 0.3, 1.),
+            false => ("Show this project's board beside the chat", 0.15, 0.4),
+        };
+        Some(
+            div()
+                .id("board")
+                .flex_none()
+                .h(px(26.))
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .gap_1()
+                .rounded_full()
+                .border_1()
+                .border_color(tint(theme::PRIMARY, edge))
+                .bg(tint(theme::PRIMARY, fill))
+                .cursor_pointer()
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .tooltip(tip(says.into()))
+                .child("📊 Board")
+                .on_click(
+                    cx.listener(move |_, _, _, cx| cx.emit(ConversationEvent::Board(id.clone()))),
+                )
+                .into_any_element(),
         )
     }
 
@@ -1120,6 +1227,12 @@ impl ConversationView {
             }));
         Some(actions.into_any_element())
     }
+}
+
+/// The board of a project, for the team.
+pub fn board_of<'a>(channel: &'a Channel, store: &Store) -> Option<&'a str> {
+    let shows = channel.is_project && store.me().role != Role::Guest;
+    channel.linked_board_id.as_deref().filter(|_| shows)
 }
 
 fn reacted(store: &Store, message: &Message) -> BTreeMap<String, String> {

@@ -1260,6 +1260,10 @@ impl Chat {
         self.desk.as_deref()
     }
 
+    pub fn background(&self) -> &Background {
+        &self.background
+    }
+
     pub fn api(&self) -> Option<Api> {
         self.api.clone()
     }

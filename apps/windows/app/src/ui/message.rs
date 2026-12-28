@@ -11,9 +11,12 @@ use gpui::{
 };
 use gpui_base::{TextView, TextViewStyle};
 use slack_core::api::LinkPreview;
+use slack_core::apps::calendar::Event;
+use slack_core::apps::recurrence;
 use slack_core::credentials::secret_parts;
+use slack_core::dates;
 use slack_core::links::{self, Video};
-use slack_core::model::{Delivery, Message};
+use slack_core::model::{Delivery, Meeting, Message};
 
 use super::attachments::{self, Actions};
 use super::conversation::{ConversationEvent, ConversationView, Side};
@@ -21,6 +24,8 @@ use super::emoji::QUICK;
 use super::images::{Images, Picture};
 use super::spot::Spot;
 use super::{avatar, icon_button, tip, when};
+use crate::apps::calendar;
+use crate::apps::vault::SecretCard;
 use crate::assets::{Icon, icon};
 use crate::chat::now_ms;
 use crate::theme::{self, color, tint};
@@ -41,6 +46,8 @@ pub struct View {
     pub me: String,
     /// What to say of each reaction: who it is from.
     pub reacted: BTreeMap<String, String>,
+    /// Of a secret of the Vault.
+    pub secret: Option<Entity<SecretCard>>,
     pub can_react: bool,
     pub side: Side,
     /// The page of its first link, once it is known.
@@ -157,7 +164,7 @@ pub fn render(
     let videos = videos(message, &view, images, window, cx);
     let page = page(&view, images, window, cx);
     // A card says it all: its text is for the apps that can't draw it.
-    let card = card(message, cx);
+    let card = card(message, &view, cx);
     let body = div()
         .flex_1()
         .min_w_0()
@@ -918,7 +925,7 @@ fn transcript(
 // --- Cards -----------------------------------------------------------------------------------
 
 /// A meeting, the notes of a call or a secret of the Vault.
-fn card(message: &Message, cx: &Context<ConversationView>) -> Option<AnyElement> {
+fn card(message: &Message, view: &View, cx: &Context<ConversationView>) -> Option<AnyElement> {
     let web = |label: &'static str, path: String| {
         card_button(label)
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(ConversationEvent::Web(path.clone()))))
@@ -927,60 +934,7 @@ fn card(message: &Message, cx: &Context<ConversationView>) -> Option<AnyElement>
         return None;
     }
     if let Some(meeting) = &message.meeting {
-        let now = now_ms();
-        let soon = !meeting.all_day
-            && !meeting.cancelled
-            && now >= meeting.start_at - JOIN_EARLY
-            && now < meeting.end_at;
-        let heading = match (meeting.cancelled, meeting.repeats) {
-            (true, _) => "Meeting cancelled",
-            (_, true) => "Repeating meeting",
-            _ => "Meeting scheduled",
-        };
-        let channel_id = message.channel_id.clone();
-        let join = soon.then(|| {
-            card_button("Join call")
-                .bg(color(theme::ONLINE))
-                .text_color(color(theme::ON_COLOR))
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(ConversationEvent::Call {
-                        channel_id: channel_id.clone(),
-                        video: true,
-                    })
-                }))
-        });
-        let day = when::day_label(when::day_of(meeting.start_at), when::day_of(now));
-        let at = match (meeting.all_day, meeting.repeats) {
-            // The next one is the calendar's business.
-            (_, true) => "It repeats: see the next one in the calendar".to_owned(),
-            (true, _) => format!("{day} · All day"),
-            _ => format!(
-                "{day} · {} – {}",
-                when::time_of(meeting.start_at),
-                when::time_of(meeting.end_at)
-            ),
-        };
-        let path = format!("/app/calendar?event={}", meeting.event_id);
-        let details = (!meeting.description.is_empty()).then(|| {
-            div()
-                .line_clamp(4)
-                .text_size(px(13.))
-                .text_color(color(theme::MUTED))
-                .child(meeting.description.clone())
-        });
-        return Some(
-            card_box(Icon::Calendar, heading, &meeting.title)
-                .child(div().text_color(color(theme::MUTED)).child(at))
-                .children(details)
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .children(join)
-                        .child(web("Open in the calendar", path)),
-                )
-                .into_any_element(),
-        );
+        return Some(meeting_card(message, meeting, cx));
     }
     if let Some(notes) = &message.ai_notes {
         let title = notes.title.as_deref().unwrap_or("Notes of the call");
@@ -1005,20 +959,97 @@ fn card(message: &Message, cx: &Context<ConversationView>) -> Option<AnyElement>
         let open = web("Open in AI Notes", "/app/notes".into());
         return Some(card.child(div().flex().child(open)).into_any_element());
     }
-    if let Some(secret) = &message.vault {
-        let user = secret.username.clone();
-        return Some(
-            card_box(Icon::Lock, "Vault", &secret.name)
-                .children(user.map(|user| div().text_color(color(theme::MUTED)).child(user)))
-                .child(
-                    div()
-                        .flex()
-                        .child(web("Open in the Vault", "/app/vault".into())),
-                )
-                .into_any_element(),
-        );
+    // Its password can be read right here, by whoever may.
+    if message.vault.is_some() {
+        return view.secret.clone().map(IntoElement::into_any_element);
     }
     None
+}
+
+fn meeting_card(
+    message: &Message,
+    meeting: &Meeting,
+    cx: &Context<ConversationView>,
+) -> AnyElement {
+    let now = now_ms();
+    let day = |text: &Option<String>| text.as_deref().and_then(dates::parse);
+    let event = Event {
+        all_day: meeting.all_day,
+        start_at: meeting.start_at,
+        end_at: meeting.end_at,
+        start_date: day(&meeting.start_date),
+        end_date: day(&meeting.end_date),
+        recurrence: meeting.recurrence.clone(),
+        exceptions: meeting
+            .exceptions
+            .iter()
+            .filter_map(|date| dates::parse(date))
+            .collect(),
+        ..Event::default()
+    };
+    let rule = meeting.recurrence.as_ref();
+    // Of a series, the one that is on or the next; none once it is over.
+    let shown = match rule {
+        Some(_) => event.upcoming(now),
+        None => Some(event.clone()),
+    };
+    let calls = !meeting.all_day && !meeting.cancelled;
+    let soon = shown
+        .as_ref()
+        .filter(|it| calls && now >= it.start_at - JOIN_EARLY && now < it.end_at);
+    let (glyph, heading) = match (meeting.cancelled, rule) {
+        (true, _) => (Icon::Calendar, "Meeting cancelled"),
+        (_, Some(_)) => (Icon::Repeat, "Repeating meeting"),
+        _ => (Icon::Calendar, "Meeting scheduled"),
+    };
+    let channel_id = message.channel_id.clone();
+    let join = soon.map(|it| {
+        let says = match now >= it.start_at {
+            true => "Happening now",
+            false => "Starts soon",
+        };
+        let button = card_button("Join call")
+            .bg(color(theme::ONLINE))
+            .text_color(color(theme::ON_COLOR))
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(ConversationEvent::Call {
+                    channel_id: channel_id.clone(),
+                    video: true,
+                })
+            }));
+        (button, says)
+    });
+    let (join, says) = join.unzip();
+    let when = match (&shown, rule) {
+        (None, _) => "This series has ended.".to_owned(),
+        (Some(it), Some(_)) => format!("Next: {}", calendar::describe(it)),
+        (Some(it), None) => calendar::describe(it),
+    };
+    let details = (!meeting.description.is_empty()).then(|| {
+        div()
+            .line_clamp(4)
+            .text_size(px(13.))
+            .text_color(color(theme::MUTED))
+            .child(meeting.description.clone())
+    });
+    let path = format!("/app/calendar/{}", meeting.event_id);
+    card_box(glyph, heading, &meeting.title)
+        .children(says.map(|says| {
+            div()
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(color(theme::ONLINE))
+                .child(says)
+        }))
+        .children(rule.map(|rule| small(recurrence::describe(rule, event.first_day()))))
+        .child(div().text_color(color(theme::MUTED)).child(when))
+        .children(details)
+        .child(div().flex().gap_2().children(join).child(
+            card_button("Open in the calendar").on_click(
+                cx.listener(move |_, _, _, cx| cx.emit(ConversationEvent::Web(path.clone()))),
+            ),
+        ))
+        .into_any_element()
 }
 
 fn card_box(glyph: Icon, heading: &'static str, title: &str) -> gpui::Div {
