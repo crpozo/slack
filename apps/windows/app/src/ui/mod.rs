@@ -6,17 +6,18 @@ mod composer;
 mod conversation;
 mod details;
 mod emoji;
-mod images;
+pub mod images;
+pub mod kit;
 mod lightbox;
 mod login;
-mod message;
-mod modal;
+pub mod message;
+pub mod modal;
 mod palette;
 mod preferences;
 mod reader;
 mod sidebar;
 mod spot;
-mod when;
+pub mod when;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -38,6 +39,7 @@ use slack_core::notify::Alert;
 use slack_core::session::{Session, TokenSource, cache, data_dir};
 use slack_core::store::Store;
 
+use crate::apps::{AppEvent, Desk, Host};
 use crate::assets::{Icon, icon};
 use crate::calls::{Calls, CallsEvent};
 use crate::chat::{Chat, ChatEvent};
@@ -103,6 +105,8 @@ struct Open {
     conversation: Entity<ConversationView>,
     thread: Entity<ConversationView>,
     images: Entity<Images>,
+    /// The app that is open instead of the conversation.
+    desk: Option<Desk>,
     /// Absent without a server.
     calls: Option<Entity<Calls>>,
     web: Option<Entity<WebApps>>,
@@ -127,6 +131,9 @@ enum Overlay {
     Form(Entity<ChannelForm>, #[allow(dead_code)] Subscription),
     Reader(Entity<Reader>, #[allow(dead_code)] Subscription),
     Preferences(Entity<Preferences>, #[allow(dead_code)] Subscription),
+    /// Something of an app over the chat: scheduling a meeting, sharing from the Vault.
+    #[allow(dead_code)]
+    Sheet(gpui::AnyView, Subscription),
 }
 
 /// Who has something open over the conversation. A window inside the app is over all that the
@@ -443,7 +450,7 @@ impl Shell {
             cx.subscribe_in(&sidebar, window, |this, _, event, window, cx| match event {
                 SidebarEvent::Search => this.open_palette(window, cx),
                 SidebarEvent::Resized => cx.notify(),
-                SidebarEvent::Web(path) => this.with_web(cx, |web, cx| web.open(path, cx)),
+                SidebarEvent::App(path) => this.go(path, window, cx),
                 SidebarEvent::Form(form) => this.open_form(form.clone(), window, cx),
                 SidebarEvent::Preferences => this.open_preferences(window, cx),
             }),
@@ -460,7 +467,7 @@ impl Shell {
                             web.play(id, "YouTube", &video.embed(), true, parent, cx)
                         })
                     }
-                    ConversationEvent::Web(path) => this.with_web(cx, |web, cx| web.open(path, cx)),
+                    ConversationEvent::Web(path) => this.go(path, window, cx),
                     ConversationEvent::Details(tab) => this.open_details(*tab, window, cx),
                     ConversationEvent::Edit(id) => {
                         this.open_form(Form::Edit(id.clone()), window, cx)
@@ -485,6 +492,7 @@ impl Shell {
             conversation,
             thread,
             images,
+            desk: None,
             calls: None,
             web: None,
             _events,
@@ -506,6 +514,21 @@ impl Shell {
             ChatEvent::Opened => self.sync_calls(cx),
             ChatEvent::Unread(count) => self.set_unread(*count),
             ChatEvent::Alert(alert) => self.alert(alert, cx),
+            ChatEvent::Chosen => self.leave_desk(cx),
+            ChatEvent::App(kind, event) => {
+                if let Screen::Chat(open) = &self.screen
+                    && let Some(desk) = &open.desk
+                {
+                    desk.heard(kind, event, cx);
+                }
+            }
+            ChatEvent::Back => {
+                if let Screen::Chat(open) = &self.screen
+                    && let Some(desk) = &open.desk
+                {
+                    desk.reconnected(cx);
+                }
+            }
             ChatEvent::Seen(channel_id) => {
                 if let Some(at) = self.notified.iter().position(|id| id == channel_id) {
                     self.notified.remove(at);
@@ -541,6 +564,70 @@ impl Shell {
         }
     }
 
+    // --- The apps ------------------------------------------------------------------------
+
+    /// To an address of the web's: a conversation, or an app in its place.
+    fn go(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.put_over(None, cx);
+        let Screen::Chat(open) = &mut self.screen else {
+            return;
+        };
+        let place = path.strip_prefix("/app/").unwrap_or_default();
+        if open.chat.read(cx).store.channel(place).is_some() {
+            return open.chat.update(cx, |chat, cx| chat.open(place, cx));
+        }
+        if let Some(desk) = open.desk.as_mut().filter(|desk| desk.has(path)) {
+            desk.go(path, window, cx);
+        } else {
+            let Some(api) = open.chat.read(cx).api() else {
+                return;
+            };
+            let host = Host {
+                chat: open.chat.clone(),
+                images: open.images.clone(),
+                api,
+                background: self.background.clone(),
+            };
+            let shell = cx.weak_entity();
+            let told = move |event: &AppEvent, window: &mut Window, cx: &mut App| {
+                let _ = shell.update(cx, |this, cx| this.on_app(event, window, cx));
+            };
+            let Some(desk) = Desk::open(path, host, window, cx, told) else {
+                // Not here yet: the web's, in a window.
+                return self.with_web(cx, |web, cx| web.open(path, cx));
+            };
+            open.desk = Some(desk);
+        }
+        let path = Some(path.to_owned());
+        open.chat.update(cx, |chat, cx| {
+            chat.close_thread(cx);
+            chat.set_desk(path, cx);
+        });
+        // A video of the conversation doesn't go on where nobody sees it.
+        self.with_web(cx, |web, cx| web.stop(cx));
+        cx.notify();
+    }
+
+    /// Back to the conversation; all of the app is freed.
+    fn leave_desk(&mut self, cx: &mut Context<Self>) {
+        let Screen::Chat(open) = &mut self.screen else {
+            return;
+        };
+        if open.desk.take().is_some() {
+            open.chat.update(cx, |chat, cx| chat.set_desk(None, cx));
+            cx.notify();
+        }
+    }
+
+    fn on_app(&mut self, event: &AppEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            AppEvent::Toast(text) => self.say(text.clone(), None, cx),
+            AppEvent::Go(path) => self.go(path, window, cx),
+            AppEvent::View(file) => self.view(file, None, window, cx),
+            AppEvent::Close => self.close_overlay(window, cx),
+        }
+    }
+
     fn set_unread(&self, count: u32) {
         if let Some(tray) = &self.tray {
             tray.set_unread(count);
@@ -568,15 +655,19 @@ impl Shell {
         if !settings.notifications || open.chat.read(cx).is_active() {
             return;
         }
-        // One per conversation: the newest message takes the place of the one before.
+        // One per conversation, or per app: the newest takes the place of the one before.
+        let tag = match alert.path.is_empty() {
+            true => &alert.channel_id,
+            false => &alert.path,
+        };
         cx.show_system_notification(SystemNotification {
-            tag: alert.channel_id.clone().into(),
+            tag: tag.clone().into(),
             title: alert.title.clone().into(),
             body: alert.body.clone().into(),
             actions: Vec::new(),
         });
-        if !self.notified.contains(&alert.channel_id) {
-            self.notified.push(alert.channel_id.clone());
+        if !self.notified.contains(tag) {
+            self.notified.push(tag.clone());
         }
     }
 
@@ -591,6 +682,7 @@ impl Shell {
             (CALLING, Some("accept")) => return self.with_calls(cx, Calls::accept),
             (CALLING, Some("decline")) => return self.with_calls(cx, Calls::decline),
             (CALLING, _) => {}
+            (path, _) if path.starts_with('/') => self.go(path, window, cx),
             (channel_id, _) => {
                 self.overlay = None;
                 if let Screen::Chat(open) = &self.screen {
@@ -994,6 +1086,10 @@ impl Shell {
         };
         let views = [open.thread.clone(), open.conversation.clone()];
         open.sidebar.update(cx, |view, cx| view.dismiss(cx))
+            || open
+                .desk
+                .as_ref()
+                .is_some_and(|desk| desk.dismiss(window, cx))
             || views
                 .iter()
                 .any(|view| view.update(cx, |view, cx| view.dismiss(cx)))
@@ -1107,12 +1203,10 @@ impl Shell {
                     .children(update)
                     .children(in_call)
                     .children(banner.map(|text| bar(text.into_any_element())))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .child(side(open.conversation.clone().into())),
-                    ),
+                    .child(div().flex_1().min_h_0().child(side(match &open.desk {
+                        Some(desk) => desk.view.clone(),
+                        None => open.conversation.clone().into(),
+                    }))),
             )
             .children(thread)
             .into_any_element()
@@ -1140,6 +1234,7 @@ impl Render for Shell {
             Overlay::Form(view, _) => view.clone().into_any_element(),
             Overlay::Reader(view, _) => view.clone().into_any_element(),
             Overlay::Preferences(view, _) => view.clone().into_any_element(),
+            Overlay::Sheet(view, _) => view.clone().into_any_element(),
         });
         div()
             .relative()

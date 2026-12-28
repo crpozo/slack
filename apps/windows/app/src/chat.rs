@@ -3,12 +3,14 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
 use futures::channel::mpsc::{self, UnboundedReceiver};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
+use serde_json::Value;
 use slack_core::Background;
 use slack_core::api::{Api, ApiError, LinkPreview, Page, SearchResponse, SharedFile, SharedLink};
 use slack_core::files::{self, Meta, Source};
@@ -16,7 +18,7 @@ use slack_core::model::{
     Attachment, ChannelChange, ClientAction, GENERAL_CHANNEL_ID, ListOp, Message, ServerEvent,
 };
 use slack_core::net::{Connection, Status, Update};
-use slack_core::notify::{Alert, alert_for};
+use slack_core::notify::{Alert, alert_for, alert_for_app};
 use slack_core::presign::Presigner;
 use slack_core::session::{TokenSource, cache};
 use slack_core::store::{Changed, Draft, Store};
@@ -49,8 +51,16 @@ pub enum ChatEvent {
     Jump(String),
     Status,
     Unread(u32),
-    /// Someone wrote where the person isn't looking.
+    /// Something happened where the person isn't looking.
     Alert(Alert),
+    /// What the bell keeps changed.
+    Bell,
+    /// A conversation was asked for, even the one that was already open.
+    Chosen,
+    /// An event of the apps: its type, and all of it.
+    App(String, Rc<Value>),
+    /// The connection is open again.
+    Back,
     /// The conversation of this alert is being read.
     Seen(String),
     Toast(String),
@@ -166,6 +176,8 @@ pub struct Chat {
     status: Status,
     /// The window is in front of the person.
     active: bool,
+    /// The app that covers the conversation.
+    desk: Option<String>,
     /// The end of the open conversation is on screen.
     at_end: bool,
     lanes: HashMap<String, VecDeque<Waiting>>,
@@ -191,10 +203,7 @@ pub struct Chat {
 
 impl EventEmitter<ChatEvent> for Chat {}
 
-pub fn now_ms() -> i64 {
-    let now = time::OffsetDateTime::now_utc();
-    (now.unix_timestamp_nanos() / 1_000_000) as i64
-}
+pub use slack_core::dates::now_ms;
 
 impl Chat {
     pub fn new(
@@ -241,6 +250,7 @@ impl Chat {
             connection,
             status,
             active: false,
+            desk: None,
             at_end: true,
             lanes: HashMap::new(),
             unsent: HashMap::new(),
@@ -271,6 +281,7 @@ impl Chat {
     // --- Going around --------------------------------------------------------------------
 
     pub fn open(&mut self, channel_id: &str, cx: &mut Context<Self>) {
+        cx.emit(ChatEvent::Chosen);
         if self.store.active() == Some(channel_id) {
             return;
         }
@@ -1020,7 +1031,7 @@ impl Chat {
     }
 
     fn viewing(&self) -> bool {
-        self.active && self.at_end
+        self.active && self.at_end && self.desk.is_none()
     }
 
     fn viewed(&mut self, cx: &mut Context<Self>) {
@@ -1031,8 +1042,11 @@ impl Chat {
         if let Some(action) = action {
             self.send(action);
         }
-        if let Some(channel_id) = self.store.active() {
-            cx.emit(ChatEvent::Seen(channel_id.to_owned()));
+        if let Some(channel_id) = self.store.active().map(str::to_owned) {
+            if self.store.bell.read_channel(&channel_id) {
+                self.bell_changed(cx);
+            }
+            cx.emit(ChatEvent::Seen(channel_id));
         }
         self.tell(changed, cx);
     }
@@ -1055,8 +1069,11 @@ impl Chat {
                     cx.emit(ChatEvent::Status);
                 }
             }
-            Update::Opened { .. } => {
+            Update::Opened { reconnected } => {
                 self.status = Status::Open;
+                if reconnected {
+                    cx.emit(ChatEvent::Back);
+                }
                 self.store.reconnected();
                 self.send(ClientAction::Channel { op: ListOp::List });
                 self.send(ClientAction::User { op: ListOp::List });
@@ -1067,6 +1084,7 @@ impl Chat {
                 cx.emit(ChatEvent::Status);
             }
             Update::Event(event) => self.on_event(*event, cx),
+            Update::App { kind, text } => self.on_app(kind, &text, cx),
             Update::Call(frame) => cx.emit(ChatEvent::Call(frame)),
             Update::Frame(frame) => cx.emit(ChatEvent::Frame(frame)),
             Update::SessionExpired => cx.emit(ChatEvent::SessionExpired),
@@ -1149,6 +1167,63 @@ impl Chat {
         }
     }
 
+    /// What isn't the chat's: for the app that is open, and maybe something to tell.
+    fn on_app(&mut self, kind: String, text: &str, cx: &mut Context<Self>) {
+        // The bell was opened on another device.
+        if kind == "notifications.read" {
+            if self.store.bell.read_all() {
+                self.bell_changed(cx);
+            }
+            return;
+        }
+        let Ok(event) = serde_json::from_str::<Value>(text) else {
+            return log::warn!("skipped a malformed `{kind}`");
+        };
+        if let Some(alert) = alert_for_app(&self.store, &kind, &event) {
+            let desk = self.desk.as_deref();
+            let here = self.active && desk.is_some_and(|desk| desk.starts_with(&alert.path));
+            self.ring(alert, here, cx);
+        }
+        cx.emit(ChatEvent::App(kind, Rc::new(event)));
+    }
+
+    /// To the bell, and out loud unless it is on screen.
+    fn ring(&mut self, alert: Alert, here: bool, cx: &mut Context<Self>) {
+        self.store.bell.add(alert.clone(), now_ms(), here);
+        self.bell_changed(cx);
+        if !here {
+            cx.emit(ChatEvent::Alert(alert));
+        }
+    }
+
+    fn bell_changed(&mut self, cx: &mut Context<Self>) {
+        cx.emit(ChatEvent::Bell);
+        self.save_soon(cx);
+    }
+
+    /// The person opened the bell.
+    pub fn read_bell(&mut self, cx: &mut Context<Self>) {
+        if self.store.bell.read_all() {
+            self.send(ClientAction::AlertsRead {});
+            self.bell_changed(cx);
+        }
+    }
+
+    /// The app that covers the conversation, by its address; `None`: the conversation shows.
+    pub fn set_desk(&mut self, path: Option<String>, cx: &mut Context<Self>) {
+        self.desk = path;
+        cx.emit(ChatEvent::Sidebar);
+        self.viewed(cx);
+    }
+
+    pub fn desk(&self) -> Option<&str> {
+        self.desk.as_deref()
+    }
+
+    pub fn api(&self) -> Option<Api> {
+        self.api.clone()
+    }
+
     fn alert(&mut self, message: &slack_core::model::Message, cx: &mut Context<Self>) {
         let thread = self.store.thread().map(|t| t.parent.sk.as_str());
         let here = self.store.active() == Some(&message.channel_id)
@@ -1156,11 +1231,8 @@ impl Chat {
                 .parent_sk
                 .as_deref()
                 .is_none_or(|parent| thread == Some(parent));
-        if here && self.viewing() {
-            return;
-        }
         if let Some(alert) = alert_for(&self.store, message) {
-            cx.emit(ChatEvent::Alert(alert));
+            self.ring(alert, here && self.viewing(), cx);
         }
     }
 

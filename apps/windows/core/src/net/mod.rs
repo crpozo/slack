@@ -30,6 +30,11 @@ pub enum Update {
     Event(Box<ServerEvent>),
     /// A `call.*` event, as it came: calls are the call window's business.
     Call(String),
+    /// An event of the apps (boards, the calendar, music…): its type, and all of it.
+    App {
+        kind: String,
+        text: String,
+    },
     /// Any other frame as it came, while [`Connection::mirror`] is on.
     Frame(String),
     /// Cognito refused the session: sign in again. The connection has stopped.

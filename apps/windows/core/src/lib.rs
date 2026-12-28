@@ -5,9 +5,11 @@
 //! only awaits its results, so nothing here ever polls.
 
 pub mod api;
+pub mod apps;
 mod background;
 pub mod config;
 pub mod credentials;
+pub mod dates;
 pub mod download;
 pub mod files;
 pub mod links;

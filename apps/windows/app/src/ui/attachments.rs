@@ -356,6 +356,7 @@ fn audio(ix: usize, file: &Attachment, actions: &Actions) -> AnyElement {
         total => (position as f32 / total as f32).clamp(0., 1.),
     };
     let time = match current {
+        Some(_) if total == 0 => clock(position),
         Some(_) => format!("{} / {}", clock(position), clock(total)),
         None => clock(total),
     };

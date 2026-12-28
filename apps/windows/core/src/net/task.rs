@@ -280,9 +280,12 @@ impl Task {
         let event = serde_json::from_str(text);
         // Also `pong`: proof of life, and that's already noted.
         if matches!(event, Ok(ServerEvent::Unknown)) {
-            let kind = serde_json::from_str::<TypeOnly>(text);
-            if kind.is_ok_and(|event| event.kind.starts_with("call.")) {
-                self.tell(Update::Call(text.to_owned()));
+            let kind = serde_json::from_str::<TypeOnly>(text).map(|event| event.kind.to_string());
+            let text = text.to_owned();
+            match kind {
+                Ok(kind) if kind.starts_with("call.") => self.tell(Update::Call(text)),
+                Ok(kind) if kind.contains('.') => self.tell(Update::App { kind, text }),
+                _ => {}
             }
             return;
         }

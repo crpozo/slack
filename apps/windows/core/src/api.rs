@@ -7,6 +7,7 @@ use std::time::Duration;
 use reqwest::{Client, Method, Response, Url, redirect};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 
 use crate::model::{Attachment, Message, readable};
 use crate::session::{TokenError, TokenSource};
@@ -283,12 +284,66 @@ impl Api {
         Ok(url)
     }
 
+    /// A request of the apps: `path` in parts, each escaped; of `query`, what isn't empty.
+    pub(crate) async fn call<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &[&str],
+        query: &[(&str, &str)],
+        body: Option<Value>,
+    ) -> Result<T, ApiError> {
+        json(self.ask(method, path, query, body).await?).await
+    }
+
+    /// The same, when the answer says nothing.
+    pub(crate) async fn tell(
+        &self,
+        method: Method,
+        path: &[&str],
+        body: Option<Value>,
+    ) -> Result<(), ApiError> {
+        self.ask(method, path, &[], body).await.map(drop)
+    }
+
+    async fn ask(
+        &self,
+        method: Method,
+        path: &[&str],
+        query: &[(&str, &str)],
+        body: Option<Value>,
+    ) -> Result<Response, ApiError> {
+        let mut url = self.url(path)?;
+        let given: Vec<_> = query
+            .iter()
+            .filter(|(_, value)| !value.is_empty())
+            .collect();
+        if !given.is_empty() {
+            url.query_pairs_mut().extend_pairs(given);
+            // Spaces as the web app sends them, as in `search`.
+            let encoded = url.query().unwrap_or_default().replace('+', "%20");
+            url.set_query(Some(&encoded));
+        }
+        self.send(method, url, body).await
+    }
+
     async fn request(&self, method: Method, url: Url) -> Result<Response, ApiError> {
+        self.send(method, url, None).await
+    }
+
+    async fn send(
+        &self,
+        method: Method,
+        url: Url,
+        body: Option<Value>,
+    ) -> Result<Response, ApiError> {
         let token = self.0.tokens.id_token().await.map_err(|err| match err {
             TokenError::Expired => expired(),
             TokenError::Unavailable => unreachable_server(),
         })?;
-        let sent = self.client()?.request(method, url).bearer_auth(token);
+        let mut sent = self.client()?.request(method, url).bearer_auth(token);
+        if let Some(body) = body {
+            sent = sent.json(&body);
+        }
         // The error itself could quote the address: it isn't logged.
         let response = sent.send().await.map_err(|_| unreachable_server())?;
         let status = response.status().as_u16();

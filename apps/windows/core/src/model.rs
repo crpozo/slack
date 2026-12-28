@@ -671,6 +671,9 @@ pub enum ClientAction {
     RenameMe {
         display_name: String,
     },
+    /// The bell was opened here: the other devices' forget their count too.
+    #[serde(rename = "user", serialize_with = "alerts_read")]
+    AlertsRead {},
     /// Pins a conversation to the top of this person's sidebar.
     #[serde(rename = "user", serialize_with = "pin_chat")]
     PinChat {
@@ -764,6 +767,10 @@ fn unsigned<S: Serializer>(files: &[Attachment], to: S) -> Result<S::Ok, S::Erro
 
 fn rename_me<S: Serializer>(display_name: &str, to: S) -> Result<S::Ok, S::Error> {
     json!({ "op": "update", "displayName": display_name }).serialize(to)
+}
+
+fn alerts_read<S: Serializer>(to: S) -> Result<S::Ok, S::Error> {
+    json!({ "op": "alerts_read" }).serialize(to)
 }
 
 fn pin_chat<S: Serializer>(channel_id: &str, pinned: &bool, to: S) -> Result<S::Ok, S::Error> {
@@ -876,6 +883,7 @@ impl ClientAction {
             Self::Typing { channel_id } => format!("typing:{channel_id}"),
             Self::Pin { channel_id, sk, .. } => format!("pin:{channel_id}:{sk}"),
             Self::RenameMe { .. } => "rename-me".into(),
+            Self::AlertsRead {} => "alerts-read".into(),
             Self::PinChat { channel_id, .. } => format!("pin-chat:{channel_id}"),
             Self::OrderChannels { .. } => "order".into(),
             // Each thing on its own: a new status doesn't take back a new priority.

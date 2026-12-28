@@ -11,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::api::normalize_for_search;
 use crate::credentials::is_credential;
 use crate::model::*;
-use crate::notify::mentions_me;
+use crate::notify::{Bell, mentions_me};
 use crate::session::cache::{MESSAGES_PER_CHANNEL, SNAPSHOT_VERSION, Snapshot};
 pub use sidebar::{ConversationRow, Glyph, Mark, RowOptions, Section, SidebarRow};
 
@@ -94,7 +94,7 @@ pub struct Thread<'a> {
     pub loading: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Person {
     pub user_id: String,
     pub name: String,
@@ -138,6 +138,7 @@ pub struct Store {
     /// Channel and person, and when they last said they were writing.
     typing: HashMap<(String, String), i64>,
     drafts: HashMap<String, String>,
+    pub bell: Bell,
 }
 
 impl Store {
@@ -158,6 +159,7 @@ impl Store {
             threads: HashMap::new(),
             typing: HashMap::new(),
             drafts: HashMap::new(),
+            bell: Bell::default(),
         }
     }
 
@@ -1084,6 +1086,7 @@ impl Store {
             let seen = last.is_some_and(|m| m.user_id == self.me.user_id && m.sk <= sk);
             return self.in_conversation(&channel_id, seen);
         }
+        self.bell.read_channel(&channel_id);
         // Read on another device: what is left is what came after, as far as we know.
         let left = self.conversations.get(&channel_id).map_or(0, |c| {
             let after =
@@ -1134,6 +1137,7 @@ impl Store {
                 .filter(|(_, text)| !is_credential(text))
                 .map(|(id, text)| (id.clone(), text.clone()))
                 .collect(),
+            bell: self.bell.clone(),
         }
     }
 
@@ -1145,6 +1149,7 @@ impl Store {
         self.pinned = snapshot.pinned;
         self.channel_order = snapshot.channel_order;
         self.drafts = snapshot.drafts;
+        self.bell = snapshot.bell;
         for (channel_id, messages) in snapshot.messages {
             self.conversations.entry(channel_id).or_default().messages = messages;
         }

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{LOCAL_USER_ID, data_dir, disk};
 use crate::model::{Channel, Message, UserProfile};
+use crate::notify::Bell;
 
 /// Bump when the shape changes: an older snapshot is ignored, not migrated.
 pub const SNAPSHOT_VERSION: u32 = 1;
@@ -29,6 +30,8 @@ pub struct Snapshot {
     /// What was being written, per conversation.
     #[serde(default)]
     pub drafts: HashMap<String, String>,
+    #[serde(default)]
+    pub bell: Bell,
 }
 
 /// `None`: there is none, it can't be read, or it's another version's.

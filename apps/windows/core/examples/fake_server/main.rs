@@ -17,6 +17,8 @@
 //!
 //! What it prints never includes a message or the token.
 
+mod apps;
+
 use std::collections::HashMap;
 use std::io::{BufRead, Cursor};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -162,6 +164,7 @@ struct World {
     down_until: Option<Instant>,
     sockets: usize,
     push: broadcast::Sender<Push>,
+    apps: Vec<Box<dyn apps::App>>,
 }
 
 type Shared = Arc<Mutex<World>>;
@@ -387,7 +390,49 @@ async fn http(stream: TcpStream, port: u16, world: &Shared) -> anyhow::Result<()
                 not_found(request.stream).await
             }
         }
+        (_, ["api", ..]) => {
+            let path = parts[1..].iter().map(|part| (*part).to_owned()).collect();
+            app(request, path, world).await
+        }
         _ => not_found(request.stream).await,
+    }
+}
+
+/// What the apps answer, and what they tell everyone.
+async fn app(mut request: Request, path: Vec<String>, world: &Shared) -> anyhow::Result<()> {
+    let rest = request.length.saturating_sub(request.body.len() as u64);
+    let mut stream = request.stream;
+    (&mut stream)
+        .take(rest)
+        .read_to_end(&mut request.body)
+        .await?;
+    let url = Url::parse(&format!("http://localhost{}", request.target))?;
+    let body = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+    let path: Vec<&str> = path.iter().map(String::as_str).collect();
+    let call = apps::Call {
+        method: &request.method,
+        path: &path,
+        query: &url.query_pairs().into_owned().collect(),
+        body: &body,
+        now: now(),
+    };
+    let reply = {
+        let mut world = lock(world);
+        let reply = world.apps.iter_mut().find_map(|app| app.answer(&call));
+        for event in reply.iter().flat_map(|reply| &reply.events) {
+            world.push_event(event.clone());
+        }
+        reply
+    };
+    match reply {
+        Some(reply) => {
+            let status = format!("{} Said", reply.status);
+            respond(stream, &status, JSON, reply.body.to_string().as_bytes()).await
+        }
+        None => {
+            println!("nobody answers {} /{}", call.method, path.join("/"));
+            not_found(stream).await
+        }
     }
 }
 
@@ -718,6 +763,7 @@ impl World {
             down_until: None,
             sockets: 0,
             push: broadcast::channel(1024).0,
+            apps: apps::all(started),
         }
     }
 
