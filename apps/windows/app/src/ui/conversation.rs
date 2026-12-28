@@ -25,6 +25,7 @@ use super::images::Images;
 use super::kit::quiet;
 use super::spot::Spot;
 use super::{Cover, icon_button, message, sidebar, tip, when};
+use crate::apps::notes::Asks;
 use crate::apps::vault::SecretCard;
 use crate::apps::{AppEvent, Host};
 use crate::assets::{Icon, icon};
@@ -109,6 +110,8 @@ pub enum ConversationEvent {
     Assistant(String),
     /// Its hours of work.
     Hours(String),
+    /// Something of the notes of a call, which this message has.
+    Notes(Box<Message>, Asks),
     /// Shows its board beside it, or hides it.
     Board(String),
 }
@@ -703,6 +706,7 @@ impl ConversationView {
                     transcribing: chat.is_transcribing(&message.sk),
                     reacted: reacted(store, &message),
                     secret,
+                    chat: self.chat.clone(),
                     author: store.author_of(&message),
                     quoted: message.reply_to.as_ref().map(|r| store.name_of(&r.user_id)),
                     grouped,

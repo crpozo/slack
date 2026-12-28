@@ -24,6 +24,7 @@ mod calendar;
 mod insights;
 mod music;
 mod news;
+mod notes;
 mod skills;
 mod tasks;
 mod team;

@@ -377,23 +377,7 @@ pub struct Meeting {
 }
 
 /// The notes the AI wrote of a call.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AiNotes {
-    /// `pending`, `ready` or `failed`.
-    #[serde(default)]
-    pub status: String,
-    #[serde(default)]
-    pub summary: String,
-    #[serde(default)]
-    pub started_at: i64,
-    #[serde(default)]
-    pub ended_at: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
+pub use crate::apps::notes::CallNotes as AiNotes;
 
 /// A secret of the Vault, shared: never the password, only its name.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

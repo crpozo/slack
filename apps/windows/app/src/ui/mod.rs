@@ -32,6 +32,7 @@ use gpui::{
     SystemNotificationResponse, Task, Window, WindowVisibility, actions, deferred, div, px,
 };
 use slack_core::Background;
+use slack_core::apps::notes::Note;
 use slack_core::config::{self, AppConfig};
 use slack_core::model::Attachment;
 use slack_core::net::{Connection, Status, Update};
@@ -43,6 +44,7 @@ use crate::apps::assistant::Assistant;
 use crate::apps::calendar::ScheduleMeeting;
 use crate::apps::music::{Music, MusicEvent, MusicPage};
 use crate::apps::news::{News, NewsAudio, NewsEvent};
+use crate::apps::notes::{Asks, NotePanel, SendToBoard};
 use crate::apps::tasks::{BoardPane, TimeLog};
 use crate::apps::team::Team;
 use crate::apps::vault::ShareFromVault;
@@ -539,6 +541,21 @@ impl Shell {
                     ConversationEvent::Details(tab) => this.open_details(*tab, window, cx),
                     ConversationEvent::Edit(id) => {
                         this.open_form(Form::Edit(id.clone()), window, cx)
+                    }
+                    ConversationEvent::Notes(message, asks) => {
+                        let Some(note) = Note::of(message) else {
+                            return;
+                        };
+                        match asks {
+                            Asks::Open => this.open_sheet(window, cx, |host, window, cx| {
+                                NotePanel::new(host, note, window, cx)
+                            }),
+                            Asks::Send => this.open_sheet(window, cx, |host, window, cx| {
+                                SendToBoard::new(host, note, None, window, cx)
+                            }),
+                            Asks::Go(path) => this.go(path, window, cx),
+                            Asks::Copy => {}
+                        }
                     }
                     ConversationEvent::Hours(id) => {
                         let id = id.clone();

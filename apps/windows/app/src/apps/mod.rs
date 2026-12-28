@@ -6,6 +6,7 @@ pub mod calendar;
 pub mod insights;
 pub mod music;
 pub mod news;
+pub mod notes;
 pub mod skills;
 pub mod tasks;
 pub mod team;
@@ -178,6 +179,10 @@ impl Desk {
             }
             "calendar" => {
                 let page = cx.new(|cx| calendar::Calendar::new(host, &parts, window, cx));
+                Some(Self::new(path, page, window, cx, tell))
+            }
+            "notes" => {
+                let page = cx.new(|cx| notes::Notes::new(host, &parts, window, cx));
                 Some(Self::new(path, page, window, cx, tell))
             }
             "skills" => {

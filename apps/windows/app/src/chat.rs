@@ -13,6 +13,7 @@ use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Ta
 use serde_json::Value;
 use slack_core::Background;
 use slack_core::api::{Api, ApiError, LinkPreview, Page, SearchResponse, SharedFile, SharedLink};
+use slack_core::apps::notes;
 use slack_core::files::{self, Meta, Source};
 use slack_core::model::{
     Attachment, ChannelChange, ClientAction, GENERAL_CHANNEL_ID, ListOp, Message, ServerEvent,
@@ -1186,7 +1187,11 @@ impl Chat {
             }
             _ => {}
         }
+        let notes = notes::heard_in(&event);
         let changed = self.store.apply(event, self.viewing());
+        if let Some((kind, event)) = notes {
+            cx.emit(ChatEvent::App(kind.into(), Rc::new(event)));
+        }
         if changed.unknown_channel {
             self.send(ClientAction::Channel { op: ListOp::List });
         }

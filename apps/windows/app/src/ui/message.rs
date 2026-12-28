@@ -12,6 +12,7 @@ use gpui::{
 use gpui_base::{TextView, TextViewStyle};
 use slack_core::api::LinkPreview;
 use slack_core::apps::calendar::Event;
+use slack_core::apps::notes::CallNotes;
 use slack_core::apps::recurrence;
 use slack_core::credentials::secret_parts;
 use slack_core::dates;
@@ -25,9 +26,10 @@ use super::images::{Images, Picture};
 use super::spot::Spot;
 use super::{avatar, icon_button, tip, when};
 use crate::apps::calendar;
+use crate::apps::notes::{Asks, in_chat};
 use crate::apps::vault::SecretCard;
 use crate::assets::{Icon, icon};
-use crate::chat::now_ms;
+use crate::chat::{Chat, now_ms};
 use crate::theme::{self, color, tint};
 
 /// The width of a card, and of a link's page.
@@ -46,6 +48,7 @@ pub struct View {
     pub me: String,
     /// What to say of each reaction: who it is from.
     pub reacted: BTreeMap<String, String>,
+    pub chat: Entity<Chat>,
     /// Of a secret of the Vault.
     pub secret: Option<Entity<SecretCard>>,
     pub can_react: bool,
@@ -116,9 +119,7 @@ pub fn key(
     if let Some(meeting) = &message.meeting {
         (&meeting.title, meeting.start_at, meeting.cancelled).hash(&mut hasher);
     }
-    if let Some(notes) = &message.ai_notes {
-        (&notes.status, &notes.summary, &notes.title).hash(&mut hasher);
-    }
+    message.ai_notes.hash(&mut hasher);
     (author, grouped, revealed, extras).hash(&mut hasher);
     hasher.finish()
 }
@@ -164,7 +165,16 @@ pub fn render(
     let videos = videos(message, &view, images, window, cx);
     let page = page(&view, images, window, cx);
     // A card says it all: its text is for the apps that can't draw it.
-    let card = card(message, &view, cx);
+    let card = match message
+        .ai_notes
+        .as_ref()
+        .filter(|_| message.deleted_at.is_none())
+    {
+        Some(notes) => Some(notes_card(
+            message, notes, &view, actions, images, window, cx,
+        )),
+        None => card(message, &view, cx),
+    };
     let body = div()
         .flex_1()
         .min_w_0()
@@ -938,34 +948,38 @@ fn card(message: &Message, view: &View, cx: &Context<ConversationView>) -> Optio
     if let Some(meeting) = &message.meeting {
         return Some(meeting_card(message, meeting, cx));
     }
-    if let Some(notes) = &message.ai_notes {
-        let title = notes.title.as_deref().unwrap_or("Notes of the call");
-        let card = card_box(Icon::Sparkles, "AI notes", title);
-        let minutes = (notes.ended_at - notes.started_at).max(0) / 60_000;
-        let card = match notes.status.as_str() {
-            "ready" => card
-                .child(small(format!("{minutes} min")))
-                .child(markdown(&message.message_id, &notes.summary)),
-            "failed" => card.child(div().text_color(color(theme::MUTED)).child(
-                match &notes.error {
-                    Some(error) => error.clone(),
-                    None => "The notes couldn't be written.".into(),
-                },
-            )),
-            _ => card.child(
-                div()
-                    .text_color(color(theme::MUTED))
-                    .child("Writing the notes…"),
-            ),
-        };
-        let open = web("Open in AI Notes", "/app/notes".into());
-        return Some(card.child(div().flex().child(open)).into_any_element());
-    }
     // Its password can be read right here, by whoever may.
     if message.vault.is_some() {
         return view.secret.clone().map(IntoElement::into_any_element);
     }
     None
+}
+
+/// What the AI wrote of a call, with its recording.
+fn notes_card(
+    message: &Message,
+    notes: &CallNotes,
+    view: &View,
+    actions: &Actions,
+    images: &Entity<Images>,
+    window: &mut Window,
+    cx: &mut Context<ConversationView>,
+) -> AnyElement {
+    let player = notes.recording().and_then(|file| {
+        let only = Message {
+            attachments: vec![file],
+            ..Message::default()
+        };
+        attachments::render(&only, actions, images, window, cx).pop()
+    });
+    let (this, asked) = (cx.weak_entity(), Box::new(message.clone()));
+    let ask = move |asks: Asks, _: &mut Window, cx: &mut App| {
+        let _ = this.update(cx, |_, cx| {
+            cx.emit(ConversationEvent::Notes(asked.clone(), asks))
+        });
+    };
+    let mine = message.user_id == view.me;
+    in_chat(notes, mine, player, &view.chat, ask, cx).into_any_element()
 }
 
 fn meeting_card(
