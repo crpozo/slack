@@ -16,6 +16,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 - **Videos, PDFs and settings inside the native app** (0.3.0): a video plays in its message, a PDF opens
   over the conversation, and the settings are one window with the name, the volume, the microphone,
   the camera with its preview, and the password.
+- **The native app is all of it** (0.4.0): boards and hours, the calendar, the Vault, AI Notes, AI News,
+  Music, Sales, AI Skills and the insights are written in it, and no longer pages of the web in a window.
+  It also tells of new tasks, invitations, vacations and music rooms, which were lost while it was open;
+  the bell keeps them. New in the chat: the /commands, formatted text pasted as Markdown, who reacted,
+  the board beside a project, its hours and its AI, and WhatsApp's 24 hours. Choosing a first password
+  and changing a forgotten one no longer need the browser. A voice message recorded in a browser shows
+  how long it is.
 
 - **Calls on a phone start on the earpiece, with a speaker button:** a voice call made or taken
   from a phone no longer blasts out of the loudspeaker. It sounds on the earpiece, like a phone

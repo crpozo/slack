@@ -177,11 +177,6 @@ impl BoardView {
         &self.board_id
     }
 
-    /// Something of it is over the window.
-    pub fn is_covering(&self) -> bool {
-        self.sheet.is_some() || self.menu.is_some()
-    }
-
     /// Escape. False: there was nothing to close.
     pub fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
         if self.menu.take().is_some() || self.renaming.take().is_some() {

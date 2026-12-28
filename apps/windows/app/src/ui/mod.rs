@@ -462,13 +462,7 @@ impl Shell {
         {
             let (chat, background) = (open.chat.clone(), self.background.clone());
             let (site, data) = (config.site, dir.join("webview"));
-            let web = WebApps::new(
-                background.clone(),
-                session.clone(),
-                config.user_pool_client_id,
-                site.clone(),
-                data.clone(),
-            );
+            let web = WebApps::new(site.clone(), data.clone());
             let web = cx.new(|_| web);
             open._events.push(cx.subscribe(&web, |this, _, event, cx| {
                 if let WebEvent::Toast(text) = event {
@@ -715,8 +709,8 @@ impl Shell {
                 Desk::open(path, host, window, cx, told)
             };
             let Some(desk) = desk else {
-                // Not here yet: the web's, in a window.
-                return self.with_web(cx, |web, cx| web.open(path, cx));
+                // An address of the web's that this app doesn't know.
+                return open_link(&format!("{SITE}{path}"), cx);
             };
             if let Screen::Chat(open) = &mut self.screen {
                 desk.ask(window, cx);

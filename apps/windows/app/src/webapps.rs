@@ -1,81 +1,23 @@
-//! What stays the web app's: boards, the calendar, the Vault and the rest, in one window that
-//! exists only while it is used; and what only a browser can show, inside the app: the video
-//! of a message, a PDF, and the camera while its settings are open.
+//! What only a browser can show, inside the app and only while it is seen: the video of a
+//! message, a PDF, the player of a music room, and the camera while its settings are open.
 //!
-//! The window is signed in with this app's own session. The page asks for it and it is handed
-//! over in a message, only to the web app's own address; WebView2 keeps it in memory (private
-//! mode), and it goes with the window.
+//! Each is a page of the web app's own address with nothing of it, only this app's script: none
+//! has the session.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use futures::StreamExt as _;
 use futures::channel::mpsc;
 use gpui::{Context, EventEmitter, Task};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use slack_core::Background;
-use slack_core::session::Session;
 
 use crate::platform::webcall::{CallEvent, CallWindow, LARGE, NORMAL, Page, Place, origin_of};
-use crate::theme;
 
 const YOUTUBE: &str = "https://www.youtube-nocookie.com";
 
 /// A small answer of the site: a place of its own origin to be in while the session arrives.
 const DOOR: &str = "/config.json";
-
-/// Before anything of each document of the window.
-const APP_SCRIPT: &str = r##"(() => {
-  if (window.top !== window || location.origin !== ORIGIN) return;
-  const app = window.chrome.webview;
-  const say = (kind) => app.postMessage({ kind });
-  if (location.pathname === "/config.json") {
-    const dark = new CSSStyleSheet();
-    dark.replaceSync("html { background: #1a1d21; } body { display: none; }");
-    document.adoptedStyleSheets = [dark];
-    app.addEventListener("message", ({ data }) => {
-      if (data.kind !== "session") return;
-      for (const [key, value] of data.items) localStorage.setItem(key, value);
-      location.replace(data.path);
-    });
-    return say("session");
-  }
-  // The app has the list of conversations.
-  const alone = new CSSStyleSheet();
-  alone.replaceSync('aside:has(nav[aria-label="Channels and direct messages"]) { display: none !important; }');
-  document.adoptedStyleSheets = [...document.adoptedStyleSheets, alone];
-  // The app rings: here the same call would ring again.
-  const Socket = window.WebSocket;
-  window.WebSocket = class extends Socket {
-    set onmessage(listener) {
-      super.onmessage = listener && ((event) => {
-        const text = typeof event.data === "string" ? event.data.slice(0, 200) : "";
-        if (!text.includes('"type":"call.offer"')) listener.call(this, event);
-      });
-    }
-    get onmessage() {
-      return super.onmessage;
-    }
-  };
-  app.addEventListener("message", ({ data }) => {
-    if (data.kind !== "go") return;
-    history.pushState(null, "", data.path);
-    dispatchEvent(new PopStateEvent("popstate"));
-  });
-  say("here");
-  // The team's roles are one click into the settings.
-  if (location.hash === "#team") {
-    history.replaceState(null, "", location.pathname);
-    const press = (selector, tries = 60) => {
-      const button = document.querySelector(selector);
-      if (button) return button.click();
-      if (tries) setTimeout(() => press(selector, tries - 1), 100);
-    };
-    press('[aria-label="Settings"]');
-    press("[data-admin-section] button");
-  }
-})()"##;
 
 /// The page is only a video, or a document in the browser's own reader.
 const VIEW_SCRIPT: &str = r#"(() => {
@@ -339,20 +281,14 @@ struct Open {
     window: CallWindow,
     /// Where it was last put inside the app.
     place: Option<Place>,
-    /// The page is the web app: it can be told where to go.
+    /// The page is there: it can be told things.
     here: bool,
-    /// Where to go once it is.
-    path: String,
     _events: Task<()>,
 }
 
 pub struct WebApps {
-    background: Background,
-    session: Arc<Session>,
-    client_id: String,
     site: String,
     data: PathBuf,
-    app: Option<Open>,
     video: Option<Open>,
     playing: Option<Playing>,
     document: Option<Open>,
@@ -364,7 +300,6 @@ impl EventEmitter<WebEvent> for WebApps {}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Which {
-    App,
     Video,
     Document,
     Devices,
@@ -372,20 +307,10 @@ pub enum Which {
 }
 
 impl WebApps {
-    pub fn new(
-        background: Background,
-        session: Arc<Session>,
-        client_id: String,
-        site: String,
-        data: PathBuf,
-    ) -> Self {
+    pub fn new(site: String, data: PathBuf) -> Self {
         Self {
-            background,
-            session,
-            client_id,
             site,
             data,
-            app: None,
             video: None,
             playing: None,
             document: None,
@@ -396,7 +321,6 @@ impl WebApps {
 
     fn slot(&mut self, which: Which) -> &mut Option<Open> {
         match which {
-            Which::App => &mut self.app,
             Which::Video => &mut self.video,
             Which::Document => &mut self.document,
             Which::Devices => &mut self.devices,
@@ -412,28 +336,6 @@ impl WebApps {
             open.place = place;
             open.window.place(place);
         }
-    }
-
-    /// `path`: of the web app, `/app/calendar`.
-    pub fn open(&mut self, path: &str, cx: &mut Context<Self>) {
-        if let Some(open) = &mut self.app {
-            open.path = path.to_owned();
-            if open.here {
-                open.window.post(&json!({ "kind": "go", "path": path }));
-            }
-            return open.window.focus();
-        }
-        let page = Page {
-            url: format!("{}{DOOR}", self.site),
-            title: "MindfulTech Slack · Apps".into(),
-            size: LARGE,
-            script: Some(APP_SCRIPT.replace("ORIGIN", &json!(self.site).to_string())),
-            private: true,
-            // The videos of AI News.
-            frames: Some(YOUTUBE.into()),
-            parent: None,
-        };
-        self.show(Which::App, page, path, cx);
     }
 
     /// The video that plays inside the app, if there is one.
@@ -461,7 +363,7 @@ impl WebApps {
             source: source.to_owned(),
             embed,
         });
-        self.show(Which::Video, page, "", cx);
+        self.show(Which::Video, page, cx);
         if self.video.is_none() {
             self.playing = None;
         }
@@ -491,7 +393,7 @@ impl WebApps {
     /// A PDF of a message, by its signed address, in the browser's own reader.
     pub fn read(&mut self, title: &str, url: &str, parent: isize, cx: &mut Context<Self>) {
         let page = self.view_page(title, url, true, LARGE, Some(parent));
-        self.show(Which::Document, page, "", cx);
+        self.show(Which::Document, page, cx);
     }
 
     /// The camera and the lists of devices, for the settings.
@@ -506,7 +408,7 @@ impl WebApps {
             frames: None,
             parent: Some(parent),
         };
-        self.show(Which::Devices, page, "", cx);
+        self.show(Which::Devices, page, cx);
     }
 
     /// The player of a music room, inside the app; nothing if it is already there.
@@ -523,7 +425,7 @@ impl WebApps {
             frames: Some(YOUTUBE.into()),
             parent: Some(parent),
         };
-        self.show(Which::Music, page, "", cx);
+        self.show(Which::Music, page, cx);
     }
 
     pub fn tell_music(&self, message: &Value) {
@@ -579,7 +481,7 @@ impl WebApps {
         }
     }
 
-    fn show(&mut self, which: Which, page: Page, path: &str, cx: &mut Context<Self>) {
+    fn show(&mut self, which: Which, page: Page, cx: &mut Context<Self>) {
         let (sender, mut events) = mpsc::unbounded();
         let window = match CallWindow::open(page, self.data.clone(), sender) {
             Ok(window) => window,
@@ -601,7 +503,6 @@ impl WebApps {
             window,
             place: None,
             here: false,
-            path: path.to_owned(),
             _events,
         });
     }
@@ -609,7 +510,6 @@ impl WebApps {
     fn on_window(&mut self, which: Which, event: CallEvent, cx: &mut Context<Self>) {
         match event {
             CallEvent::Page(message) => match which {
-                Which::App => self.on_page(&message, cx),
                 Which::Music => {
                     if let Some(open) = &mut self.music {
                         open.here = true;
@@ -641,51 +541,7 @@ impl WebApps {
         }
     }
 
-    fn on_page(&mut self, message: &Value, cx: &mut Context<Self>) {
-        match message["kind"].as_str() {
-            Some("session") => self.lend(cx),
-            Some("here") => {
-                if let Some(open) = &mut self.app {
-                    open.here = true;
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn lend(&mut self, cx: &mut Context<Self>) {
-        let (session, client_id) = (self.session.clone(), self.client_id.clone());
-        let lent = self
-            .background
-            .run(async move { session.lend(&client_id).await });
-        cx.spawn(async move |this, cx| {
-            let lent = lent.await.ok().and_then(Result::ok);
-            let _ = this.update(cx, |this, cx| {
-                let Some(mut items) = lent else {
-                    this.app = None;
-                    return cx.emit(WebEvent::Toast(
-                        "Couldn't open it. Check your connection.".into(),
-                    ));
-                };
-                let Some(open) = &this.app else { return };
-                let appearance = if theme::is_light() { "light" } else { "dark" };
-                for (key, value) in [
-                    ("slack.appearance", appearance),
-                    // This app makes them.
-                    ("slack.sounds", "off"),
-                    ("slack.pushPrompt.dismissed", "1"),
-                ] {
-                    items.push((key.into(), value.into()));
-                }
-                let message = json!({ "kind": "session", "items": items, "path": open.path });
-                open.window.post(&message);
-            });
-        })
-        .detach();
-    }
-
     pub fn close(&mut self, cx: &mut Context<Self>) {
-        self.app = None;
         self.video = None;
         self.music = None;
         self.close_inner();

@@ -297,7 +297,7 @@ mod tests {
 
     #[test]
     fn an_unknown_length_isnt_the_longest_one() {
-        let of = |Duration| length(TimeSpan { Duration });
+        let of = |ticks| length(TimeSpan { Duration: ticks });
         assert_eq!(of(i64::MAX), 0);
         assert_eq!(of(0), 0);
         assert_eq!(of(14 * 1000 * TICKS_PER_MS), 14_000);

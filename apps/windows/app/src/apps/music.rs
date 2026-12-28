@@ -140,10 +140,6 @@ impl Music {
         }
     }
 
-    pub fn is_on(&self) -> bool {
-        self.joined.is_some()
-    }
-
     fn room(&self) -> Option<&Room> {
         let joined = self.joined.as_ref()?;
         self.rooms.iter().find(|room| room.room_id == *joined)

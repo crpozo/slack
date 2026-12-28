@@ -66,13 +66,6 @@ impl BoardPane {
         board.is_some_and(|board| board.is_open_to(work.host.me(cx)))
     }
 
-    /// Something of it is over the window: a video of the conversation makes room.
-    pub fn is_covering(&self, cx: &gpui::App) -> bool {
-        self.board
-            .as_ref()
-            .is_some_and(|(board, _)| board.read(cx).is_covering())
-    }
-
     /// Escape. False: there was nothing to close.
     pub fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
         match &self.board {

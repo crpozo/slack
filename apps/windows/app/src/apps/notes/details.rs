@@ -2,9 +2,9 @@
 //! asks about it, which only they see. The web's `NoteDetails.tsx`.
 
 use gpui::{
-    AnyElement, Context, Div, Entity, EventEmitter, FontWeight, InteractiveElement as _,
-    IntoElement, ListAlignment, ListState, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, list, px,
+    AnyElement, Context, Div, Entity, EventEmitter, FontWeight, IntoElement, ListAlignment,
+    ListState, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, div, list, px,
 };
 use gpui_base::Scrollbar;
 use gpui_base::input::{Input, InputEvent, InputState};

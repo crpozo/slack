@@ -938,10 +938,6 @@ fn transcript(
 
 /// A meeting, the notes of a call or a secret of the Vault.
 fn card(message: &Message, view: &View, cx: &Context<ConversationView>) -> Option<AnyElement> {
-    let web = |label: &'static str, path: String| {
-        card_button(label)
-            .on_click(cx.listener(move |_, _, _, cx| cx.emit(ConversationEvent::Web(path.clone()))))
-    };
     if message.deleted_at.is_some() {
         return None;
     }
