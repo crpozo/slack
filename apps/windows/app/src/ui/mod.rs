@@ -12,6 +12,7 @@ mod login;
 mod message;
 mod modal;
 mod palette;
+mod reader;
 mod sidebar;
 mod when;
 
@@ -44,6 +45,7 @@ use crate::settings::Settings;
 use crate::theme::{self, Token, color};
 use crate::updates::{Ready, Updates};
 use crate::webapps::{WebApps, WebEvent};
+use attachments::{Kind, kind_of};
 use channel_form::{ChannelForm, Form, FormEvent};
 use conversation::{ConversationEvent, ConversationView, Side};
 use details::{Details, DetailsEvent, Tab};
@@ -51,6 +53,7 @@ use images::Images;
 use lightbox::{Lightbox, LightboxEvent};
 use login::{LoginEvent, LoginView};
 use palette::{Palette, PaletteEvent};
+use reader::{Reader, ReaderEvent};
 use sidebar::{SidebarEvent, SidebarView};
 
 pub const SITE: &str = config::SITE;
@@ -118,6 +121,7 @@ enum Overlay {
     Picture(Entity<Lightbox>, #[allow(dead_code)] Subscription),
     Details(Entity<Details>, #[allow(dead_code)] Subscription),
     Form(Entity<ChannelForm>, #[allow(dead_code)] Subscription),
+    Reader(Entity<Reader>, #[allow(dead_code)] Subscription),
 }
 
 pub struct Shell {
@@ -393,8 +397,7 @@ impl Shell {
         for view in [&conversation, &thread] {
             _events.push(
                 cx.subscribe_in(view, window, |this, _, event, window, cx| match event {
-                    ConversationEvent::Picture(file) => this.open_picture(file, window, cx),
-                    ConversationEvent::Video(file) => this.play(file, cx),
+                    ConversationEvent::View(file) => this.view(file, window, cx),
                     ConversationEvent::YouTube(video) => {
                         this.with_web(cx, |web, cx| web.play_youtube(video, cx))
                     }
@@ -566,16 +569,60 @@ impl Shell {
         }
     }
 
-    /// A video of a message, in a window.
+    /// Shows a file of a message: here, in a window of its own, or outside.
+    fn view(&mut self, file: &Attachment, window: &mut Window, cx: &mut Context<Self>) {
+        let Screen::Chat(open) = &self.screen else {
+            return;
+        };
+        match kind_of(file) {
+            Kind::Picture => self.open_picture(file, window, cx),
+            Kind::Video | Kind::Pdf => self.play(file, cx),
+            kind @ (Kind::Markdown | Kind::Text) => self.open_reader(file, kind, window, cx),
+            Kind::Audio | Kind::Other => open.chat.update(cx, |chat, cx| chat.open_file(file, cx)),
+        }
+    }
+
+    fn open_reader(
+        &mut self,
+        file: &Attachment,
+        kind: Kind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Screen::Chat(open) = &self.screen else {
+            return;
+        };
+        let chat = open.chat.clone();
+        let address = chat.read(cx).address(file, None);
+        let (name, background) = (file.name.clone(), self.background.clone());
+        let reader = cx.new(|cx| Reader::new(name, kind, address, background, cx));
+        let file = file.clone();
+        let events = cx.subscribe_in(
+            &reader,
+            window,
+            move |this, _, event, window, cx| match event {
+                ReaderEvent::Close => this.close_overlay(window, cx),
+                ReaderEvent::Save => chat.update(cx, |chat, cx| chat.save_file(&file, cx)),
+            },
+        );
+        self.overlay = Some(Overlay::Reader(reader, events));
+        cx.notify();
+    }
+
+    /// A video or a PDF of a message, in a window.
     fn play(&mut self, file: &Attachment, cx: &mut Context<Self>) {
         let Screen::Chat(open) = &self.screen else {
             return;
         };
+        let pdf = kind_of(file) == Kind::Pdf;
         let (address, name) = (open.chat.read(cx).address(file, None), file.name.clone());
         cx.spawn(async move |this, cx| {
             let address = address.await;
             let _ = this.update(cx, |this, cx| match address {
-                Ok(url) => this.with_web(cx, |web, cx| web.play(&name, &url, cx)),
+                Ok(url) => this.with_web(cx, |web, cx| match pdf {
+                    true => web.read(&name, &url, cx),
+                    false => web.play(&name, &url, cx),
+                }),
                 Err(err) => this.say(err, None, cx),
             });
         })
@@ -593,8 +640,7 @@ impl Shell {
         let details = cx.new(|cx| Details::new(chat, images, channel_id, tab, cx));
         let events = cx.subscribe_in(&details, window, |this, _, event, window, cx| match event {
             DetailsEvent::Close => this.close_overlay(window, cx),
-            DetailsEvent::Picture(file) => this.open_picture(file, window, cx),
-            DetailsEvent::Video(file) => this.play(file, cx),
+            DetailsEvent::View(file) => this.view(file, window, cx),
             DetailsEvent::Edit(id) => this.open_form(Form::Edit(id.clone()), window, cx),
             DetailsEvent::Invite(id) => this.open_form(Form::Invite(id.clone()), window, cx),
             DetailsEvent::Jump {
@@ -965,6 +1011,7 @@ impl Render for Shell {
             Overlay::Picture(view, _) => view.clone().into_any_element(),
             Overlay::Details(view, _) => view.clone().into_any_element(),
             Overlay::Form(view, _) => view.clone().into_any_element(),
+            Overlay::Reader(view, _) => view.clone().into_any_element(),
         });
         div()
             .relative()

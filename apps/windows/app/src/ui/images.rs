@@ -15,7 +15,10 @@ use slack_core::presign::Presigner;
 use slack_core::{Background, files, model};
 
 use crate::chat::now_ms;
+use crate::platform::frame;
 
+/// Before the key of a video: what is kept is its first frame.
+const FRAME: &str = "frame:";
 const KEPT_BYTES: usize = 48 * 1024 * 1024;
 const MAX_FILE_BYTES: usize = 25 * 1024 * 1024;
 /// A link's picture, from its own site.
@@ -104,6 +107,48 @@ impl Images {
                     _ => None,
                 };
                 let _ = this.update(cx, |this, cx| this.loaded(&key, max, decoded, cx));
+            }));
+        }
+        match &entry.picture {
+            Some(picture) => Picture::Ready(picture.clone()),
+            None if failed => Picture::Failed,
+            None => Picture::Loading,
+        }
+    }
+
+    /// The first frame of the video `key`, as [`Self::get`] does with a picture.
+    pub fn first_frame(
+        &mut self,
+        key: &str,
+        url: Option<&str>,
+        max: Size<u32>,
+        cx: &mut Context<Self>,
+    ) -> Picture {
+        self.clock += 1;
+        let kept = format!("{FRAME}{key}");
+        let entry = self.entries.entry(kept.clone()).or_default();
+        entry.used = self.clock;
+        let failed = entry.failed.is_some();
+        if entry.picture.is_none() && !failed && entry.loading.is_none() {
+            let (presigner, turn) = (self.presigner.clone(), self.turn.clone());
+            let (key, url) = (key.to_owned(), url.map(str::to_owned));
+            let address = self.background.run(async move {
+                match url.filter(|url| model::is_usable_url(url, now_ms())) {
+                    Some(url) => Some(url),
+                    None => presigner.get(&key, None).await.ok(),
+                }
+            });
+            entry.loading = Some(cx.spawn(async move |this, cx| {
+                let decoded = match address.await {
+                    Ok(Some(url)) => {
+                        let _turn = turn.lock().await;
+                        cx.background_executor()
+                            .spawn(async move { drawn(frame::first(&url)?, max) })
+                            .await
+                    }
+                    _ => None,
+                };
+                let _ = this.update(cx, |this, cx| this.loaded(&kept, max, decoded, cx));
             }));
         }
         match &entry.picture {
@@ -226,7 +271,22 @@ fn decode(bytes: Vec<u8>, max: Size<u32>) -> Option<(RenderImage, bool)> {
         picture = picture.thumbnail_exact(scaled(width), scaled(height));
     }
     picture.apply_orientation(orientation);
+    Some((rendered(picture)?, scale >= 1.))
+}
 
+/// A picture already in memory, at `max` pixels at most.
+fn drawn(picture: DynamicImage, max: Size<u32>) -> Option<(RenderImage, bool)> {
+    let (width, height) = (picture.width(), picture.height());
+    let scale = scale_to_fit(width, height, max.width, max.height);
+    let scaled = |side: u32| ((f64::from(side) * scale).round() as u32).max(1);
+    let picture = match scale < 1. {
+        true => picture.thumbnail_exact(scaled(width), scaled(height)),
+        false => picture,
+    };
+    Some((rendered(picture)?, scale >= 1.))
+}
+
+fn rendered(picture: DynamicImage) -> Option<RenderImage> {
     let mut pixels = picture.into_rgba8();
     // GPUI draws BGRA.
     for pixel in pixels.pixels_mut() {
@@ -234,7 +294,7 @@ fn decode(bytes: Vec<u8>, max: Size<u32>) -> Option<(RenderImage, bool)> {
     }
     let (width, height) = pixels.dimensions();
     let frame = ImageFrame::from_bgra(width, height, pixels.into_raw(), Duration::ZERO).ok()?;
-    Some((RenderImage::from_frames([frame]), scale >= 1.))
+    Some(RenderImage::from_frames([frame]))
 }
 
 /// Never more than 1: pictures aren't stored larger than they are.

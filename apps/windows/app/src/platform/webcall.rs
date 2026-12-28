@@ -87,7 +87,7 @@ pub struct Page {
     /// Nothing of it is written to the disk, and it shares nothing with the others.
     pub private: bool,
     /// Another origin whose pages may be framed in this one.
-    pub frames: Option<&'static str>,
+    pub frames: Option<String>,
 }
 
 pub enum CallEvent {
@@ -603,7 +603,7 @@ fn listen(page: &ICoreWebView2) -> Result<()> {
             let url = text(|it| args.Uri(it))?;
             let fits = current().is_some_and(|call| {
                 let origin = origin_of(&url);
-                call.is_ours(&url) || (origin.is_some() && origin == call.page.frames)
+                call.is_ours(&url) || (origin.is_some() && origin == call.page.frames.as_deref())
             });
             args.SetCancel(!fits)
         }));
@@ -686,7 +686,7 @@ fn flag(read: impl FnOnce(*mut BOOL) -> Result<()>) -> Result<bool> {
 
 /// `https://name:port` of an address as browsers write it. Compared whole, so that nothing
 /// that only looks like the app's passes.
-fn origin_of(url: &str) -> Option<&str> {
+pub fn origin_of(url: &str) -> Option<&str> {
     let host = url.find("://")? + 3;
     let end = url[host..].find(['/', '\\', '?', '#']);
     Some(&url[..end.map_or(url.len(), |end| host + end)])

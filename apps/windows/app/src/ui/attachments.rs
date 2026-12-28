@@ -5,12 +5,13 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Bounds, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    canvas, div, img, px, relative, size,
+    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, Window, canvas, div, img, px, relative, size,
 };
 use slack_core::model::{Attachment, Message};
 
 use super::images::{Images, Picture};
+use super::reader::MAX_BYTES;
 use crate::theme::{self, color};
 
 const MAX_WIDTH: f32 = 360.;
@@ -30,9 +31,8 @@ pub type OnFile = Rc<dyn Fn(&Attachment, &mut Window, &mut App)>;
 
 #[derive(Clone)]
 pub struct Actions {
-    pub open_image: OnFile,
-    pub open_file: OnFile,
-    pub play_video: OnFile,
+    /// Shows it, or opens it outside if nothing here can.
+    pub view: OnFile,
     pub save: OnFile,
     pub toggle_audio: OnFile,
     /// To this part of it, from 0 to 1.
@@ -58,6 +58,44 @@ pub fn is_picture(file: &Attachment) -> bool {
     )
 }
 
+/// What opening a file does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Picture,
+    Audio,
+    Video,
+    Pdf,
+    Markdown,
+    Text,
+    /// Nothing here can show it.
+    Other,
+}
+
+pub fn kind_of(file: &Attachment) -> Kind {
+    const TEXTS: &str = " txt text csv tsv log json xml yml yaml toml ini conf env sql js jsx ts tsx \
+        mjs cjs py rs go java kt swift c h cpp cs rb php sh ps1 bat css scss html htm svg diff ";
+    let kind = file.content_type.to_ascii_lowercase();
+    let extension = file.name.rsplit_once('.').map(|(_, end)| end);
+    let extension = extension.unwrap_or_default().to_ascii_lowercase();
+    if is_picture(file) {
+        Kind::Picture
+    } else if kind.starts_with("audio/") {
+        Kind::Audio
+    } else if kind.starts_with("video/") {
+        Kind::Video
+    } else if kind == "application/pdf" || extension == "pdf" {
+        Kind::Pdf
+    } else if file.size > MAX_BYTES {
+        Kind::Other
+    } else if kind.contains("markdown") || matches!(extension.as_str(), "md" | "markdown") {
+        Kind::Markdown
+    } else if kind.starts_with("text/") || TEXTS.contains(&format!(" {extension} ")) {
+        Kind::Text
+    } else {
+        Kind::Other
+    }
+}
+
 pub fn render(
     message: &Message,
     actions: &Actions,
@@ -77,6 +115,8 @@ pub fn render(
                 picture(ix, file, actions, images, window, cx)
             } else if file.content_type.starts_with("audio/") {
                 audio(ix, file, actions)
+            } else if kind_of(file) == Kind::Video {
+                video(ix, file, actions, images, window, cx)
             } else {
                 card(ix, file, Some(actions))
             }
@@ -122,7 +162,7 @@ fn picture(
         Picture::Loading => None,
         Picture::Failed => return card(ix, file, Some(actions)),
     };
-    let (open, target) = (actions.open_image.clone(), file.clone());
+    let (open, target) = (actions.view.clone(), file.clone());
     div()
         .id(id(ix, file))
         .w(px(width))
@@ -133,6 +173,96 @@ fn picture(
         .bg(color(theme::RAISED))
         .on_click(move |_, window, cx| open(&target, window, cx))
         .children(picture.map(|picture| img(picture).size_full().rounded_lg()))
+        .into_any_element()
+}
+
+/// Its first frame with a button over it. Without one (a codec Windows doesn't have), a card.
+fn video(
+    ix: usize,
+    file: &Attachment,
+    actions: &Actions,
+    images: &Entity<Images>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let (width, height) = match (file.width, file.height) {
+        (None, _) | (_, None) => (MAX_WIDTH, MAX_WIDTH * 9. / 16.),
+        (width, height) => place(width, height),
+    };
+    let physical = |side: f32| (side * window.scale_factor()).ceil() as u32;
+    // Either side may be the long one.
+    let max = size(physical(MAX_WIDTH), physical(MAX_WIDTH));
+    let found = images.update(cx, |images, cx| {
+        images.first_frame(&file.key, file.url.as_deref(), max, cx)
+    });
+    let picture = match found {
+        Picture::Ready(picture) => Some(picture),
+        Picture::Loading => None,
+        Picture::Failed => return card(ix, file, Some(actions)),
+    };
+    let (open, target) = (actions.view.clone(), file.clone());
+    let save = {
+        let (save, target) = (actions.save.clone(), file.clone());
+        div()
+            .id("save-video")
+            .flex_none()
+            .text_sm()
+            .cursor_pointer()
+            .text_color(color(theme::ACCENT))
+            .child("Save")
+            .on_click(move |_, window, cx| save(&target, window, cx))
+    };
+    let play = div()
+        .size(px(52.))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(gpui::rgba(0x000000b0))
+        .child(crate::assets::icon(crate::assets::Icon::Play, 20.).text_color(gpui::rgb(0xffffff)));
+    div()
+        .w(px(width))
+        .max_w_full()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .id(id(ix, file))
+                .relative()
+                .w_full()
+                .h(px(height))
+                .rounded_lg()
+                .overflow_hidden()
+                .cursor_pointer()
+                .bg(gpui::rgb(0x0b0c0e))
+                .on_click(move |_, window, cx| open(&target, window, cx))
+                .children(picture.map(|picture| {
+                    img(picture)
+                        .size_full()
+                        .rounded_lg()
+                        .object_fit(gpui::ObjectFit::Contain)
+                }))
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(play),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .gap_2()
+                .text_size(px(12.))
+                .text_color(color(theme::MUTED))
+                .child(div().min_w_0().truncate().child(file.name.clone()))
+                .child(div().flex_none().child(size_label(file.size)))
+                .child(save),
+        )
         .into_any_element()
 }
 
@@ -201,12 +331,11 @@ fn card(ix: usize, file: &Attachment, actions: Option<&Actions>) -> AnyElement {
                         .child(size_label(file.size)),
                 ),
         )
-        .children(
-            actions.map(|actions| match file.content_type.starts_with("video/") {
-                true => link("Play", &actions.play_video),
-                false => link("Open", &actions.open_file),
-            }),
-        )
+        .children(actions.map(|actions| match kind_of(file) {
+            Kind::Video => link("Play", &actions.view),
+            Kind::Pdf | Kind::Markdown | Kind::Text => link("Read", &actions.view),
+            _ => link("Open", &actions.view),
+        }))
         .children(actions.map(|actions| link("Save", &actions.save)))
         .into_any_element()
 }

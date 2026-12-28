@@ -33,8 +33,7 @@ pub enum DetailsEvent {
         sk: String,
         parent_sk: Option<String>,
     },
-    Picture(Attachment),
-    Video(Attachment),
+    View(Attachment),
     /// The forms of a channel.
     Edit(String),
     Invite(String),
@@ -340,15 +339,7 @@ impl Details {
                             }))
                             .into_any_element(),
                     ),
-                    move |this, cx| {
-                        if is_picture(&open) {
-                            cx.emit(DetailsEvent::Picture(open.clone()));
-                        } else if open.content_type.starts_with("video/") {
-                            cx.emit(DetailsEvent::Video(open.clone()));
-                        } else {
-                            this.chat.update(cx, |chat, cx| chat.open_file(&open, cx));
-                        }
-                    },
+                    move |_, cx| cx.emit(DetailsEvent::View(open.clone())),
                     cx,
                 ),
             );

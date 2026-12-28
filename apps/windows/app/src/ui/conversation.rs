@@ -69,15 +69,13 @@ impl Side {
 }
 
 pub enum ConversationEvent {
-    /// Open this picture over the window.
-    Picture(Attachment),
+    /// Show this file, whatever it is.
+    View(Attachment),
     /// Call the other person, or join or start the channel's call.
     Call {
         channel_id: String,
         video: bool,
     },
-    /// Play this file in a window.
-    Video(Attachment),
     YouTube(Video),
     /// A page of the web app, by its path.
     Web(String),
@@ -464,16 +462,10 @@ impl ConversationView {
             })
         };
         let (view, seek, rate) = (cx.weak_entity(), self.chat.clone(), self.chat.clone());
-        let videos = view.clone();
         Actions {
-            open_image: Rc::new(move |file, _, cx| {
+            view: Rc::new(move |file, _, cx| {
                 let file = file.clone();
-                let _ = view.update(cx, |_, cx| cx.emit(ConversationEvent::Picture(file)));
-            }),
-            open_file: on(|chat, file, cx| chat.open_file(file, cx)),
-            play_video: Rc::new(move |file, _, cx| {
-                let file = file.clone();
-                let _ = videos.update(cx, |_, cx| cx.emit(ConversationEvent::Video(file)));
+                let _ = view.update(cx, |_, cx| cx.emit(ConversationEvent::View(file)));
             }),
             save: on(|chat, file, cx| chat.save_file(file, cx)),
             toggle_audio: on(Chat::toggle_audio),

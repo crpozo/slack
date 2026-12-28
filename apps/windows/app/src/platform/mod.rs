@@ -4,6 +4,7 @@
 #![cfg(windows)]
 
 pub mod audio;
+pub mod frame;
 pub mod instance;
 pub mod placement;
 pub mod sound;

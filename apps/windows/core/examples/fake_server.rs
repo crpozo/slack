@@ -1454,6 +1454,25 @@ fn fill_general(general: &mut Channel, files: &mut HashMap<String, File>) {
         message["attachments"] = attachments;
     }
 
+    // Files of this computer, to look at how each kind is shown.
+    if let Some(folder) = std::env::var_os("FAKE_FILES") {
+        let found = std::fs::read_dir(folder).into_iter().flatten().flatten();
+        let shown = found.filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let kind = match name.rsplit('.').next()? {
+                "mp4" => "video/mp4",
+                "pdf" => "application/pdf",
+                "md" => "text/markdown",
+                "csv" => "text/csv",
+                _ => "application/octet-stream",
+            };
+            Some(add(&name, kind, std::fs::read(entry.path()).ok()?))
+        });
+        let shown: Vec<Value> = shown.collect();
+        general.messages[OLD - 1 - 1]["text"] = "De todo un poco:".into();
+        general.messages[OLD - 1 - 1]["attachments"] = shown.into();
+    }
+
     // The cards, a link with its page and a video.
     let soon = now() + 3 * MINUTE;
     let cards = [

@@ -16,7 +16,7 @@ use slack_core::Background;
 use slack_core::links::Video;
 use slack_core::session::Session;
 
-use crate::platform::webcall::{CallEvent, CallWindow, LARGE, NORMAL, Page};
+use crate::platform::webcall::{CallEvent, CallWindow, LARGE, NORMAL, Page, origin_of};
 use crate::theme;
 
 const YOUTUBE: &str = "https://www.youtube-nocookie.com";
@@ -65,8 +65,8 @@ const APP_SCRIPT: &str = r#"(() => {
   say("here");
 })()"#;
 
-/// The page is only a video.
-const VIDEO_SCRIPT: &str = r#"(() => {
+/// The page is only a video, or a document in the browser's own reader.
+const VIEW_SCRIPT: &str = r#"(() => {
   if (window.top !== window) return;
   const source = SOURCE, embed = EMBED;
   const dark = new CSSStyleSheet();
@@ -154,33 +154,48 @@ impl WebApps {
             url: format!("{}{DOOR}", self.site),
             title: "MindfulTech Slack · Apps".into(),
             size: LARGE,
+            // The videos of AI News.
             script: Some(APP_SCRIPT.replace("ORIGIN", &json!(self.site).to_string())),
             private: true,
-            frames: Some(YOUTUBE),
+            frames: Some(YOUTUBE.into()),
         };
         self.show(Which::App, page, path, cx);
     }
 
     /// A video of a message, by its signed address.
     pub fn play(&mut self, name: &str, url: &str, cx: &mut Context<Self>) {
-        self.watch(name, url, false, cx);
+        self.watch(name, url, false, NORMAL, cx);
+    }
+
+    /// A PDF of a message, by its signed address, in the browser's own reader.
+    pub fn read(&mut self, name: &str, url: &str, cx: &mut Context<Self>) {
+        self.watch(name, url, true, LARGE, cx);
     }
 
     pub fn play_youtube(&mut self, video: &Video, cx: &mut Context<Self>) {
-        self.watch("YouTube", &video.embed(), true, cx);
+        self.watch("YouTube", &video.embed(), true, NORMAL, cx);
     }
 
-    fn watch(&mut self, title: &str, source: &str, embed: bool, cx: &mut Context<Self>) {
-        let script = VIDEO_SCRIPT
+    /// `embed`: a page framed in this one, and not a file to play.
+    fn watch(
+        &mut self,
+        title: &str,
+        source: &str,
+        embed: bool,
+        size: (i32, i32),
+        cx: &mut Context<Self>,
+    ) {
+        let script = VIEW_SCRIPT
             .replace("EMBED", if embed { "true" } else { "false" })
             .replace("SOURCE", &json!(source).to_string());
         let page = Page {
             url: format!("{}{DOOR}", self.site),
             title: title.to_owned(),
-            size: NORMAL,
+            size,
             script: Some(script),
             private: true,
-            frames: Some(YOUTUBE),
+            // Only where it comes from.
+            frames: origin_of(source).map(str::to_owned),
         };
         // One at a time: the other one stops.
         self.video = None;
