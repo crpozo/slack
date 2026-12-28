@@ -71,6 +71,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 
 ### Changed
 
+- **Calls use much less of the computer:** where the graphics card can encode VP9 (Intel Iris Xe
+  does), a call's camera and shared screen are now encoded by it instead of by the processor, for
+  whoever's browser accepts it; everyone else goes on in VP8. The desktop app's small **Call**
+  window gets the video at the size it shows it, a shared screen goes at up to 15 pictures a
+  second, and the sidebar and header no longer redo their blur with every picture of the call.
+  **Settings → Audio & Video → Use the graphics card for call video** goes back to VP8 on that
+  device. `node perf/calls.mjs` measures it.
 - **The app opens at once, and without a connection:** it starts from a copy saved on the device
   instead of waiting for the network, and looks for a newer version behind it. The first time you
   open it after an update you may see "New version available" a moment later: Reload opens the

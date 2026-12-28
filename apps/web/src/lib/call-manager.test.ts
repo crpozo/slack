@@ -19,8 +19,11 @@ import {
 // --- Minimal WebRTC / media fakes (Node has none) ----------------------------
 
 class FakeTrack {
+  /** Copies made of any track (the camera's own tile shows one): they hold the device too. */
+  static copies: FakeTrack[] = [];
   enabled = true;
   stopped = false;
+  applyConstraints = vi.fn(async (_c: MediaTrackConstraints) => {});
   constructor(
     readonly kind: "audio" | "video",
     readonly deviceId: string,
@@ -29,7 +32,13 @@ class FakeTrack {
     this.stopped = true;
   }
   getSettings() {
-    return { deviceId: this.deviceId };
+    const size = this.kind === "video" ? { width: 1280, height: 720 } : {};
+    return { deviceId: this.deviceId, ...size };
+  }
+  clone() {
+    const copy = new FakeTrack(this.kind, this.deviceId);
+    FakeTrack.copies.push(copy);
+    return copy;
   }
   addEventListener() {}
 }
@@ -230,7 +239,9 @@ async function connectedCall(media: "audio" | "video" = "video") {
 }
 
 beforeEach(() => {
-  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval"] });
+  vi.useFakeTimers({
+    toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+  });
   vi.setSystemTime(new Date("2026-10-12T10:00:00Z"));
   storage = {};
   getUserMedia = vi.fn(async (c: MediaStreamConstraints) => {
@@ -708,6 +719,138 @@ describe("switching devices mid-call", () => {
     expect(deps.notify).toHaveBeenCalledWith("Your microphone is being used by another app.");
     expect(pc.sender("audio").track).toBe(before);
     expect(before?.stopped).toBe(false);
+  });
+});
+
+describe("hanging up releases everything", () => {
+  class ClosingPeerConnection extends FakePeerConnection {
+    static all: ClosingPeerConnection[] = [];
+    closed = false;
+    constructor() {
+      super();
+      ClosingPeerConnection.all.push(this);
+    }
+    override close() {
+      this.closed = true;
+    }
+  }
+  /** Web Audio, as the microphone watcher and the mix of a shared screen's sound use it. */
+  class FakeAudioContext {
+    static all: FakeAudioContext[] = [];
+    state = "running";
+    constructor() {
+      FakeAudioContext.all.push(this);
+    }
+    createAnalyser() {
+      return { fftSize: 0, getFloatTimeDomainData: (out: Float32Array) => out.fill(0.2) };
+    }
+    createMediaStreamSource() {
+      return { connect() {}, disconnect() {} };
+    }
+    createMediaStreamDestination() {
+      return { stream: new FakeStream([captured("audio", "mix")]) };
+    }
+    async close() {
+      this.state = "closed";
+    }
+  }
+  /** Every track the call was ever given, whatever it did with it later. */
+  let tracks: FakeTrack[];
+  const captured = (kind: "audio" | "video", id: string) => {
+    const track = new FakeTrack(kind, id);
+    tracks.push(track);
+    return track;
+  };
+  const stillLive = () =>
+    [...tracks, ...FakeTrack.copies].filter((t) => !t.stopped).map((t) => t.deviceId);
+
+  beforeEach(() => {
+    tracks = [];
+    FakeTrack.copies = [];
+    ClosingPeerConnection.all = [];
+    FakeAudioContext.all = [];
+    vi.stubGlobal("RTCPeerConnection", ClosingPeerConnection);
+    vi.stubGlobal("AudioContext", FakeAudioContext);
+    getUserMedia.mockImplementation(async (c: MediaStreamConstraints) => {
+      const id = (x: unknown) =>
+        (x as { deviceId?: { exact?: string } }).deviceId?.exact ?? "default";
+      return new FakeStream([
+        ...(c.audio ? [captured("audio", `mic-${id(c.audio)}`)] : []),
+        ...(c.video ? [captured("video", `cam-${id(c.video)}`)] : []),
+      ]);
+    });
+    getDisplayMedia.mockImplementation(
+      async () => new FakeStream([captured("video", "screen"), captured("audio", "screen-sound")]),
+    );
+  });
+
+  /** A call that used it all: devices changed, camera off and on, screen shared with its sound. */
+  async function busyCall() {
+    const h = await connectedCall("video");
+    await h.manager.switchDevice("audio", "headset");
+    await h.manager.switchDevice("video", "webcam");
+    await h.manager.toggleCamera();
+    await h.manager.toggleCamera();
+    await h.manager.toggleScreenShare();
+    // The last one is the camera's copy in its own tile: those of the cameras before are gone.
+    expect(stillLive()).toEqual([
+      "mic-headset",
+      "cam-webcam",
+      "screen",
+      "screen-sound",
+      "mix",
+      "cam-webcam",
+    ]);
+    expect(FakeAudioContext.all.map((c) => c.state)).toEqual(["running", "running"]);
+    return h;
+  }
+  const expectNothingLeft = () => {
+    expect(stillLive()).toEqual([]);
+    expect(ClosingPeerConnection.all.map((pc) => pc.closed)).toEqual([true]);
+    expect(ClosingPeerConnection.all[0]!.channel!.readyState).toBe("closed");
+    expect(FakeAudioContext.all.map((c) => c.state)).toEqual(["closed", "closed"]);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(useCall.getState().call).toBeNull();
+  };
+
+  it("when you hang up", async () => {
+    const { manager } = await busyCall();
+    manager.hangUp();
+    expectNothingLeft();
+  });
+
+  it("when the other person hangs up", async () => {
+    const { manager, callId } = await busyCall();
+    manager.handle({ type: "call.end", callId, channelId: DM, from: PEER, reason: "hangup" });
+    expectNothingLeft();
+  });
+
+  it("when the connection is lost and never comes back", async () => {
+    const { pc } = await busyCall();
+    pc.setState("failed");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expectNothingLeft();
+  });
+
+  it("a camera or a screen that opens after hanging up is closed at once", async () => {
+    for (const open of ["toggleCamera", "toggleScreenShare"] as const) {
+      const { manager } = await connectedCall("audio");
+      const opening = manager[open]();
+      manager.hangUp();
+      await opening;
+      expect(stillLive()).toEqual([]);
+    }
+  });
+});
+
+describe("your own camera's tile", () => {
+  it("shows a small copy, and what is sent stays as it was", async () => {
+    const { pc } = await connectedCall("video");
+    const [shown] = useCall.getState().call!.localCamera!.getTracks() as unknown as FakeTrack[];
+    const sent = pc.sender("camera").track!;
+    expect(shown).not.toBe(sent);
+    expect(shown!.applyConstraints).toHaveBeenCalledWith({ width: 480, height: 270 });
+    expect(sent.applyConstraints).not.toHaveBeenCalled();
   });
 });
 

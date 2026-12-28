@@ -24,6 +24,7 @@ import {
   soundsEnabled,
   soundVolume,
 } from "../lib/sounds";
+import { hardwareVideoOn, setHardwareVideo } from "../lib/videoCodec";
 import { useChat, useNameOf } from "../store";
 import { Avatar } from "./Avatar";
 import { CameraPreview } from "./CameraPreview";
@@ -145,6 +146,42 @@ function DeviceSettings() {
         Used for calls. A change applies to your next call or when you turn your camera back on.
       </p>
     </div>
+  );
+}
+
+/** Back to VP8, in software, if this device's graphics card doesn't get along with VP9. */
+function HardwareVideoSettings() {
+  const [on, setOn] = useState(hardwareVideoOn);
+  return (
+    <label
+      aria-label="Use the graphics card for call video"
+      className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-line px-3 py-2.5"
+    >
+      <span>
+        <span className="block text-sm font-medium text-ink">
+          Use the graphics card for call video
+        </span>
+        <span className="block text-xs text-ink-secondary">
+          Sends your video in VP9 where this device can, with less work for the processor. Turn it
+          off if others see your video badly. Applies to your next call.
+        </span>
+      </span>
+      <input
+        type="checkbox"
+        role="switch"
+        aria-checked={on}
+        checked={on}
+        onChange={(e) => {
+          setHardwareVideo(e.target.checked);
+          setOn(hardwareVideoOn());
+        }}
+        className="peer sr-only"
+      />
+      <span
+        aria-hidden="true"
+        className="relative h-6 w-11 shrink-0 rounded-full bg-line transition-colors peer-checked:bg-primary peer-focus-visible:ring-2 peer-focus-visible:ring-primary/40 after:absolute after:left-0.5 after:top-0.5 after:h-5 after:w-5 after:rounded-full after:bg-surface after:shadow after:transition-transform peer-checked:after:translate-x-5"
+      />
+    </label>
   );
 }
 
@@ -462,6 +499,7 @@ export function SettingsModal({ onClose }: Readonly<{ onClose: () => void }>) {
         <section className="space-y-2">
           <h3 className="text-sm font-semibold text-ink">Audio &amp; Video</h3>
           <DeviceSettings />
+          <HardwareVideoSettings />
         </section>
       </form>
       <PasswordSettings />

@@ -16,7 +16,9 @@ import {
   getUserMediaWithFallback,
   loadMediaPrefs,
   mediaErrorText,
+  previewOf,
   saveMediaPrefs,
+  stopStream,
 } from "./media";
 import { endPhoneRoute, startPhoneRoute } from "./audioRoute";
 import { CallRecorder, type CallRecording } from "./callRecorder";
@@ -24,6 +26,7 @@ import { VoiceClipRecorder, type NotesClip } from "./clipRecorder";
 import { silentMicText, watchMic, type MicWatch } from "./micWatch";
 import { mixScreenAudio, SCREEN_CAPTURE, type ScreenAudio } from "./screenAudio";
 import { startRinging, stopRinging } from "./sounds";
+import { preferHardwareCodec } from "./videoCodec";
 import type { DistributiveOmit } from "./ws";
 
 /**
@@ -223,7 +226,7 @@ interface Session {
   screenSender: RTCRtpSender | null;
   remote: MediaStream;
   remoteScreen: MediaStream;
-  /** Local preview streams, rebuilt only when the sent track changes. */
+  /** Local preview streams, rebuilt only when the sent track changes; the camera's is a copy. */
   cameraPreview: { track: MediaStreamTrack; stream: MediaStream } | null;
   screenPreview: { track: MediaStreamTrack; stream: MediaStream } | null;
   peer: PeerMediaState;
@@ -1007,6 +1010,8 @@ export class CallManager {
             session.phase = "connected";
             session.connectedAt ??= Date.now();
             this.publish();
+            void preferHardwareCodec(session.videoSender);
+            void preferHardwareCodec(session.screenSender);
           }
           this.reconnected(session);
           break;
@@ -1369,6 +1374,7 @@ export class CallManager {
     clearTimeout(session.graceTimer);
     this.clearReconnect(session);
     for (const track of [session.mic, session.camera, session.screen]) track?.stop();
+    stopStream(session.cameraPreview?.stream);
     session.screenAudio?.close();
     session.micWatch?.close();
     session.control?.close();
@@ -1547,7 +1553,10 @@ export class CallManager {
       return;
     }
     if (s.cameraPreview?.track !== s.camera) {
-      s.cameraPreview = s.camera ? { track: s.camera, stream: new MediaStream([s.camera]) } : null;
+      stopStream(s.cameraPreview?.stream);
+      s.cameraPreview = s.camera
+        ? { track: s.camera, stream: new MediaStream([previewOf(s.camera)]) }
+        : null;
     }
     if (s.screenPreview?.track !== s.screen) {
       s.screenPreview = s.screen ? { track: s.screen, stream: new MediaStream([s.screen]) } : null;

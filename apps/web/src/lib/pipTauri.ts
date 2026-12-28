@@ -1,6 +1,8 @@
 import type { CallMedia } from "@mindfultech/shared";
 import { calls, useCall, type CallPhase, type CallView } from "./call";
 import type { PipAdapter } from "./pip";
+import { SCREEN_VIDEO } from "./screenAudio";
+import { preferHardwareCodec } from "./videoCodec";
 
 // ---------------------------------------------------------------------------
 // The desktop app's call window (Phase 24). A Tauri webview is its own
@@ -11,8 +13,12 @@ import type { PipAdapter } from "./pip";
 // window, which keeps playing in the background.
 //
 //   main ──call-pip:state──▶ pip      (who, phase, mic/camera/sharing flags)
-//   main ◀─call-pip:signal─▶ pip      (ready, offer/answer, ICE, bye)
+//   main ◀─call-pip:signal─▶ pip      (ready, size, offer/answer, ICE, bye)
 //   main ◀─call-pip:command── pip     (mic, camera, share, hangup, focus, close)
+//
+// The loopback encodes the video again, on top of the call's own work, so it
+// goes at the size the small window shows it, not the call's 720p or a whole
+// screen (the window says its size, and says it again when it's resized).
 //
 // Sharing the screen from the small window: the screen picker opens only for
 // a click in the page that asks, so the small window captures the screen
@@ -26,6 +32,8 @@ export const PIP_SIZE = { width: 320, height: 228 } as const;
 
 export type PipSignal =
   | { kind: "ready" }
+  /** The small window's size, in physical pixels. */
+  | { kind: "size"; width: number; height: number }
   | { kind: "offer"; sdp: string }
   | { kind: "answer"; sdp: string }
   | { kind: "ice"; candidate: RTCIceCandidateInit }
@@ -211,6 +219,24 @@ async function createWindow(): Promise<TauriWindowHandle> {
   });
 }
 
+/** `scaleResolutionDownTo` is newer than TypeScript's DOM lib. */
+type SizedEncoding = RTCRtpEncodingParameters & {
+  scaleResolutionDownTo?: { maxWidth: number; maxHeight: number };
+};
+
+/** Below 640x360 Chromium encodes in software, whatever the hardware can do. */
+const LOOPBACK_MIN_SIDE = 640;
+
+/**
+ * The longest side a video needs to fill a window of this size with no pixel
+ * missing, lying down or standing up (a phone's camera). In steps of 32, so
+ * the other side of a 16:9 video comes out even: hardware takes no other.
+ */
+export function loopbackSide(width: number, height: number): number {
+  const side = Math.ceil((Math.max(width, height) * 16) / 9 / 32) * 32;
+  return Math.max(side, LOOPBACK_MIN_SIDE);
+}
+
 /**
  * The main window's half of the loopback: one sender for the peer's camera,
  * one for their shared screen, `replaceTrack`ed as the call changes.
@@ -221,6 +247,11 @@ class LoopbackSender {
   private screen: RTCRtpSender | null = null;
   /** The small window's screen capture coming back (its third transceiver). */
   windowScreen: MediaStreamTrack | null = null;
+  /** The longest side the small window can show, until it says its size. */
+  private side = loopbackSide(
+    PIP_SIZE.width * window.devicePixelRatio,
+    PIP_SIZE.height * window.devicePixelRatio,
+  );
 
   constructor(private readonly emit: (signal: PipSignal) => Promise<void>) {}
 
@@ -244,12 +275,35 @@ class LoopbackSender {
   }
 
   async handle(signal: PipSignal): Promise<void> {
+    if (signal.kind === "size") {
+      this.side = loopbackSide(signal.width, signal.height);
+      await this.fit();
+      return;
+    }
     const pc = this.pc;
     if (!pc) return;
     if (signal.kind === "answer") {
       await pc.setRemoteDescription({ type: "answer", sdp: signal.sdp });
+      await this.fit();
+      await preferHardwareCodec(this.camera);
+      await preferHardwareCodec(this.screen);
     } else if (signal.kind === "ice") {
       await pc.addIceCandidate(signal.candidate).catch((err: unknown) => trace("ice", err));
+    }
+  }
+
+  /** Holds both videos to the size the small window shows them at. */
+  private async fit(): Promise<void> {
+    const max = { maxWidth: this.side, maxHeight: this.side };
+    for (const sender of [this.camera, this.screen]) {
+      if (!sender) continue;
+      const params = sender.getParameters();
+      params.encodings = params.encodings.map((e): SizedEncoding => ({
+        ...e,
+        scaleResolutionDownTo: max,
+      }));
+      // Not negotiated yet (the answer applies it), or closing.
+      await sender.setParameters(params).catch((err: unknown) => trace("size", err));
     }
   }
 
@@ -435,6 +489,19 @@ export function startPipPage(handlers: PipPageHandlers): {
     }
   }
 
+  const sendSize = () =>
+    void emit("call-pip:signal", {
+      kind: "size",
+      width: window.innerWidth * window.devicePixelRatio,
+      height: window.innerHeight * window.devicePixelRatio,
+    } satisfies PipSignal);
+  let resizeTimer: ReturnType<typeof setTimeout> | undefined;
+  const onResize = () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(sendSize, 300); // once the drag settles
+  };
+  window.addEventListener("resize", onResize);
+
   let stopped = false;
   void (async () => {
     if (!events) return;
@@ -459,6 +526,7 @@ export function startPipPage(handlers: PipPageHandlers): {
       return;
     }
     await emit("call-pip:signal", { kind: "ready" } satisfies PipSignal);
+    sendSize();
   })();
 
   const send = (command: PipCommand) => void emit("call-pip:command", command);
@@ -473,7 +541,10 @@ export function startPipPage(handlers: PipPageHandlers): {
       }
       let track: MediaStreamTrack | undefined;
       try {
-        const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+        const stream = await navigator.mediaDevices.getDisplayMedia({
+          video: SCREEN_VIDEO,
+          audio: false,
+        });
         track = stream.getVideoTracks()[0];
       } catch (err) {
         trace("getDisplayMedia", err); // the picker closed, or capture is refused
@@ -501,6 +572,8 @@ export function startPipPage(handlers: PipPageHandlers): {
     },
     stop: () => {
       stopped = true;
+      window.removeEventListener("resize", onResize);
+      clearTimeout(resizeTimer);
       for (const stop of unlisten.splice(0)) stop();
       endCapture();
       pc?.close();

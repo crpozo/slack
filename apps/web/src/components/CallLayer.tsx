@@ -62,8 +62,14 @@ import { StreamMedia } from "./StreamMedia";
 // --- Picture-in-picture outside the window (Phase 24) ------------------------------
 
 const PIP_ENV = detectPipEnv();
+const PIP_STRATEGIES = pipStrategies(PIP_ENV);
 /** Whether this environment can show the call outside the window at all. */
-export const PIP_AVAILABLE = pipStrategies(PIP_ENV).length > 0;
+export const PIP_AVAILABLE = PIP_STRATEGIES.length > 0;
+/**
+ * HTML5 picture-in-picture needs a `<video>` playing all through the call,
+ * drawn like any other: only where nothing better is there to pop out with.
+ */
+const NEEDS_PIP_VIDEO = PIP_STRATEGIES[0] === "video";
 let pipController: PipController | null = null;
 /** The one controller (its adapters hold windows and peer connections). */
 function pip(): PipController {
@@ -653,6 +659,7 @@ function ActiveCall({ call }: Readonly<{ call: CallView }>) {
 
   return (
     <section
+      data-call-panel
       aria-label={`Call with ${name}`}
       className={`flex flex-col border-b border-line bg-[#0E0D12] text-white ${
         expanded ? "min-h-0 flex-1" : "h-[min(48vh,520px)] min-h-[300px] shrink-0"
@@ -937,7 +944,7 @@ export function CallLayer() {
   return (
     <>
       <StreamMedia kind="audio" stream={call.remoteStream} />
-      {PIP_ENV.videoPip && <PipVideoSource call={call} />}
+      {NEEDS_PIP_VIDEO && <PipVideoSource call={call} />}
       {active === "document" &&
         pipWindow &&
         createPortal(<DocumentPipCall call={call} />, pipWindow.document.body)}

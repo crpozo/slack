@@ -1,6 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CallView } from "./call";
-import { pipStateOf, runPipCommand } from "./pipTauri";
+import { createTauriPipAdapter, loopbackSide, pipStateOf, runPipCommand } from "./pipTauri";
 
 const call = (patch: Partial<CallView> = {}): CallView =>
   ({
@@ -130,5 +130,78 @@ describe("the desktop call window's bridge", () => {
     // Only a connected call with a screen transceiver can share.
     expect(pipStateOf(call({ phase: "connecting" }), "Ana").canShare).toBe(false);
     expect(pipStateOf(call({ canShare: false }), "Ana").canShare).toBe(false);
+  });
+});
+
+describe("the size the small window is sent the video at", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("fills the window with a camera lying down or standing up", () => {
+    // 320x228 at 125 %: 16:9 covers it both ways, far from the call's 1280x720.
+    expect(loopbackSide(400, 285)).toBe(736);
+    expect(loopbackSide(285, 400)).toBe(736);
+    // At 100 % it would take less, but hardware encodes nothing smaller than 640x360.
+    expect(loopbackSide(320, 228)).toBe(640);
+  });
+
+  it("starts at the window's own size and follows it when it's resized", async () => {
+    const asked: unknown[] = [];
+    const sender = () => {
+      let params = { encodings: [{ active: true }] };
+      return {
+        track: null,
+        replaceTrack: async () => {},
+        getParameters: () => params,
+        setParameters: async (p: typeof params) => {
+          params = p;
+          asked.push(p.encodings[0]);
+        },
+      };
+    };
+    class Loopback {
+      addTransceiver() {
+        return { sender: sender() };
+      }
+      createOffer = async () => ({ type: "offer", sdp: "loop" });
+      async setLocalDescription() {}
+      async setRemoteDescription() {}
+      close() {}
+    }
+    const heard = new Map<string, (e: { payload: unknown }) => void>();
+    const listen = async (event: string, fn: (e: { payload: unknown }) => void) => {
+      heard.set(event, fn);
+      return () => {};
+    };
+    class WebviewWindow {
+      static getByLabel = async () => null;
+      async once(event: string, fn: (e: { payload: unknown }) => void) {
+        if (event === "tauri://created") fn({ payload: null });
+        return () => {};
+      }
+      async close() {}
+    }
+    vi.stubGlobal("RTCPeerConnection", Loopback);
+    vi.stubGlobal("window", {
+      devicePixelRatio: 1.25,
+      screen: {},
+      __TAURI__: { event: { listen, emitTo: async () => {} }, webviewWindow: { WebviewWindow } },
+    });
+    const adapter = createTauriPipAdapter((id) => id);
+    await adapter.open(() => {});
+    const signal = async (payload: unknown) => {
+      heard.get("call-pip:signal")!({ payload });
+      await new Promise((r) => setTimeout(r));
+    };
+    await signal({ kind: "ready" });
+    await signal({ kind: "answer", sdp: "loop" });
+    const at = (side: number) => ({
+      active: true,
+      scaleResolutionDownTo: { maxWidth: side, maxHeight: side },
+    });
+    expect(asked).toEqual([at(736), at(736)]); // the camera and the shared screen
+    asked.length = 0;
+    await signal({ kind: "size", width: 1000, height: 600 });
+    expect(asked).toEqual([at(1792), at(1792)]);
+    await adapter.close();
   });
 });

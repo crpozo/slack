@@ -7,6 +7,12 @@
 // ---------------------------------------------------------------------------
 
 /**
+ * The picture of a shared screen: at most 15 pictures a second, half the usual
+ * 30. Text and slides look the same; a video played in it is less smooth.
+ */
+export const SCREEN_VIDEO: MediaTrackConstraints = { frameRate: { max: 15 } };
+
+/**
  * What to ask the browser's screen picker for: the picture and, where the
  * browser offers it, the tab's or the system's sound (the person ticks it in
  * the picker). `restrictOwnAudio` keeps this page's own sound (the others'
@@ -14,7 +20,7 @@
  * hear themselves back; browsers that don't know it ignore it.
  */
 export const SCREEN_CAPTURE: DisplayMediaStreamOptions = {
-  video: true,
+  video: SCREEN_VIDEO,
   audio: { restrictOwnAudio: true } as MediaTrackConstraints,
 };
 
