@@ -1,0 +1,22 @@
+[package]
+name = "mindfultech-slack-windows"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "MindfulTech Slack, native for Windows"
+
+[dependencies]
+slack-core = { path = "../core" }
+anyhow.workspace = true
+futures.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", default-features = false }
+gpui-base = "=1.2.0"
+time = { version = "0.3", features = ["local-offset", "formatting", "macros"] }
+zeroize = "1"
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
