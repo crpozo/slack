@@ -28,7 +28,8 @@ use slack_core::session::data_dir;
 fn main() -> anyhow::Result<()> {
     logger::install();
     updates::startup();
-    let demo = std::env::args().any(|arg| arg == "--demo");
+    let demo = std::env::args().any(|arg| arg.starts_with("--demo"));
+    let demo_login = std::env::args().any(|arg| arg == "--demo-login");
     // Opened twice: the first one comes to the front and this one ends.
     let only = match demo {
         true => None,
@@ -84,7 +85,10 @@ fn main() -> anyhow::Result<()> {
                 let shell = cx.new(|cx| {
                     if demo {
                         let mut shell = ui::Shell::offline(background, window, cx);
-                        shell.show_demo(demo::store(), window, cx);
+                        match demo_login {
+                            true => shell.show_demo_login(window, cx),
+                            false => shell.show_demo(demo::store(), window, cx),
+                        }
                         shell
                     } else {
                         ui::Shell::new(background, tray, window, cx)

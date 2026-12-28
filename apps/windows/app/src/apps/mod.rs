@@ -1,6 +1,8 @@
 //! The apps beside the chat: boards, the calendar, the Vault… One at a time takes the place
 //! of the conversation, and it exists only while it is open: closing it frees all of it.
 
+pub mod assistant;
+
 use std::future::Future;
 
 use gpui::{

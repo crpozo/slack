@@ -37,6 +37,20 @@ pub struct AppConfig {
     pub local: bool,
 }
 
+impl AppConfig {
+    /// Of no server at all: to look at the sign-in.
+    pub fn nowhere() -> Self {
+        Self {
+            site: SITE.into(),
+            ws_url: String::new(),
+            user_pool_id: String::new(),
+            user_pool_client_id: String::new(),
+            api_url: None,
+            local: true,
+        }
+    }
+}
+
 /// What this app needs of `/config.json`, and all it keeps of it: the file
 /// also lists people's emails.
 #[derive(Debug, Serialize, Deserialize)]

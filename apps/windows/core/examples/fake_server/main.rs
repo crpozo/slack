@@ -19,6 +19,7 @@
 //! What it prints never includes a message or the token.
 
 mod apps;
+mod assistant;
 
 use std::collections::HashMap;
 use std::io::{BufRead, Cursor};

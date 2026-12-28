@@ -52,5 +52,5 @@ pub trait App: Send {
 
 /// All of them, each with its first data.
 pub fn all(_now: i64) -> Vec<Box<dyn App>> {
-    Vec::new()
+    vec![Box::new(super::assistant::Assistant)]
 }

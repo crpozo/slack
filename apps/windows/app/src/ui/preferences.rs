@@ -595,17 +595,6 @@ impl Preferences {
             Zeroizing::new(password.new.read(cx).value().to_string()),
             Zeroizing::new(password.again.read(cx).value().to_string()),
         );
-        let rules = [
-            (new.chars().count() >= MIN_PASSWORD, "At least 8 characters"),
-            (
-                !new.is_empty() && new.trim() == new.as_str(),
-                "No space at the start or end",
-            ),
-            (
-                !again.is_empty() && again.as_str() == new.as_str(),
-                "Both passwords match",
-            ),
-        ];
         let shown = password.shown;
         let show = div()
             .id("show-passwords")
@@ -628,24 +617,7 @@ impl Preferences {
             .child(boxed().child(Input::new(&password.new)))
             .child(boxed().child(Input::new(&password.again)))
             .child(show)
-            .children(rules.map(|(met, text)| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(match met {
-                        true => icon(Icon::Check, 13.)
-                            .text_color(color(theme::ONLINE))
-                            .into_any_element(),
-                        false => div()
-                            .w(px(13.))
-                            .flex()
-                            .justify_center()
-                            .child(small("·"))
-                            .into_any_element(),
-                    })
-                    .child(small(text))
-            }))
+            .child(rules(&new, &again))
             .children(password.says.clone().map(|(text, good)| told(text, good)))
             .child(
                 div().flex().child(
@@ -701,8 +673,42 @@ impl Preferences {
     }
 }
 
+/// What a new password needs, ticked off as it is met.
+pub(super) fn rules(new: &str, again: &str) -> Div {
+    let rules = [
+        (new.chars().count() >= MIN_PASSWORD, "At least 8 characters"),
+        (
+            !new.is_empty() && new.trim() == new,
+            "No space at the start or end",
+        ),
+        (!again.is_empty() && again == new, "Both passwords match"),
+    ];
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .children(rules.map(|(met, text)| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(match met {
+                    true => icon(Icon::Check, 13.)
+                        .text_color(color(theme::ONLINE))
+                        .into_any_element(),
+                    false => div()
+                        .w(px(13.))
+                        .flex()
+                        .justify_center()
+                        .child(small("·"))
+                        .into_any_element(),
+                })
+                .child(small(text))
+        }))
+}
+
 /// Why a new password can't be used, by Cognito's rules and the web's.
-fn problem_of(new: &str, again: &str, current: &str) -> Option<&'static str> {
+pub(super) fn problem_of(new: &str, again: &str, current: &str) -> Option<&'static str> {
     if new.chars().count() < MIN_PASSWORD {
         Some("Use at least 8 characters.")
     } else if new.chars().count() > MAX_PASSWORD {

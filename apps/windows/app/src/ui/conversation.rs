@@ -101,6 +101,8 @@ pub enum ConversationEvent {
     Schedule(String),
     /// A password of the Vault, for this conversation.
     Vault(String),
+    /// Its AI.
+    Assistant(String),
 }
 
 enum Row {
@@ -879,7 +881,13 @@ impl ConversationView {
                     ConversationEvent::Edit,
                 )
             }))
-            .child(item("hours", Icon::Clock, "Hours, board and AI", |id| {
+            .child(item(
+                "ai",
+                Icon::Sparkles,
+                "Ask the AI about this chat",
+                |id| ConversationEvent::Assistant(id),
+            ))
+            .child(item("hours", Icon::Clock, "Hours and board", |id| {
                 ConversationEvent::Web(format!("/app/{id}"))
             }))
             .child(

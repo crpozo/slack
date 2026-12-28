@@ -39,6 +39,7 @@ use slack_core::notify::Alert;
 use slack_core::session::{Session, TokenSource, cache, data_dir};
 use slack_core::store::Store;
 
+use crate::apps::assistant::Assistant;
 use crate::apps::{AppEvent, Desk, Host};
 use crate::assets::{Icon, icon};
 use crate::calls::{Calls, CallsEvent};
@@ -111,6 +112,18 @@ struct Open {
     calls: Option<Entity<Calls>>,
     web: Option<Entity<WebApps>>,
     _events: Vec<Subscription>,
+}
+
+impl Open {
+    /// `None` without a server.
+    fn host(&self, background: &Background, cx: &App) -> Option<Host> {
+        Some(Host {
+            chat: self.chat.clone(),
+            images: self.images.clone(),
+            api: self.chat.read(cx).api()?,
+            background: background.clone(),
+        })
+    }
 }
 
 enum Screen {
@@ -427,6 +440,12 @@ impl Shell {
         self.show_chat(store, None, None, window, cx);
     }
 
+    /// The sign-in, of nowhere: it can't be used.
+    pub fn show_demo_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.config = Some(AppConfig::nowhere());
+        self.ask_to_sign_in(window, cx);
+    }
+
     fn show_chat(
         &mut self,
         store: Store,
@@ -471,6 +490,12 @@ impl Shell {
                     ConversationEvent::Details(tab) => this.open_details(*tab, window, cx),
                     ConversationEvent::Edit(id) => {
                         this.open_form(Form::Edit(id.clone()), window, cx)
+                    }
+                    ConversationEvent::Assistant(id) => {
+                        let id = id.clone();
+                        this.open_sheet(window, cx, |host, window, cx| {
+                            Assistant::new(host, id, window, cx)
+                        })
                     }
                     // Until they are here: the conversation of the web, which has both.
                     ConversationEvent::Schedule(id) | ConversationEvent::Vault(id) => {
@@ -583,14 +608,8 @@ impl Shell {
         if let Some(desk) = open.desk.as_mut().filter(|desk| desk.has(path)) {
             desk.go(path, window, cx);
         } else {
-            let Some(api) = open.chat.read(cx).api() else {
+            let Some(host) = open.host(&self.background, cx) else {
                 return;
-            };
-            let host = Host {
-                chat: open.chat.clone(),
-                images: open.images.clone(),
-                api,
-                background: self.background.clone(),
             };
             let shell = cx.weak_entity();
             let told = move |event: &AppEvent, window: &mut Window, cx: &mut App| {
@@ -610,6 +629,26 @@ impl Shell {
         // A video of the conversation doesn't go on where nobody sees it.
         self.with_web(cx, |web, cx| web.stop(cx));
         cx.notify();
+    }
+
+    /// Something of an app over whatever is there.
+    fn open_sheet<V: Render + gpui::EventEmitter<AppEvent>>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        make: impl FnOnce(Host, &mut Window, &mut Context<V>) -> V,
+    ) {
+        let Screen::Chat(open) = &self.screen else {
+            return;
+        };
+        let Some(host) = open.host(&self.background, cx) else {
+            return;
+        };
+        let view = cx.new(|cx| make(host, window, cx));
+        let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
+            this.on_app(event, window, cx)
+        });
+        self.put_over(Some(Overlay::Sheet(view.into(), events)), cx);
     }
 
     /// Back to the conversation; all of the app is freed.

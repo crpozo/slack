@@ -1,5 +1,5 @@
-//! The two things this app asks Cognito for, straight over HTTPS: signing in and new id
-//! tokens. Its errors become the messages of apps/web/src/lib/auth.ts.
+//! What this app asks Cognito for, straight over HTTPS: signing in, new id tokens, and
+//! passwords (the first one, another, or one that was forgotten). Its errors become the messages of apps/web/src/lib/auth.ts.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -17,10 +17,7 @@ use crate::config::AppConfig;
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 
-const FALLBACK: &str = "Couldn't sign in. Please try again.";
 const EXTRA_STEP: &str = "This sign-in needs an extra step the app doesn't support yet.";
-const NEW_PASSWORD: &str = "You haven't chosen your own password yet. Sign in once at \
-     slack.mindfultech.ec in the browser to choose it, then come back here.";
 
 /// The user pool's app client. It has no secret: SRP is the proof.
 pub(super) struct Cognito {
@@ -33,6 +30,19 @@ pub(super) struct Cognito {
 pub(super) struct SignedIn {
     pub id_token: Zeroizing<String>,
     pub refresh_token: Zeroizing<String>,
+}
+
+/// What signing in needs next.
+pub(super) enum Step {
+    In(SignedIn),
+    /// The first time, with the password of the invitation: one's own is missing.
+    NewPassword(Challenge),
+}
+
+/// A sign-in left halfway. Cognito waits three minutes for the rest.
+pub(super) struct Challenge {
+    username: String,
+    session: Zeroizing<String>,
 }
 
 pub(super) struct Renewed {
@@ -56,6 +66,14 @@ struct Answer {
     challenge_parameters: Option<HashMap<String, String>>,
     session: Option<String>,
     authentication_result: Option<Issued>,
+    code_delivery_details: Option<Delivery>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Delivery {
+    /// Where the code went, half hidden: `p***@m***`.
+    destination: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -88,7 +106,8 @@ impl Cognito {
         &self,
         email: &str,
         password: Zeroizing<String>,
-    ) -> Result<SignedIn, AuthError> {
+    ) -> Result<Step, AuthError> {
+        let sign_in_error = |failure| Doing::SignIn.failed(&failure);
         let http = client().map_err(sign_in_error)?;
         let srp = Srp::new();
         let request = json!({
@@ -112,28 +131,71 @@ impl Cognito {
             .call(&http, "RespondToAuthChallenge", &request)
             .await
             .map_err(sign_in_error)?;
-        match (
-            answer.authentication_result,
-            answer.challenge_name.as_deref(),
-        ) {
-            (
-                Some(Issued {
-                    id_token,
-                    refresh_token: Some(refresh_token),
-                    ..
-                }),
-                _,
-            ) => Ok(SignedIn {
-                id_token: Zeroizing::new(id_token),
-                refresh_token: Zeroizing::new(refresh_token),
-            }),
-            (_, Some("NEW_PASSWORD_REQUIRED")) => Err(AuthError(NEW_PASSWORD.into())),
-            (_, Some(_)) => Err(AuthError(EXTRA_STEP.into())),
-            _ => Err(sign_in_error(Failure::Unexpected)),
+        if answer.challenge_name.as_deref() == Some("NEW_PASSWORD_REQUIRED") {
+            let username = challenge.challenge_parameters.unwrap_or_default();
+            let username = username.get("USER_ID_FOR_SRP").cloned();
+            let session = answer.session.map(Zeroizing::new);
+            let (Some(username), Some(session)) = (username, session) else {
+                return Err(sign_in_error(Failure::Unexpected));
+            };
+            return Ok(Step::NewPassword(Challenge { username, session }));
+        }
+        signed_in(answer, Doing::SignIn).map(Step::In)
+    }
+
+    /// Ends a first sign-in with a password of one's own. `Err(None)`: it took too long, and
+    /// it has to start again.
+    pub async fn first_password(
+        &self,
+        challenge: &Challenge,
+        password: &str,
+    ) -> Result<SignedIn, Option<AuthError>> {
+        let doing = Doing::FirstPassword;
+        let request = json!({
+            "ChallengeName": "NEW_PASSWORD_REQUIRED",
+            "ClientId": self.client_id,
+            "Session": challenge.session.as_str(),
+            "ChallengeResponses": {
+                "USERNAME": challenge.username,
+                "NEW_PASSWORD": password,
+            },
+        });
+        let http = client().map_err(|failure| doing.failed(&failure))?;
+        match self.call(&http, "RespondToAuthChallenge", &request).await {
+            Ok(answer) => signed_in(answer, doing).map_err(Some),
+            Err(Failure::Refused { name, message })
+                if name == "NotAuthorizedException"
+                    && message.to_lowercase().contains("session") =>
+            {
+                Err(None)
+            }
+            Err(failure) => Err(Some(doing.failed(&failure))),
         }
     }
 
-    /// A new id token, and the access token that comes with it.
+    /// Sends a code to change a password that was forgotten; where, if Cognito says it.
+    pub async fn send_code(&self, email: &str) -> Result<Option<String>, AuthError> {
+        let failed = |failure| Doing::AskCode.failed(&failure);
+        let request = json!({ "ClientId": self.client_id, "Username": email });
+        let http = client().map_err(failed)?;
+        let answer = self.call(&http, "ForgotPassword", &request).await;
+        let delivery = answer.map_err(failed)?.code_delivery_details;
+        Ok(delivery.and_then(|it| it.destination))
+    }
+
+    pub async fn reset(&self, email: &str, code: &str, password: &str) -> Result<(), AuthError> {
+        let failed = |failure| Doing::Reset.failed(&failure);
+        let request = json!({
+            "ClientId": self.client_id,
+            "Username": email,
+            "ConfirmationCode": code,
+            "Password": password,
+        });
+        let http = client().map_err(failed)?;
+        let reset = self.call(&http, "ConfirmForgotPassword", &request).await;
+        reset.map(drop).map_err(failed)
+    }
+
     pub async fn refresh(&self, refresh_token: &str) -> Result<Renewed, TokenError> {
         let http = client().map_err(refresh_error)?;
         let request = json!({
@@ -161,14 +223,15 @@ impl Cognito {
         current: &str,
         new: &str,
     ) -> Result<(), AuthError> {
-        let http = client().map_err(change_error)?;
+        let failed = |failure| Doing::Change.failed(&failure);
+        let http = client().map_err(failed)?;
         let request = json!({
             "AccessToken": access,
             "PreviousPassword": current,
             "ProposedPassword": new,
         });
         let changed = self.call(&http, "ChangePassword", &request).await;
-        changed.map(drop).map_err(change_error)
+        changed.map(drop).map_err(failed)
     }
 
     /// The answer to `PASSWORD_VERIFIER`. `None`: the challenge lacks something.
@@ -286,53 +349,101 @@ fn refresh_error(failure: Failure) -> TokenError {
     }
 }
 
-/// `authErrorMessage` of apps/web/src/lib/auth.ts, for changing the password.
-fn change_error(failure: Failure) -> AuthError {
-    let text = match &failure {
-        Failure::Offline => "You're offline. Check your connection and try again.",
-        Failure::Refused { name, .. } => match name.as_str() {
-            "NotAuthorizedException" => "Your current password is incorrect.",
-            "InvalidPasswordException" => "Choose a password of at least 8 characters.",
-            "InvalidParameterException" => "Passwords can't start or end with a space.",
-            "LimitExceededException"
-            | "TooManyRequestsException"
-            | "TooManyFailedAttemptsException" => "Too many attempts. Wait a moment and try again.",
-            _ => "Couldn't change your password. Please try again.",
-        },
-        Failure::Unexpected => "Couldn't change your password. Please try again.",
-    };
-    AuthError(text.into())
+fn signed_in(answer: Answer, doing: Doing) -> Result<SignedIn, AuthError> {
+    match (answer.authentication_result, answer.challenge_name) {
+        (
+            Some(Issued {
+                id_token,
+                refresh_token: Some(refresh_token),
+                ..
+            }),
+            _,
+        ) => Ok(SignedIn {
+            id_token: Zeroizing::new(id_token),
+            refresh_token: Zeroizing::new(refresh_token),
+        }),
+        (_, Some(_)) => Err(AuthError(EXTRA_STEP.into())),
+        _ => Err(doing.failed(&Failure::Unexpected)),
+    }
 }
 
-/// `authErrorMessage` of apps/web/src/lib/auth.ts, for signing in.
-fn sign_in_error(failure: Failure) -> AuthError {
-    let text = match &failure {
-        Failure::Offline => "You're offline. Check your connection and try again.",
-        Failure::Unexpected => FALLBACK,
-        Failure::Refused { name, message } => match name.as_str() {
+/// What the person was at when Cognito said no: the same error means different things.
+#[derive(Clone, Copy)]
+enum Doing {
+    SignIn,
+    FirstPassword,
+    AskCode,
+    Reset,
+    Change,
+}
+
+impl Doing {
+    /// `authErrorMessage` of apps/web/src/lib/auth.ts.
+    fn failed(self, failure: &Failure) -> AuthError {
+        let text = match failure {
+            Failure::Offline => "You're offline. Check your connection and try again.",
+            Failure::Unexpected => self.fallback(),
             // Cognito's 7-day limit on the emailed temporary password.
-            "NotAuthorizedException"
-                if message
-                    .to_lowercase()
-                    .contains("temporary password has expired") =>
+            Failure::Refused { name, message }
+                if name == "NotAuthorizedException"
+                    && message
+                        .to_lowercase()
+                        .contains("temporary password has expired") =>
             {
                 "Your invitation has expired. Ask whoever invited you to invite you again: \
                  you'll get a new email."
             }
-            "NotAuthorizedException" | "UserNotFoundException" => "Incorrect email or password.",
-            "UserNotConfirmedException" => {
+            Failure::Refused { name, .. } => self.refused(name),
+        };
+        AuthError(text.into())
+    }
+
+    fn refused(self, name: &str) -> &'static str {
+        match (name, self) {
+            ("NotAuthorizedException", Self::Change) => "Your current password is incorrect.",
+            // An invitation not used yet.
+            ("NotAuthorizedException", Self::AskCode) => {
+                "You haven't chosen a password yet. Sign in with the temporary password from your \
+                 invitation email."
+            }
+            ("InvalidParameterException", Self::AskCode) => {
+                "There's no verified email on this account to send a code to. Ask your \
+                 administrator to reset your password."
+            }
+            ("InvalidParameterException", Self::FirstPassword | Self::Reset | Self::Change) => {
+                "Passwords can't start or end with a space."
+            }
+            ("NotAuthorizedException" | "UserNotFoundException", _) => {
+                "Incorrect email or password."
+            }
+            ("UserNotConfirmedException", _) => {
                 "Your account is not confirmed yet. Contact your administrator."
             }
-            "PasswordResetRequiredException" => {
+            ("PasswordResetRequiredException", _) => {
                 "You need to reset your password: use “Forgot password?” to get a code by email."
             }
-            "LimitExceededException"
-            | "TooManyRequestsException"
-            | "TooManyFailedAttemptsException" => "Too many attempts. Wait a moment and try again.",
-            _ => FALLBACK,
-        },
-    };
-    AuthError(text.into())
+            (
+                "LimitExceededException"
+                | "TooManyRequestsException"
+                | "TooManyFailedAttemptsException",
+                _,
+            ) => "Too many attempts. Wait a moment and try again.",
+            ("InvalidPasswordException", _) => "Choose a password of at least 8 characters.",
+            ("CodeMismatchException", _) => "That code isn't right. Check the email and try again.",
+            ("ExpiredCodeException", _) => "That code has expired. Send a new one.",
+            _ => self.fallback(),
+        }
+    }
+
+    fn fallback(self) -> &'static str {
+        match self {
+            Self::SignIn => "Couldn't sign in. Please try again.",
+            Self::FirstPassword => "Couldn't set your password. Please try again.",
+            Self::AskCode => "Couldn't send the code. Please try again.",
+            Self::Reset => "Couldn't reset your password. Please try again.",
+            Self::Change => "Couldn't change your password. Please try again.",
+        }
+    }
 }
 
 #[cfg(test)]
@@ -349,13 +460,14 @@ mod tests {
         assert_eq!(refresh_error(Failure::Offline), TokenError::Unavailable);
 
         assert_eq!(
-            sign_in_error(refusal(revoked)).0,
+            Doing::SignIn.failed(&refusal(revoked)).0,
             "Incorrect email or password."
         );
         let old_invitation = br#"{"__type":"NotAuthorizedException",
             "message":"Temporary password has expired and must be reset by an administrator."}"#;
         assert!(
-            sign_in_error(refusal(old_invitation))
+            Doing::SignIn
+                .failed(&refusal(old_invitation))
                 .0
                 .starts_with("Your invitation has expired.")
         );
