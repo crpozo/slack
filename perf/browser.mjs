@@ -7,7 +7,7 @@ import { join } from "node:path";
 export const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 export const median = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
 
-const BROWSER = [
+export const BROWSER = [
   process.env.BROWSER_EXE,
   "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
   "C:/Program Files/Google/Chrome/Application/chrome.exe",
@@ -15,26 +15,28 @@ const BROWSER = [
 
 const CLIENT = "clienteprueba";
 export const ME = "00000000-0000-4000-8000-000000000000";
+const emailOf = (id) => `persona${Number(id.slice(-12))}@example.test`;
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
-const jwt = (expiresIn) => {
+const jwt = (expiresIn, me) => {
   const now = Math.floor(Date.now() / 1000);
-  const common = { sub: ME, iat: now - 60, exp: now + expiresIn, "cognito:groups": ["admins"] };
-  const id = { ...common, email: "persona0@example.test", token_use: "id", aud: CLIENT };
+  const common = { sub: me, iat: now - 60, exp: now + expiresIn, "cognito:groups": ["admins"] };
+  const id = { ...common, email: emailOf(me), token_use: "id", aud: CLIENT };
   return {
     id: `${b64({ alg: "RS256", kid: "x" })}.${b64(id)}.firma`,
-    access: `${b64({ alg: "RS256", kid: "x" })}.${b64({ ...common, token_use: "access", username: ME, client_id: CLIENT })}.firma`,
+    access: `${b64({ alg: "RS256", kid: "x" })}.${b64({ ...common, token_use: "access", username: me, client_id: CLIENT })}.firma`,
   };
 };
-const seed = (expiresIn) => {
-  const t = jwt(expiresIn);
+/** Deja iniciada la sesión de una persona inventada (la 0, si no se dice cuál). */
+export const seed = (expiresIn, me = ME) => {
+  const t = jwt(expiresIn, me);
   const p = `CognitoIdentityServiceProvider.${CLIENT}`;
   return `
-    localStorage.setItem("${p}.LastAuthUser", "${ME}");
-    localStorage.setItem("${p}.${ME}.idToken", "${t.id}");
-    localStorage.setItem("${p}.${ME}.accessToken", "${t.access}");
-    localStorage.setItem("${p}.${ME}.refreshToken", "refresco");
-    localStorage.setItem("${p}.${ME}.clockDrift", "0");
-    localStorage.setItem("slack.session", JSON.stringify({userId:"${ME}",email:"persona0@example.test",role:"admin"}));`;
+    localStorage.setItem("${p}.LastAuthUser", "${me}");
+    localStorage.setItem("${p}.${me}.idToken", "${t.id}");
+    localStorage.setItem("${p}.${me}.accessToken", "${t.access}");
+    localStorage.setItem("${p}.${me}.refreshToken", "refresco");
+    localStorage.setItem("${p}.${me}.clockDrift", "0");
+    localStorage.setItem("slack.session", JSON.stringify({userId:"${me}",email:"${emailOf(me)}",role:"admin"}));`;
 };
 
 /**

@@ -460,6 +460,7 @@ export function GroupCallPanel({
   const count = call.peers.length + 1;
   return (
     <section
+      data-call-panel
       aria-label={`Call in ${label}`}
       className={`flex flex-col border-b border-line bg-[#0E0D12] text-white ${
         expanded ? "min-h-0 flex-1" : "h-[min(52vh,560px)] min-h-[300px] shrink-0"

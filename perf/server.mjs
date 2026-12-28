@@ -636,10 +636,20 @@ export function start(dist, port, stats = { requests: [] }) {
 
   const wss = new WebSocketServer({ noServer: true });
   const sockets = new Set();
+  /** De quién es cada socket, por el `sub` de su token: las llamadas van de una persona a otra. */
+  const whoIs = (req) => {
+    try {
+      const token = new URL(req.url, "http://x").searchParams.get("token") ?? "";
+      return JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString()).sub;
+    } catch {
+      return ME;
+    }
+  };
   server.on("upgrade", async (req, socket, head) => {
     await wait(NET.wsConnect);
     if (socket.destroyed) return;
     wss.handleUpgrade(req, socket, head, (ws) => {
+      ws.userId = whoIs(req);
       sockets.add(ws);
       ws.on("close", () => sockets.delete(ws));
       const send = async (event, ms = NET.wsReply) => {
@@ -674,7 +684,18 @@ export function start(dist, port, stats = { requests: [] }) {
         } else if (m.action === "ping" && m.probe) void send({ type: "pong" });
         else if (m.action === "call" && m.signal === "rooms")
           void send({ type: "call.rooms", rooms: [] });
-        else if (m.action === "message")
+        else if (m.action === "call" && m.to) {
+          // Como backend/src/handlers/call.ts: la señal, con quién la manda, a la otra persona.
+          const { signal, to, candidates, ...rest } = m;
+          const event = { ...rest, action: undefined, from: ws.userId };
+          const events =
+            signal === "ice_candidates"
+              ? candidates.map((candidate) => ({ ...event, type: "call.ice_candidate", candidate }))
+              : [{ ...event, type: `call.${signal}` }];
+          for (const s of sockets)
+            if (s.userId === to && s.readyState === 1)
+              for (const e of events) s.send(JSON.stringify(e));
+        } else if (m.action === "message")
           void send({
             type: "message.new",
             clientId: m.clientId,

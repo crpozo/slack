@@ -56,8 +56,8 @@ afterEach(() => {
 });
 
 describe("the sound of a shared screen", () => {
-  it("asks the picker for the sound too", () => {
-    expect(SCREEN_CAPTURE.video).toBe(true);
+  it("asks the picker for the sound too, and for no more than 15 pictures a second", () => {
+    expect(SCREEN_CAPTURE.video).toEqual({ frameRate: { max: 15 } });
     expect(SCREEN_CAPTURE.audio).toBeTruthy();
   });
 

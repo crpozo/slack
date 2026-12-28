@@ -1,5 +1,6 @@
 import { MAX_ICE_CANDIDATES_PER_SIGNAL, type IceCandidate } from "@mindfultech/shared";
 import { parsePeerState, type PeerMediaState } from "./call";
+import { preferHardwareCodec } from "./videoCodec";
 
 // ---------------------------------------------------------------------------
 // One person-to-person connection inside a channel call (Phase 36). A call
@@ -285,6 +286,8 @@ export class PeerLink {
     if (!this.everConnected) {
       this.everConnected = true;
       this.state = "connected";
+      void preferHardwareCodec(this.videoSender);
+      void preferHardwareCodec(this.screenSender);
       this.o.onChange();
     }
     this.reconnected();

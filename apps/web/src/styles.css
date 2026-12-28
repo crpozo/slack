@@ -346,6 +346,17 @@
     background-color: rgb(var(--c-surface-raised));
   }
 }
+/* A call in the chat column has its videos next to the header and the sidebar,
+   within reach of their blur, which is then done again with every picture of
+   the video. Nothing scrolls under either of them meanwhile, only the smooth
+   ambient background, which looks the same unblurred. (Phones: the sidebar
+   opens over the content.) */
+@media (min-width: 768px) {
+  html:has([data-call-panel]) .glass {
+    -webkit-backdrop-filter: saturate(140%);
+    backdrop-filter: saturate(140%);
+  }
+}
 @media (prefers-reduced-transparency: reduce) {
   .glass,
   .glass-strong {

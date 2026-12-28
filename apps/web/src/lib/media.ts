@@ -138,6 +138,27 @@ export async function getDeviceTrack(
   return track;
 }
 
+/** The short side of `previewOf`'s copy: a tile some 100 px high, on a dense screen too. */
+const PREVIEW_SIDE = 270;
+
+/**
+ * A small copy of the camera, for its own little tile: drawing there the 720p
+ * that is sent costs the graphics process as much as the other person's
+ * video. It is a track of its own: stop it when it's no longer shown, or the
+ * camera stays on.
+ */
+export function previewOf(camera: MediaStreamTrack): MediaStreamTrack {
+  const copy = camera.clone();
+  const { width = 0, height = 0 } = camera.getSettings();
+  const scale = PREVIEW_SIDE / Math.min(width, height);
+  if (scale < 1) {
+    copy
+      .applyConstraints({ width: Math.round(width * scale), height: Math.round(height * scale) })
+      .catch(() => {}); // it's shown as it comes
+  }
+  return copy;
+}
+
 /** Stops every track of `stream`, which turns the camera (and its light) off. */
 export function stopStream(stream: MediaStream | null | undefined): void {
   stream?.getTracks().forEach((t) => t.stop());
