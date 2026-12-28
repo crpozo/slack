@@ -39,6 +39,8 @@ type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 pub(super) enum Command {
     Send(ClientAction),
+    Raw(String),
+    Mirror(bool),
     Active(bool),
 }
 
@@ -64,6 +66,10 @@ pub(super) struct Task {
     updates: UnboundedSender<Update>,
     status: Status,
     active: bool,
+    /// Every frame is also wanted as it came.
+    mirror: bool,
+    /// Frames sent as they are, to give each its own place in the queue.
+    raw: u64,
     /// Frames waiting for the socket, one per `ClientAction::queue_key`.
     queue: Vec<Queued>,
 }
@@ -82,6 +88,8 @@ impl Task {
             updates,
             status: Status::Connecting,
             active: false,
+            mirror: false,
+            raw: 0,
             queue: Vec::new(),
         }
     }
@@ -220,6 +228,17 @@ impl Task {
     fn take(&mut self, command: Command) {
         match command {
             Command::Active(active) => self.active = active,
+            Command::Mirror(on) => self.mirror = on,
+            Command::Raw(frame) if self.status == Status::Open => {
+                self.raw += 1;
+                self.queue.push(Queued {
+                    key: format!("raw:{}", self.raw),
+                    frame: frame.into(),
+                });
+            }
+            Command::Raw(_) => {}
+            // "Is typing" said late is worse than not said.
+            Command::Send(action) if action.is_fleeting() && self.status != Status::Open => {}
             Command::Send(action) => {
                 let frame = match serde_json::to_string(&action) {
                     Ok(frame) => Utf8Bytes::from(frame),
@@ -258,9 +277,19 @@ impl Task {
     }
 
     fn receive(&self, text: &str) {
-        match serde_json::from_str(text) {
-            // Also `pong`: proof of life, and that's already noted.
-            Ok(ServerEvent::Unknown) => {}
+        let event = serde_json::from_str(text);
+        // Also `pong`: proof of life, and that's already noted.
+        if matches!(event, Ok(ServerEvent::Unknown)) {
+            let kind = serde_json::from_str::<TypeOnly>(text);
+            if kind.is_ok_and(|event| event.kind.starts_with("call.")) {
+                self.tell(Update::Call(text.to_owned()));
+            }
+            return;
+        }
+        if self.mirror {
+            self.tell(Update::Frame(text.to_owned()));
+        }
+        match event {
             Ok(event) => self.tell(Update::Event(Box::new(event))),
             // Only the type: the error's own text can quote the message.
             Err(_) => match serde_json::from_str::<TypeOnly>(text) {

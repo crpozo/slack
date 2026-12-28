@@ -28,6 +28,10 @@ pub enum Update {
         reconnected: bool,
     },
     Event(Box<ServerEvent>),
+    /// A `call.*` event, as it came: calls are the call window's business.
+    Call(String),
+    /// Any other frame as it came, while [`Connection::mirror`] is on.
+    Frame(String),
     /// Cognito refused the session: sign in again. The connection has stopped.
     SessionExpired,
 }
@@ -56,6 +60,17 @@ impl Connection {
     /// Sends now, or when the socket opens (see `ClientAction::queue_key`).
     pub fn send(&self, action: ClientAction) {
         self.command(Command::Send(action));
+    }
+
+    /// A frame written by the call window's page, as it is. Lost if the socket is closed:
+    /// the page keeps its own queue.
+    pub fn send_raw(&self, frame: String) {
+        self.command(Command::Raw(frame));
+    }
+
+    /// Whether every frame is also wanted as it came ([`Update::Frame`]).
+    pub fn mirror(&self, on: bool) {
+        self.command(Command::Mirror(on));
     }
 
     /// Whether the app is in front of the person. Told to the server at once and

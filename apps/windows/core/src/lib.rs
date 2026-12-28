@@ -4,10 +4,16 @@
 //! One background thread does all the work ([`Background`]); the interface
 //! only awaits its results, so nothing here ever polls.
 
+pub mod api;
 mod background;
 pub mod config;
+pub mod credentials;
+pub mod download;
+pub mod files;
 pub mod model;
 pub mod net;
+pub mod notify;
+pub mod presign;
 pub mod session;
 pub mod store;
 

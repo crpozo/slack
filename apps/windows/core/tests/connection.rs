@@ -71,6 +71,10 @@ fn message(client_id: &str) -> ClientAction {
         channel_id: "ch_test".into(),
         text: "¿Qué tal, señor Núñez? 👋".into(),
         client_id: client_id.into(),
+        attachments: Vec::new(),
+        is_secret: false,
+        reply_to: None,
+        thread: None,
     }
 }
 

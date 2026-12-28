@@ -25,6 +25,8 @@ const COPY: &str = "config.json";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppConfig {
+    /// Where the web app is, for the call window's page.
+    pub site: String,
     /// `wss://…`, or `ws://localhost…` with [`LOCAL_SERVER_VAR`].
     pub ws_url: String,
     pub user_pool_id: String,
@@ -51,7 +53,12 @@ struct RuntimeConfig {
 /// time there is no copy, and the answer is waited for. A local server's is never kept.
 pub async fn load() -> Result<AppConfig> {
     match env::var(LOCAL_SERVER_VAR) {
-        Ok(server) => fetch(&local_site(&server)?, true).await?.resolve(true),
+        Ok(server) => {
+            let site = local_site(&server)?;
+            let mut config = fetch(&site, true).await?.resolve(true)?;
+            config.site = site;
+            Ok(config)
+        }
         Err(VarError::NotUnicode(_)) => bail!("{LOCAL_SERVER_VAR} isn't valid text"),
         Err(VarError::NotPresent) => match kept() {
             Some(config) => {
@@ -114,6 +121,7 @@ impl RuntimeConfig {
             .map(|raw| endpoint(raw, "https", "http", local).context("tasksUrl"))
             .transpose()?;
         Ok(AppConfig {
+            site: SITE.into(),
             ws_url: endpoint(ws_url, "wss", "ws", local).context("wsUrl")?,
             user_pool_id: user_pool_id.into(),
             user_pool_client_id: user_pool_client_id.into(),

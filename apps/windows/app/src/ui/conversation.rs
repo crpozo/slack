@@ -1,28 +1,81 @@
-//! The open conversation: its header, its messages and the composer.
+//! A list of messages with its header and its composer: the open conversation, or the
+//! thread beside it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, FollowMode, FontWeight, InteractiveElement as _,
-    IntoElement, ListAlignment, ListState, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, list, px,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FollowMode, FontWeight,
+    InteractiveElement as _, IntoElement, ListAlignment, ListOffset, ListState, ParentElement as _,
+    Pixels, Point, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, Window, anchored, deferred, div, list, px,
 };
 use gpui_base::Scrollbar;
-use gpui_base::input::{InputEvent, Textarea, TextareaState};
-use slack_core::model::{ChannelType, Message, text_too_long};
-use slack_core::store::is_grouped;
+use gpui_base::input::Escape;
+use slack_core::model::{Attachment, ChannelType, Message};
+use slack_core::store::{Store, is_grouped};
 
-use super::message;
-use super::when;
+use super::attachments::Actions;
+use super::composer::{ComposerEvent, ComposerView};
+use super::emoji::{EmojiEvent, EmojiPicker};
+use super::images::Images;
+use super::{message, when};
 use crate::chat::{Chat, ChatEvent, now_ms};
+use crate::settings::Settings;
 use crate::theme::{self, color};
 
 /// Ask for the page before when this few rows are left above.
 const OLDER_AHEAD: usize = 12;
+/// How long a message that was jumped to stays marked.
+const MARKED: Duration = Duration::from_secs(3);
+/// Someone who stops writing without sending is forgotten after this.
+const TYPING: Duration = Duration::from_secs(6);
 
-pub(super) enum Row {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Channel,
+    Thread,
+}
+
+impl Side {
+    fn messages(self, store: &Store) -> Vec<&Message> {
+        match self {
+            Side::Channel => store.messages().iter().collect(),
+            Side::Thread => store.thread().map_or_else(Vec::new, |thread| {
+                std::iter::once(thread.parent)
+                    .chain(thread.replies)
+                    .collect()
+            }),
+        }
+    }
+
+    fn message(self, store: &Store, index: usize) -> Option<&Message> {
+        match self {
+            Side::Channel => store.messages().get(index),
+            Side::Thread => {
+                let thread = store.thread()?;
+                match index.checked_sub(1) {
+                    None => Some(thread.parent),
+                    Some(reply) => thread.replies.get(reply),
+                }
+            }
+        }
+    }
+}
+
+pub enum ConversationEvent {
+    /// Open this picture over the window.
+    Picture(Attachment),
+    /// Call the other person, or join or start the channel's call.
+    Call { channel_id: String, video: bool },
+}
+
+enum Row {
     Day(SharedString),
+    /// What came while the person was away starts here.
+    New,
     Message {
         index: usize,
         /// Under the previous one's heading.
@@ -30,117 +83,191 @@ pub(super) enum Row {
     },
 }
 
+/// What is open over a message, where it was clicked.
+struct Menu {
+    sk: String,
+    at: Point<Pixels>,
+    kind: MenuKind,
+}
+
+enum MenuKind {
+    Actions { deleting: bool },
+    Emoji(Entity<EmojiPicker>, #[allow(dead_code)] Subscription),
+}
+
 pub struct ConversationView {
-    chat: Entity<Chat>,
+    pub(super) chat: Entity<Chat>,
+    pub(super) side: Side,
+    images: Entity<Images>,
     list: ListState,
     /// What each row shows, as a number: a row is laid out again when its own changes.
     keys: Vec<u64>,
     rows: Vec<Row>,
-    composer: Entity<TextareaState>,
-    /// What was being written in each conversation.
-    drafts: HashMap<String, SharedString>,
-    /// Whose draft the composer holds.
-    drafting: Option<String>,
-    too_long: bool,
+    composer: Entity<ComposerView>,
     /// Secrets the person asked to see, until they leave the conversation.
     revealed: HashSet<String>,
-    _subscriptions: [Subscription; 2],
+    menu: Option<Menu>,
+    /// The message jumped to.
+    marked: Option<(String, Task<()>)>,
+    typing: Vec<String>,
+    /// How many people are in this channel's call.
+    in_call: usize,
+    _typing: Task<()>,
+    _subscriptions: [Subscription; 3],
 }
 
+impl EventEmitter<ConversationEvent> for ConversationView {}
+
 impl ConversationView {
-    pub fn new(chat: Entity<Chat>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let composer = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(1, 10)
-                .submit_on_enter(true)
-        });
+    pub fn new(
+        chat: Entity<Chat>,
+        images: Entity<Images>,
+        side: Side,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let composer = cx.new(|cx| ComposerView::new(chat.clone(), side, window, cx));
         let _subscriptions = [
-            cx.subscribe_in(&chat, window, |this, _, event, window, cx| match event {
-                ChatEvent::Opened => this.opened(window, cx),
-                ChatEvent::Conversation => this.sync(cx),
-                _ => {}
+            cx.subscribe_in(&chat, window, |this, _, event, window, cx| {
+                this.on_chat(event, window, cx)
             }),
-            cx.subscribe_in(
-                &composer,
-                window,
-                |this, composer, event, window, cx| match event {
-                    InputEvent::PressEnter { shift: false, .. } => this.submit(window, cx),
-                    InputEvent::Change => {
-                        let too_long = text_too_long(&composer.read(cx).value());
-                        if too_long != this.too_long {
-                            this.too_long = too_long;
-                            cx.notify();
-                        }
-                    }
-                    _ => {}
-                },
-            ),
+            cx.subscribe(&composer, |this, _, event, _| match event {
+                ComposerEvent::Sent => this.list.scroll_to_end(),
+            }),
+            // A picture arrived: the space was already kept for it, so nothing moves.
+            cx.observe(&images, |_, _, cx| cx.notify()),
         ];
         let list = ListState::new(0, ListAlignment::Bottom, px(400.));
         list.set_follow_mode(FollowMode::Tail);
         let view = cx.weak_entity();
         list.set_scroll_handler(move |event, _, cx| {
-            let (start, at_end) = (event.visible_range.start, event.is_following_tail);
+            let (start, end) = (event.visible_range.start, event.visible_range.end);
+            let (count, at_end) = (event.count, event.is_following_tail);
             let _ = view.update(cx, |this, cx| {
-                this.chat.update(cx, |chat, cx| {
-                    chat.set_at_end(at_end, cx);
-                    if start < OLDER_AHEAD {
-                        chat.load_older();
+                this.menu = None;
+                let side = this.side;
+                this.chat.update(cx, |chat, cx| match side {
+                    Side::Channel => {
+                        chat.set_at_end(at_end, cx);
+                        if start < OLDER_AHEAD {
+                            chat.load_older();
+                        }
                     }
+                    // A thread is read from its beginning, so its pages are at the end.
+                    Side::Thread if end + OLDER_AHEAD > count => chat.load_replies(),
+                    Side::Thread => {}
                 });
             });
         });
         let mut this = Self {
             chat,
+            side,
+            images,
             list,
             keys: Vec::new(),
             rows: Vec::new(),
             composer,
-            drafts: HashMap::new(),
-            drafting: None,
-            too_long: false,
             revealed: HashSet::new(),
+            menu: None,
+            marked: None,
+            typing: Vec::new(),
+            in_call: 0,
+            _typing: Task::ready(()),
             _subscriptions,
         };
-        this.opened(window, cx);
+        this.opened(cx);
         this
     }
 
-    fn opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.revealed.clear();
-        let (active, placeholder) = {
-            let store = &self.chat.read(cx).store;
-            let active = store.active().map(str::to_owned);
-            let label = active.as_ref().map(|id| store.label_of(id));
-            (active, format!("Message {}", label.unwrap_or_default()))
-        };
-        let next = active.as_ref().and_then(|id| self.drafts.remove(id));
-        let left = self.composer.update(cx, |composer, cx| {
-            let left = composer.value();
-            composer.set_value(next.unwrap_or_default(), window, cx);
-            composer.set_placeholder(placeholder, window, cx);
-            composer.focus(window, cx);
-            left
-        });
-        if let Some(previous) = std::mem::replace(&mut self.drafting, active)
-            && !left.trim().is_empty()
-        {
-            self.drafts.insert(previous, left);
+    pub fn set_in_call(&mut self, people: usize, cx: &mut Context<Self>) {
+        if self.in_call != people {
+            self.in_call = people;
+            cx.notify();
         }
+    }
+
+    pub fn composer(&self) -> &Entity<ComposerView> {
+        &self.composer
+    }
+
+    fn on_chat(&mut self, event: &ChatEvent, _: &mut Window, cx: &mut Context<Self>) {
+        match (event, self.side) {
+            (ChatEvent::Opened, Side::Channel) | (ChatEvent::ThreadOpened, Side::Thread) => {
+                self.opened(cx)
+            }
+            (ChatEvent::Conversation, Side::Channel) | (ChatEvent::Thread, Side::Thread) => {
+                self.sync(cx)
+            }
+            (ChatEvent::Jump(sk), Side::Channel) => self.jump(sk.clone(), cx),
+            (ChatEvent::Typing, Side::Channel) => self.sync_typing(cx),
+            (ChatEvent::Audio, _) => {
+                let has_audio = |m: &&Message| {
+                    let audio = |a: &Attachment| a.content_type.starts_with("audio/");
+                    m.attachments.iter().any(audio)
+                };
+                let store = &self.chat.read(cx).store;
+                if self.side.messages(store).iter().any(has_audio) {
+                    cx.notify();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn opened(&mut self, cx: &mut Context<Self>) {
+        self.revealed.clear();
+        self.menu = None;
+        self.marked = None;
+        self.typing.clear();
         self.keys.clear();
         self.rows.clear();
         self.list.reset(0);
+        if self.side == Side::Channel {
+            self.images.update(cx, |images, cx| images.clear(cx));
+        }
         self.sync(cx);
         self.list.scroll_to_end();
     }
 
-    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.composer.read(cx).value();
-        let sent = self.chat.update(cx, |chat, cx| chat.compose(&text, cx));
-        if sent {
-            self.composer
-                .update(cx, |composer, cx| composer.set_value("", window, cx));
-            self.list.scroll_to_end();
+    fn jump(&mut self, sk: String, cx: &mut Context<Self>) {
+        let store = &self.chat.read(cx).store;
+        let messages = self.side.messages(store);
+        let Some(target) = messages.iter().position(|m| m.sk == sk) else {
+            return;
+        };
+        let row = self
+            .rows
+            .iter()
+            .position(|row| matches!(row, Row::Message { index, .. } if *index == target));
+        if let Some(row) = row {
+            // A little above it, for context.
+            self.list.scroll_to(ListOffset {
+                item_ix: row.saturating_sub(3),
+                offset_in_item: px(0.),
+            });
+        }
+        let fades = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(MARKED).await;
+            let _ = this.update(cx, |this, cx| {
+                this.marked = None;
+                cx.notify();
+            });
+        });
+        self.marked = Some((sk, fades));
+        cx.notify();
+    }
+
+    fn sync_typing(&mut self, cx: &mut Context<Self>) {
+        let typing = self.chat.update(cx, |chat, _| chat.store.typing(now_ms()));
+        if typing != self.typing {
+            self.typing = typing;
+            cx.notify();
+        }
+        if !self.typing.is_empty() {
+            self._typing = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(TYPING).await;
+                let _ = this.update(cx, |this, cx| this.sync_typing(cx));
+            });
         }
     }
 
@@ -148,8 +275,12 @@ impl ConversationView {
     /// their measured height, and the scroll stays where the person left it.
     fn sync(&mut self, cx: &mut Context<Self>) {
         let store = &self.chat.read(cx).store;
-        let messages = store.messages();
+        let messages = self.side.messages(store);
         let today = when::day_of(now_ms());
+        let first_unread = match self.side {
+            Side::Channel => store.first_unread(),
+            Side::Thread => None,
+        };
         let mut rows = Vec::with_capacity(messages.len() + 8);
         let mut keys = Vec::with_capacity(messages.len() + 8);
         let mut previous: Option<(&Message, time::Date)> = None;
@@ -163,7 +294,12 @@ impl ConversationView {
                 keys.push(hasher.finish());
                 rows.push(Row::Day(label.into()));
             }
-            let grouped = is_grouped(previous.map(|(m, _)| m), message, same_day);
+            let new = first_unread == Some(message.sk.as_str());
+            if new {
+                keys.push(1);
+                rows.push(Row::New);
+            }
+            let grouped = !new && is_grouped(previous.map(|(m, _)| m), message, same_day);
             let revealed = self.revealed.contains(&message.message_id);
             let author = store.author_of(message);
             keys.push(message::key(message, &author, grouped, revealed));
@@ -188,45 +324,175 @@ impl ConversationView {
         cx.notify();
     }
 
-    fn row(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    // --- What the message's own buttons do -------------------------------------------------
+
+    pub(super) fn reveal(&mut self, message_id: &str, cx: &mut Context<Self>) {
+        if !self.revealed.remove(message_id) {
+            self.revealed.insert(message_id.to_owned());
+        }
+        self.sync(cx);
+    }
+
+    pub(super) fn retry(&mut self, client_id: &str, cx: &mut Context<Self>) {
+        let in_thread = self.side == Side::Thread;
+        self.chat
+            .update(cx, |chat, cx| chat.retry(client_id, in_thread, cx));
+    }
+
+    pub(super) fn open_menu(&mut self, sk: String, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.menu = Some(Menu {
+            sk,
+            at,
+            kind: MenuKind::Actions { deleting: false },
+        });
+        cx.notify();
+    }
+
+    pub(super) fn open_emoji(
+        &mut self,
+        sk: String,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let recent = cx.global::<Settings>().recent_emoji.clone();
+        let picker = cx.new(|cx| EmojiPicker::new(recent, window, cx));
+        let events = cx.subscribe_in(&picker, window, |this, _, event, window, cx| {
+            let menu = this.menu.take();
+            if let (EmojiEvent::Pick(emoji), Some(menu)) = (event, menu) {
+                this.react(&menu.sk, emoji, cx);
+            }
+            this.composer
+                .update(cx, |composer, cx| composer.focus(window, cx));
+            cx.notify();
+        });
+        self.menu = Some(Menu {
+            sk,
+            at,
+            kind: MenuKind::Emoji(picker, events),
+        });
+        cx.notify();
+    }
+
+    pub(super) fn react(&mut self, sk: &str, emoji: &str, cx: &mut Context<Self>) {
+        Settings::used_emoji(cx, emoji);
+        self.chat.update(cx, |chat, cx| chat.react(sk, emoji, cx));
+    }
+
+    pub(super) fn open_thread(&mut self, sk: &str, cx: &mut Context<Self>) {
+        self.chat.update(cx, |chat, cx| chat.open_thread(sk, cx));
+    }
+
+    pub(super) fn reply(&mut self, sk: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer
+            .update(cx, |composer, cx| composer.reply(sk, window, cx));
+    }
+
+    pub(super) fn jump_back(&mut self, sk: &str, cx: &mut Context<Self>) {
+        let channel_id = self.chat.read(cx).store.active().map(str::to_owned);
+        if let Some(channel_id) = channel_id {
+            self.chat
+                .update(cx, |chat, cx| chat.jump_to(&channel_id, sk, None, cx));
+        }
+    }
+
+    fn file_actions(&self, cx: &Context<Self>) -> Actions {
+        let on = |act: fn(&mut Chat, &Attachment, &mut Context<Chat>)| {
+            let chat = self.chat.clone();
+            Rc::new(move |file: &Attachment, _: &mut Window, cx: &mut App| {
+                chat.update(cx, |chat, cx| act(chat, file, cx))
+            })
+        };
+        let (view, seek, rate) = (cx.weak_entity(), self.chat.clone(), self.chat.clone());
+        Actions {
+            open_image: Rc::new(move |file, _, cx| {
+                let file = file.clone();
+                let _ = view.update(cx, |_, cx| cx.emit(ConversationEvent::Picture(file)));
+            }),
+            open_file: on(|chat, file, cx| chat.open_file(file, cx)),
+            save: on(|chat, file, cx| chat.save_file(file, cx)),
+            toggle_audio: on(Chat::toggle_audio),
+            seek_audio: Rc::new(move |file, to, _, cx| {
+                seek.update(cx, |chat, cx| chat.seek_audio(file, to, cx))
+            }),
+            cycle_rate: Rc::new(move |_, cx| rate.update(cx, |chat, cx| chat.cycle_rate(cx))),
+            audio: self.chat.read(cx).audio(),
+        }
+    }
+
+    // --- Drawing -------------------------------------------------------------------------
+
+    fn row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match self.rows.get(ix) {
-            Some(Row::Day(label)) => day(label.clone()),
+            Some(Row::Day(label)) => rule(label.clone(), theme::BORDER, theme::MUTED),
+            Some(Row::New) => rule("New".into(), theme::DANGER, theme::DANGER),
             Some(Row::Message { index, grouped }) => {
+                // Cloned out of the store: its parts are drawn with the app's context.
                 let store = &self.chat.read(cx).store;
-                let Some(message) = store.messages().get(*index) else {
+                let Some(message) = self.side.message(store, *index).cloned() else {
                     return div().into_any_element();
                 };
                 let view = message::View {
-                    author: store.author_of(message),
+                    author: store.author_of(&message),
                     quoted: message.reply_to.as_ref().map(|r| store.name_of(&r.user_id)),
                     grouped: *grouped,
                     revealed: self.revealed.contains(&message.message_id),
+                    marked: self
+                        .marked
+                        .as_ref()
+                        .is_some_and(|(sk, _)| *sk == message.sk),
+                    me: store.me().user_id.clone(),
+                    can_react: store.can_react(&message),
+                    side: self.side,
                 };
-                let id = message.message_id.clone();
-                let client_id = message.client_id.clone();
-                message::render(
-                    message,
-                    view,
-                    cx.listener(move |this, _, _, cx| {
-                        if !this.revealed.remove(&id) {
-                            this.revealed.insert(id.clone());
-                        }
-                        this.sync(cx);
-                    }),
-                    cx.listener(move |this, _, _, cx| {
-                        if let Some(id) = &client_id {
-                            this.chat.update(cx, |chat, cx| chat.retry(id, cx));
-                        }
-                    }),
-                )
+                let actions = self.file_actions(cx);
+                message::render(&message, view, &actions, &self.images, window, cx)
             }
             None => div().into_any_element(),
         }
     }
 
-    fn header(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+    fn header(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let store = &self.chat.read(cx).store;
         let id = store.active()?;
+        let bar = div()
+            .h(px(52.))
+            .flex_none()
+            .px_5()
+            .flex()
+            .items_center()
+            .gap_3()
+            .border_b_1()
+            .border_color(color(theme::BORDER));
+        let title = |text: String| {
+            div()
+                .flex_none()
+                .font_weight(FontWeight::BOLD)
+                .text_color(color(theme::STRONG))
+                .child(text)
+        };
+        let quiet = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .flex_none()
+                .text_sm()
+                .cursor_pointer()
+                .text_color(color(theme::MUTED))
+                .hover(|s| s.text_color(color(theme::STRONG)))
+                .child(label)
+        };
+        if self.side == Side::Thread {
+            return Some(
+                bar.child(title("Thread".into()))
+                    .child(div().flex_1())
+                    .child(
+                        quiet("close-thread", "✕").on_click(cx.listener(|this, _, _, cx| {
+                            this.chat.update(cx, |chat, cx| chat.close_thread(cx));
+                        })),
+                    )
+                    .into_any_element(),
+            );
+        }
         let channel = store.channel(id)?;
         let label = match channel.kind {
             ChannelType::Dm => store.label_of(id),
@@ -235,22 +501,7 @@ impl ConversationView {
         let topic = channel.topic.clone().filter(|t| !t.is_empty());
         let url = format!("{}/app/{id}", super::SITE);
         Some(
-            div()
-                .h(px(52.))
-                .flex_none()
-                .px_5()
-                .flex()
-                .items_center()
-                .gap_3()
-                .border_b_1()
-                .border_color(color(theme::BORDER))
-                .child(
-                    div()
-                        .flex_none()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(color(theme::STRONG))
-                        .child(label),
-                )
+            bar.child(title(label))
                 .child(
                     div()
                         .flex_1()
@@ -260,23 +511,204 @@ impl ConversationView {
                         .text_color(color(theme::MUTED))
                         .children(topic),
                 )
+                .child(self.call_buttons(id, cx))
                 .child(
-                    div()
-                        .id("open-in-browser")
-                        .flex_none()
-                        .text_sm()
-                        .cursor_pointer()
-                        .text_color(color(theme::MUTED))
-                        .hover(|s| s.text_color(color(theme::STRONG)))
-                        .child("Open in browser")
+                    quiet("open-in-browser", "Open in browser")
                         .on_click(move |_, _, cx| super::open_link(&url, cx)),
-                ),
+                )
+                .into_any_element(),
         )
+    }
+
+    fn call_buttons(&self, channel_id: &str, cx: &Context<Self>) -> AnyElement {
+        let button = |id: &'static str, video: bool| {
+            let channel_id = channel_id.to_owned();
+            div()
+                .id(id)
+                .flex_none()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .cursor_pointer()
+                .text_sm()
+                .hover(|s| s.bg(color(theme::HOVER)))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(ConversationEvent::Call {
+                        channel_id: channel_id.clone(),
+                        video,
+                    })
+                }))
+        };
+        let voice = match self.in_call {
+            0 => button("call", false).child("📞"),
+            people => button("call", false)
+                .bg(color(theme::ONLINE))
+                .text_color(color(theme::ON_ACCENT))
+                .child(format!("Join the call · {people}")),
+        };
+        div()
+            .flex_none()
+            .flex()
+            .gap_1()
+            .child(voice)
+            .child(button("video-call", true).child("🎥"))
+            .into_any_element()
+    }
+
+    fn below(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if self.side == Side::Thread {
+            return None;
+        }
+        let names = |names: &[String]| match names {
+            [] => String::new(),
+            [one] => one.clone(),
+            [one, two] => format!("{one} and {two}"),
+            [one, two, rest @ ..] => format!("{one}, {two} and {} more", rest.len()),
+        };
+        let text = if !self.typing.is_empty() {
+            let verb = if self.typing.len() == 1 { "is" } else { "are" };
+            format!("{} {verb} typing…", names(&self.typing))
+        } else {
+            let seen = self.chat.read(cx).store.seen_by();
+            match seen.is_empty() {
+                true => String::new(),
+                false => format!("Seen by {}", names(&seen)),
+            }
+        };
+        // Always there, so the list doesn't jump when somebody starts writing.
+        Some(
+            div()
+                .h(px(18.))
+                .flex_none()
+                .px_5()
+                .truncate()
+                .text_size(px(12.))
+                .text_color(color(theme::MUTED))
+                .child(text)
+                .into_any_element(),
+        )
+    }
+
+    fn menu(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let menu = self.menu.as_ref()?;
+        let content = match &menu.kind {
+            MenuKind::Emoji(picker, _) => picker.clone().into_any_element(),
+            MenuKind::Actions { deleting } => self.menu_actions(&menu.sk, *deleting, cx)?,
+        };
+        let close = cx.listener(|this, _, _, cx| {
+            this.menu = None;
+            cx.notify();
+        });
+        Some(
+            deferred(
+                anchored()
+                    .position(menu.at)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(div().occlude().on_mouse_down_out(close).child(content)),
+            )
+            .with_priority(2)
+            .into_any_element(),
+        )
+    }
+
+    fn menu_actions(&self, sk: &str, deleting: bool, cx: &Context<Self>) -> Option<AnyElement> {
+        let store = &self.chat.read(cx).store;
+        let message = store.message(sk)?;
+        type Act = fn(&mut ConversationView, String, &mut Window, &mut Context<ConversationView>);
+        let entry = |id: &'static str, label: &'static str, danger: bool| {
+            div()
+                .id(id)
+                .px_3()
+                .py_1()
+                .cursor_pointer()
+                .rounded_md()
+                .text_color(color(if danger { theme::DANGER } else { theme::TEXT }))
+                .hover(|s| s.bg(color(theme::HOVER)))
+                .child(label)
+        };
+        let item = |id: &'static str, label: &'static str, danger: bool, act: Act| {
+            let sk = sk.to_owned();
+            entry(id, label, danger).on_click(cx.listener(move |this, _, window, cx| {
+                this.menu = None;
+                act(this, sk.clone(), window, cx);
+                cx.notify();
+            }))
+        };
+        let copies = !message.is_secret && message.deleted_at.is_none() && !message.text.is_empty();
+        let pins = store.can_pin(message);
+        let pinned = message.pinned_at.is_some();
+        let edits = store.can_edit(message);
+        let deletes = store.can_delete(message);
+        let actions = div()
+            .min_w(px(180.))
+            .p_1()
+            .flex()
+            .flex_col()
+            .rounded_lg()
+            .border_1()
+            .border_color(color(theme::BORDER))
+            .bg(color(theme::RAISED))
+            .shadow_lg()
+            .text_sm()
+            .child(item("reply", "Reply", false, |this, sk, window, cx| {
+                this.reply(sk, window, cx)
+            }))
+            .children((self.side == Side::Channel).then(|| {
+                item("thread", "Reply in thread", false, |this, sk, _, cx| {
+                    this.open_thread(&sk, cx)
+                })
+            }))
+            .children(copies.then(|| {
+                item("copy", "Copy text", false, |this, sk, _, cx| {
+                    let text = this
+                        .chat
+                        .read(cx)
+                        .store
+                        .message(&sk)
+                        .map(|m| m.text.clone());
+                    if let Some(text) = text {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                    }
+                })
+            }))
+            .children((pins && !pinned).then(|| {
+                item("pin", "Pin", false, |this, sk, _, cx| {
+                    this.chat.update(cx, |chat, cx| chat.pin(&sk, true, cx))
+                })
+            }))
+            .children((pins && pinned).then(|| {
+                item("unpin", "Unpin", false, |this, sk, _, cx| {
+                    this.chat.update(cx, |chat, cx| chat.pin(&sk, false, cx))
+                })
+            }))
+            .children(edits.then(|| {
+                item("edit", "Edit", false, |this, sk, window, cx| {
+                    this.composer
+                        .update(cx, |composer, cx| composer.edit(sk, window, cx))
+                })
+            }))
+            .children((deletes && !deleting).then(|| {
+                entry("delete", "Delete…", true).on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(menu) = &mut this.menu {
+                        menu.kind = MenuKind::Actions { deleting: true };
+                    }
+                    cx.notify();
+                }))
+            }))
+            .children((deletes && deleting).then(|| {
+                item(
+                    "delete-yes",
+                    "Delete it for everyone",
+                    true,
+                    |this, sk, _, cx| this.chat.update(cx, |chat, cx| chat.delete(&sk, cx)),
+                )
+            }));
+        Some(actions.into_any_element())
     }
 }
 
-fn day(label: SharedString) -> AnyElement {
-    let line = || div().flex_1().h(px(1.)).bg(color(theme::BORDER));
+fn rule(label: SharedString, edge: u32, text: u32) -> AnyElement {
+    let line = || div().flex_1().h(px(1.)).bg(color(edge));
     div()
         .w_full()
         .px_5()
@@ -285,7 +717,7 @@ fn day(label: SharedString) -> AnyElement {
         .items_center()
         .gap_3()
         .text_size(px(12.))
-        .text_color(color(theme::MUTED))
+        .text_color(color(text))
         .child(line())
         .child(label)
         .child(line())
@@ -295,17 +727,18 @@ fn day(label: SharedString) -> AnyElement {
 impl Render for ConversationView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let store = &self.chat.read(cx).store;
-        let note = match (store.active(), store.is_loading(), self.rows.is_empty()) {
+        let loading = match self.side {
+            Side::Channel => store.is_loading(),
+            Side::Thread => false,
+        };
+        let note = match (store.active(), loading, self.rows.is_empty()) {
             (None, ..) => Some("Choose a conversation."),
             (_, true, _) => Some("Loading…"),
             (_, false, true) => Some("No messages yet."),
             _ => None,
         };
-        let archived = store
-            .active()
-            .and_then(|id| store.channel(id))
-            .is_some_and(|c| c.archived);
-        let composer = self.composer.clone();
+        let open = store.active().and_then(|id| store.channel(id));
+        let writable = open.is_some_and(|c| !c.archived);
         let messages = match note {
             Some(note) => div()
                 .size_full()
@@ -323,6 +756,12 @@ impl Render for ConversationView {
             .size_full()
             .flex()
             .flex_col()
+            .capture_action(cx.listener(|this, _: &Escape, _, cx| {
+                if this.menu.take().is_some() {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .children(self.header(cx))
             .child(
                 div()
@@ -332,40 +771,18 @@ impl Render for ConversationView {
                     .child(messages)
                     .children(note.is_none().then(|| Scrollbar::vertical(&self.list))),
             )
-            .children((store_open(&self.drafting) && !archived).then(|| {
-                div()
-                    .flex_none()
-                    .px_5()
-                    .pb_4()
-                    .pt_1()
-                    .child(
-                        div()
-                            .id("composer")
-                            .px_3()
-                            .py_2()
-                            .rounded_lg()
-                            .border_1()
-                            .border_color(color(if self.too_long {
-                                theme::DANGER
-                            } else {
-                                theme::BORDER
-                            }))
-                            .bg(color(theme::RAISED))
-                            .on_click(move |_, window, cx| {
-                                composer.update(cx, |state, cx| state.focus(window, cx));
-                            })
-                            .child(Textarea::new(&self.composer)),
-                    )
-                    .children(self.too_long.then(|| {
-                        div()
-                            .text_sm()
-                            .text_color(color(theme::DANGER))
-                            .child("This message is too long to send.")
-                    }))
-            }))
+            .children(self.below(cx))
+            .children(match writable {
+                true => Some(self.composer.clone().into_any_element()),
+                false => open.map(|_| {
+                    div()
+                        .p_4()
+                        .text_sm()
+                        .text_color(color(theme::MUTED))
+                        .child("This channel is archived: you can read it, not write in it.")
+                        .into_any_element()
+                }),
+            })
+            .children(self.menu(cx))
     }
-}
-
-fn store_open(drafting: &Option<String>) -> bool {
-    drafting.is_some()
 }

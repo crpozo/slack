@@ -3,10 +3,14 @@
 //!   cargo run -p slack-core --example fake_server -- [port, 4310 by default]
 //!
 //! and the app with MINDFULTECH_SLACK_LOCAL=http://localhost:4310. It listens on
-//! 127.0.0.1 only. Commands, one per line:
+//! 127.0.0.1 only, and forgets everything when it ends. Commands, one per line:
 //!
 //!   msg <text>       someone else writes in the last conversation opened
 //!   burst <n>        n messages there, 50 ms apart
+//!   type             someone types there
+//!   reply <text>     someone answers in the first thread there is (#general's)
+//!   mention <text>   someone mentions you in a public channel that isn't open
+//!   dm <text>        someone writes you a direct message, in one that isn't open
 //!   drop             cuts every socket, without a close frame
 //!   down <seconds>   the same, and refuses new ones for that long
 //!   quit
@@ -14,12 +18,18 @@
 //! What it prints never includes a message or the token.
 
 use std::collections::HashMap;
-use std::io::BufRead;
+use std::io::{BufRead, Cursor};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use anyhow::ensure;
 use futures::{SinkExt, StreamExt};
+use image::{ImageFormat, Rgb, RgbImage};
+use reqwest::Url;
 use serde_json::{Value, json};
+use slack_core::api::{normalize_for_search, search_terms};
+use time::OffsetDateTime;
+use time::macros::format_description;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast::{self, error::RecvError};
@@ -34,6 +44,10 @@ const PAGE: usize = 50;
 const OLD: usize = 3 * PAGE;
 const MINUTE: i64 = 60_000;
 const DAY: i64 = 24 * 60 * MINUTE;
+/// Uploads are kept in memory.
+const MAX_FILE: u64 = 30 * 1024 * 1024;
+const JSON: &str = "application/json";
+const PDF_KEY: &str = "attachments/ch_general/presupuesto";
 
 /// The first one is who signs in, `ME`.
 const PEOPLE: [&str; 17] = [
@@ -116,20 +130,33 @@ struct Channel {
     kind: &'static str,
     /// The other person of a DM.
     peer: Option<usize>,
-    /// When the last of its first `OLD` messages was written.
-    base: i64,
-    last: i64,
+    created: i64,
+    last: Option<i64>,
+    /// The channel's own messages, oldest first.
+    messages: Vec<Value>,
+    /// The replies of all its threads, oldest first.
+    replies: Vec<Value>,
+    /// Per person, the last message they have read.
+    reads: Value,
+}
+
+#[derive(Clone)]
+struct File {
+    content_type: String,
+    bytes: Arc<Vec<u8>>,
 }
 
 struct World {
-    started: i64,
+    port: u16,
     channels: Vec<Channel>,
-    /// Everything written since the start, oldest first.
-    written: Vec<Value>,
-    /// Per channel, the last message the signed-in person has read.
-    reads: HashMap<String, String>,
+    /// What storage has, by key.
+    files: HashMap<String, File>,
+    /// Uploads allowed, and the size each was signed for.
+    uploads: HashMap<String, u64>,
     /// The conversation whose history was asked for last.
     open: String,
+    /// So that not everything is written by the same person.
+    turn: usize,
     down_until: Option<Instant>,
     sockets: usize,
     push: broadcast::Sender<Push>,
@@ -144,9 +171,9 @@ async fn main() -> anyhow::Result<()> {
         None => 4310,
     };
     let listener = TcpListener::bind(("127.0.0.1", port)).await?;
+    let world: Shared = Arc::new(Mutex::new(World::new(port)));
     println!("fake server on http://localhost:{port}");
 
-    let world: Shared = Arc::new(Mutex::new(World::new()));
     let mut commands = stdin_lines();
     loop {
         tokio::select! {
@@ -193,9 +220,16 @@ fn obey(line: &str, world: &Shared) -> bool {
     let (command, rest) = line.split_once(' ').unwrap_or((line, ""));
     match command {
         "" => {}
-        "msg" => {
-            println!("msg");
-            lock(world).someone_writes(rest);
+        "msg" | "reply" | "type" | "mention" | "dm" => {
+            println!("{command}");
+            let mut world = lock(world);
+            match command {
+                "msg" => world.someone_writes(rest),
+                "reply" => world.someone_replies(rest),
+                "type" => world.someone_types(),
+                "mention" => world.someone_mentions(rest),
+                _ => world.someone_writes_to_me(rest),
+            }
         }
         "burst" => {
             let count: usize = rest.trim().parse().unwrap_or(10);
@@ -221,7 +255,7 @@ fn obey(line: &str, world: &Shared) -> bool {
             world.push(Push::Cut);
         }
         "quit" => return false,
-        _ => println!("unknown command: use msg, burst, drop, down or quit"),
+        _ => println!("unknown command: the list is at the top of fake_server.rs"),
     }
     true
 }
@@ -231,41 +265,181 @@ async fn answer(stream: TcpStream, port: u16, world: &Shared) -> anyhow::Result<
     let mut head = [0; 32];
     let read = stream.peek(&mut head).await?;
     let head = String::from_utf8_lossy(&head[..read]);
-    match head.split([' ', '?']).nth(1) {
-        Some("/ws") => {
-            let down_until = lock(world).down_until;
-            if down_until.is_some_and(|until| Instant::now() < until) {
-                println!("socket refused");
-                return respond(stream, "503 Service Unavailable", "{}").await;
-            }
-            serve(stream, world).await
+    if head.split([' ', '?']).nth(1) != Some("/ws") {
+        return http(stream, port, world).await;
+    }
+    let down_until = lock(world).down_until;
+    if down_until.is_some_and(|until| Instant::now() < until) {
+        println!("socket refused");
+        let request = read_request(stream).await?;
+        return respond(request.stream, "503 Service Unavailable", JSON, b"{}").await;
+    }
+    serve(stream, world).await
+}
+
+// --- HTTP ------------------------------------------------------------------------
+
+struct Request {
+    stream: TcpStream,
+    method: String,
+    /// Path and query, as they came.
+    target: String,
+    content_type: String,
+    length: u64,
+    /// What of the body has already been read.
+    body: Vec<u8>,
+}
+
+async fn read_request(mut stream: TcpStream) -> anyhow::Result<Request> {
+    let mut head = Vec::new();
+    let end = loop {
+        if let Some(at) = head.windows(4).position(|four| four == b"\r\n\r\n") {
+            break at + 4;
         }
-        Some("/config.json") => {
-            println!("config.json");
+        ensure!(head.len() < 64 * 1024, "the request's head is too long");
+        ensure!(stream.read_buf(&mut head).await? > 0, "cut");
+    };
+    let body = head.split_off(end);
+    let head = String::from_utf8_lossy(&head);
+    let mut lines = head.lines();
+    let mut first = lines.next().unwrap_or_default().split(' ');
+    let mut request = Request {
+        stream,
+        method: first.next().unwrap_or_default().to_owned(),
+        target: first.next().unwrap_or_default().to_owned(),
+        content_type: String::new(),
+        length: 0,
+        body,
+    };
+    for (name, value) in lines.filter_map(|line| line.split_once(':')) {
+        match name.to_ascii_lowercase().as_str() {
+            "content-type" => request.content_type = value.trim().to_owned(),
+            "content-length" => request.length = value.trim().parse()?,
+            _ => {}
+        }
+    }
+    Ok(request)
+}
+
+async fn http(stream: TcpStream, port: u16, world: &Shared) -> anyhow::Result<()> {
+    let request = read_request(stream).await?;
+    let path = request.target.split('?').next().unwrap_or_default();
+    let parts: Vec<String> = path.split('/').skip(1).map(decode).collect();
+    let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+    println!("{} /{}", request.method, parts.first().unwrap_or(&""));
+    match (request.method.as_str(), parts.as_slice()) {
+        ("GET", ["config.json"]) => {
             let config = json!({
                 "wsUrl": format!("ws://127.0.0.1:{port}/ws"),
                 "userPoolId": "us-east-1_LOCAL",
                 "userPoolClientId": "local",
+                "tasksUrl": format!("http://127.0.0.1:{port}/api"),
             });
-            respond(stream, "200 OK", &config.to_string()).await
+            respond_json(request.stream, &config).await
         }
-        _ => respond(stream, "404 Not Found", "{}").await,
+        ("PUT", ["files", key @ ..]) => {
+            let key = key.join("/");
+            upload(request, key, world).await
+        }
+        ("GET", ["files", key @ ..]) => {
+            let file = lock(world).files.get(&key.join("/")).cloned();
+            match file {
+                Some(file) => {
+                    respond(request.stream, "200 OK", &file.content_type, &file.bytes).await
+                }
+                None => not_found(request.stream).await,
+            }
+        }
+        ("GET", ["api", "search"]) => {
+            let url = Url::parse(&format!("http://localhost{}", request.target))?;
+            let query = url.query_pairs().find(|(name, _)| name == "q");
+            let query = query.map_or_else(String::new, |(_, value)| value.into_owned());
+            let found = lock(world).search(&query);
+            respond_json(request.stream, &found).await
+        }
+        ("DELETE", ["api", "messages", channel_id, sk]) => {
+            let deleted = lock(world).delete(channel_id, sk);
+            if deleted {
+                respond(request.stream, "204 No Content", JSON, b"").await
+            } else {
+                not_found(request.stream).await
+            }
+        }
+        _ => not_found(request.stream).await,
     }
 }
 
-async fn respond(mut stream: TcpStream, status: &str, body: &str) -> anyhow::Result<()> {
-    // Hanging up with the request unread would reset the connection.
-    let mut request = [0; 8192];
-    let _ = stream.read(&mut request).await?;
+async fn upload(mut request: Request, key: String, world: &Shared) -> anyhow::Result<()> {
+    let signed = lock(world).uploads.get(&key).copied();
+    if signed != Some(request.length) {
+        return respond(request.stream, "403 Forbidden", JSON, b"{}").await;
+    }
+    if request.length > MAX_FILE {
+        return respond(request.stream, "413 Content Too Large", JSON, b"{}").await;
+    }
+    let rest = request.length.saturating_sub(request.body.len() as u64);
+    let mut stream = request.stream;
+    (&mut stream)
+        .take(rest)
+        .read_to_end(&mut request.body)
+        .await?;
+    ensure!(request.body.len() as u64 == request.length, "cut");
+    let file = File {
+        content_type: request.content_type,
+        bytes: Arc::new(request.body),
+    };
+    {
+        let mut world = lock(world);
+        world.uploads.remove(&key);
+        world.files.insert(key, file);
+    }
+    respond(stream, "200 OK", JSON, b"").await
+}
+
+async fn respond_json(stream: TcpStream, body: &Value) -> anyhow::Result<()> {
+    respond(stream, "200 OK", JSON, body.to_string().as_bytes()).await
+}
+
+async fn not_found(stream: TcpStream) -> anyhow::Result<()> {
+    let body = br#"{"message":"The fake server doesn't have that."}"#;
+    respond(stream, "404 Not Found", JSON, body).await
+}
+
+async fn respond(
+    mut stream: TcpStream,
+    status: &str,
+    content_type: &str,
+    body: &[u8],
+) -> anyhow::Result<()> {
     let length = body.len();
-    let response = format!(
-        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {length}\r\n\
-         connection: close\r\n\r\n{body}"
+    let head = format!(
+        "HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\ncontent-length: {length}\r\n\
+         connection: close\r\n\r\n"
     );
-    stream.write_all(response.as_bytes()).await?;
+    stream.write_all(head.as_bytes()).await?;
+    stream.write_all(body).await?;
     stream.shutdown().await?;
     Ok(())
 }
+
+/// Undoes percent-encoding.
+fn decode(text: &str) -> String {
+    let mut parts = text.split('%');
+    let mut bytes = parts.next().unwrap_or_default().as_bytes().to_vec();
+    for part in parts {
+        let byte = part.get(..2).map(|hex| u8::from_str_radix(hex, 16));
+        if let Some(Ok(byte)) = byte {
+            bytes.push(byte);
+            bytes.extend_from_slice(&part.as_bytes()[2..]);
+        } else {
+            bytes.push(b'%');
+            bytes.extend_from_slice(part.as_bytes());
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+// --- WebSocket ---------------------------------------------------------------------
 
 async fn serve(stream: TcpStream, world: &Shared) -> anyhow::Result<()> {
     stream.set_nodelay(true)?;
@@ -341,8 +515,115 @@ fn message(channel_id: &str, id: &str, author: usize, at: i64, text: &str) -> Va
     })
 }
 
+/// Makes `message` a reply in the thread of `parent`: its message id and sort key.
+fn hang_from(message: &mut Value, parent_id: &str, parent_sk: &str) {
+    let sk = format!("thread#{parent_sk}#{}", text_of(message, "sk"));
+    message["sk"] = sk.into();
+    message["parentId"] = parent_id.into();
+    message["parentSk"] = parent_sk.into();
+}
+
+/// What an answer to `original` carries of it.
+fn snapshot(original: &Value) -> Value {
+    let flat: Vec<&str> = text_of(original, "text").split_whitespace().collect();
+    let preview: String = if original["isSecret"] == true {
+        "🔒 Secret".into()
+    } else {
+        flat.join(" ").chars().take(140).collect()
+    };
+    json!({
+        "messageId": original["messageId"],
+        "sk": original["sk"],
+        "userId": original["userId"],
+        "preview": preview,
+        "hasAttachments": original["attachments"].as_array().is_some_and(|all| !all.is_empty()),
+    })
+}
+
+/// An event about a message, with what any of them says.
+fn event_of(kind: &str, message: &Value) -> Value {
+    json!({
+        "type": kind,
+        "channelId": message["channelId"],
+        "sk": message["sk"],
+        "messageId": message["messageId"],
+    })
+}
+
+fn error(code: &str, request_id: &Value) -> Vec<Value> {
+    vec![json!({ "type": "error", "code": code, "requestId": request_id })]
+}
+
+impl Channel {
+    fn find(&mut self, sk: &str) -> Option<&mut Value> {
+        let mut all = self.messages.iter_mut().chain(self.replies.iter_mut());
+        all.find(|message| text_of(message, "sk") == sk)
+    }
+
+    /// Counts a thread's replies again, notes it in its first message and says so.
+    fn recount(&mut self, parent_sk: &str) -> Option<Value> {
+        let mut people: Vec<Value> = Vec::new();
+        let mut count = 0_u64;
+        let mut last = Value::Null;
+        for reply in &self.replies {
+            if text_of(reply, "parentSk") == parent_sk {
+                count += 1;
+                last = reply["createdAt"].clone();
+                people.retain(|person| *person != reply["userId"]);
+                people.push(reply["userId"].clone());
+            }
+        }
+        let people = people.split_off(people.len().saturating_sub(5));
+        let parent = self.find(parent_sk)?;
+        let mut event = event_of("message.thread_updated", parent);
+        for changed in [parent, &mut event] {
+            changed["replyCount"] = count.into();
+            changed["replyUserIds"] = people.clone().into();
+            changed["lastReplyAt"] = last.clone();
+        }
+        Some(event)
+    }
+
+    fn unread(&self) -> usize {
+        let me = user_id(ME);
+        let read = text_of(&self.reads[&me], "sk");
+        let unread = self
+            .messages
+            .iter()
+            .rev()
+            .take_while(|message| text_of(message, "sk") > read)
+            .filter(|message| text_of(message, "userId") != me);
+        // The server stops counting there too.
+        unread.count().min(100)
+    }
+
+    fn row(&self) -> Value {
+        let mut row = json!({
+            "channelId": self.id,
+            "name": self.name,
+            "type": self.kind,
+            "createdBy": user_id(1),
+            "createdAt": self.created,
+            "archived": self.name == CHANNELS[CHANNELS.len() - 1],
+            "reads": self.reads,
+        });
+        if let Some(last) = self.last {
+            row["lastMessageAt"] = last.into();
+        }
+        if let Some(peer) = self.peer {
+            row["members"] = json!([user_id(ME), user_id(peer)]);
+        } else {
+            row["topic"] = "Todo lo del proyecto, aquí".into();
+            if self.kind == "private" {
+                row["members"] = (0..PEOPLE.len()).map(user_id).collect();
+            }
+        }
+        row
+    }
+}
+
 impl World {
-    fn new() -> Self {
+    fn new(port: u16) -> Self {
         let started = now();
         let channels = CHANNELS.iter().enumerate().map(|(c, name)| Channel {
             id: if c == 0 {
@@ -353,32 +634,46 @@ impl World {
             name: (*name).into(),
             kind: if c % 3 == 1 { "private" } else { "public" },
             peer: None,
-            base: 0,
-            last: 0,
+            created: started - 90 * DAY + c as i64,
+            last: None,
+            messages: Vec::new(),
+            replies: Vec::new(),
+            reads: json!({}),
         });
-        // `ME` has the lowest id, and a DM's id has its two people in order.
-        let dms = (1..PEOPLE.len()).map(|peer| {
-            let id = format!("dm_{}_{}", user_id(ME), user_id(peer));
-            Channel {
-                name: id.clone(),
-                id,
-                kind: "dm",
-                peer: Some(peer),
-                base: 0,
-                last: 0,
-            }
-        });
+        // The last two have no DM yet: opening one creates it.
+        let dms = (1..PEOPLE.len() - 2).map(|peer| new_dm(peer, started - 60 * DAY));
         let mut channels: Vec<Channel> = channels.chain(dms).collect();
+
+        let mut files = HashMap::new();
+        files.insert(PDF_KEY.to_owned(), pdf());
         for (c, channel) in channels.iter_mut().enumerate() {
-            channel.base = started - (4 + 55 * c as i64) * MINUTE;
-            channel.last = channel.base;
+            let base = started - (4 + 55 * c as i64) * MINUTE;
+            channel.last = Some(base);
+            let messages = (0..OLD).map(|n| old_message(channel, c, n, base, started));
+            channel.messages = messages.collect();
+            // What each person has read: everything, or all but the last few.
+            let mut read = |person: usize, unread: usize| {
+                let last = &channel.messages[OLD - 1 - unread];
+                channel.reads[user_id(person)] =
+                    json!({ "sk": last["sk"], "at": last["createdAt"] });
+            };
+            read(ME, first_unread(c));
+            match channel.peer {
+                Some(peer) => read(peer, peer % 3),
+                None => {
+                    read(1, 0);
+                    read(2, 4);
+                }
+            }
         }
+        fill_general(&mut channels[0], &mut files);
         Self {
-            started,
+            port,
             channels,
-            written: Vec::new(),
-            reads: HashMap::new(),
+            files,
+            uploads: HashMap::new(),
             open: "ch_general".into(),
+            turn: 0,
             down_until: None,
             sockets: 0,
             push: broadcast::channel(1024).0,
@@ -394,102 +689,52 @@ impl World {
         self.push(Push::Event(event.to_string()));
     }
 
+    fn channel(&mut self, channel_id: &str) -> Option<&mut Channel> {
+        self.channels.iter_mut().find(|it| it.id == channel_id)
+    }
+
+    fn find(&mut self, channel_id: &str, sk: &str) -> Option<&mut Value> {
+        self.channel(channel_id)?.find(sk)
+    }
+
     /// The events for whoever sent `frame`; the ones for everybody are pushed.
     fn reply(&mut self, frame: &str) -> Vec<Value> {
         let Ok(frame) = serde_json::from_str::<Value>(frame) else {
             return Vec::new();
         };
         let channel_id = text_of(&frame, "channelId");
-        match (text_of(&frame, "action"), text_of(&frame, "op")) {
+        let op = text_of(&frame, "op");
+        match (text_of(&frame, "action"), op) {
             ("channel", "list") => vec![self.channel_list()],
+            ("channel", "dm") => self.open_dm(&frame),
             ("user", "list") => vec![user_list(), self.user_prefs()],
-            ("history", _) if frame["thread"].is_null() => {
-                self.open = channel_id.into();
-                vec![self.history(channel_id, frame["cursor"].as_str())]
+            ("history", _) => {
+                if frame["thread"].is_null() {
+                    self.open = channel_id.into();
+                }
+                vec![self.history(channel_id, &frame)]
             }
             ("message", _) => {
-                let client_id = Some(text_of(&frame, "clientId"));
-                self.write(channel_id, ME, text_of(&frame, "text"), client_id);
+                self.write(channel_id, ME, &frame);
                 Vec::new()
             }
             ("read", _) => {
-                let sk = text_of(&frame, "sk");
-                self.reads.insert(channel_id.into(), sk.into());
-                self.push_event(json!({
-                    "type": "channel.read",
-                    "channelId": channel_id,
-                    "userId": user_id(ME),
-                    "sk": sk,
-                    "at": now(),
-                }));
+                self.read(channel_id, text_of(&frame, "sk"));
                 Vec::new()
             }
+            ("react" | "edit" | "pin", _) => self.change(channel_id, &frame),
+            ("presign", _) => self.presign(channel_id, &frame),
             ("ping", _) if frame["probe"] == true => vec![json!({ "type": "pong" })],
+            // `typing` too: nobody else is here to see it.
             _ => Vec::new(),
         }
     }
 
     fn channel_list(&self) -> Value {
-        let channels: Vec<Value> = self
-            .channels
-            .iter()
-            .enumerate()
-            .map(|(c, channel)| self.channel_row(c, channel))
-            .collect();
-        let unread: HashMap<&str, usize> = self
-            .channels
-            .iter()
-            .enumerate()
-            .map(|(c, channel)| (channel.id.as_str(), self.unread(c, channel)))
-            .collect();
+        let channels: Vec<Value> = self.channels.iter().map(Channel::row).collect();
+        let unread = self.channels.iter().map(|it| (it.id.as_str(), it.unread()));
+        let unread: HashMap<&str, usize> = unread.collect();
         json!({ "type": "channel.list", "channels": channels, "unread": unread })
-    }
-
-    fn channel_row(&self, c: usize, channel: &Channel) -> Value {
-        // What each person has read: everything, or all but the last few.
-        let mark = |n: usize| {
-            let read = old_message(channel, c, n, self.started);
-            json!({ "sk": read["sk"], "at": read["createdAt"] })
-        };
-        let mine = match self.reads.get(&channel.id) {
-            Some(sk) => json!({ "sk": sk, "at": now() }),
-            None => mark(OLD - 1 - first_unread(c)),
-        };
-        let mut reads = json!({ user_id(ME): mine });
-        let mut row = json!({
-            "channelId": channel.id,
-            "name": channel.name,
-            "type": channel.kind,
-            "createdBy": user_id(1),
-            "createdAt": self.started - 90 * DAY + c as i64,
-            "lastMessageAt": channel.last,
-            "archived": c == CHANNELS.len() - 1,
-        });
-        if let Some(peer) = channel.peer {
-            reads[user_id(peer)] = mark(OLD - 1 - peer % 3);
-            row["members"] = json!([user_id(ME), user_id(peer)]);
-        } else {
-            reads[user_id(1)] = mark(OLD - 1);
-            reads[user_id(2)] = mark(OLD - 5);
-            row["topic"] = "Todo lo del proyecto, aquí".into();
-            if channel.kind == "private" {
-                row["members"] = (0..PEOPLE.len()).map(user_id).collect();
-            }
-        }
-        row["reads"] = reads;
-        row
-    }
-
-    fn unread(&self, c: usize, channel: &Channel) -> usize {
-        let read = self.reads.get(&channel.id);
-        let from_others = |message: &&Value| {
-            text_of(message, "channelId") == channel.id
-                && text_of(message, "userId") != user_id(ME)
-                && read.is_none_or(|read| text_of(message, "sk") > read.as_str())
-        };
-        let old = if read.is_none() { first_unread(c) } else { 0 };
-        // The server stops counting there too.
-        (old + self.written.iter().filter(from_others).count()).min(100)
     }
 
     fn user_prefs(&self) -> Value {
@@ -497,73 +742,434 @@ impl World {
         json!({ "type": "user.prefs", "pinned": [pinned], "channelOrder": [] })
     }
 
-    /// `cursor`: how many messages there are before the page asked for last.
-    fn history(&self, channel_id: &str, cursor: Option<&str>) -> Value {
-        let mut all: Vec<Value> = Vec::new();
-        if let Some(c) = self.position(channel_id) {
-            let channel = &self.channels[c];
-            all.extend((0..OLD).map(|n| old_message(channel, c, n, self.started)));
-            let written = self.written.iter().cloned();
-            all.extend(written.filter(|message| text_of(message, "channelId") == channel_id));
+    fn open_dm(&mut self, frame: &Value) -> Vec<Value> {
+        let wanted = text_of(frame, "withUserId");
+        let Some(peer) = (0..PEOPLE.len()).find(|person| user_id(*person) == wanted) else {
+            return error("USER_NOT_FOUND", &frame["requestId"]);
+        };
+        let dm = new_dm(peer, now());
+        let id = dm.id.clone();
+        if self.channel(&id).is_none() {
+            self.channels.push(dm);
         }
-        let end: Option<usize> = cursor.and_then(|cursor| cursor.parse().ok());
-        let end = end.unwrap_or(all.len()).min(all.len());
-        let start = end.saturating_sub(PAGE);
-        json!({
-            "type": "history.page",
-            "channelId": channel_id,
-            "items": all[start..end],
-            "nextCursor": (start > 0).then(|| start.to_string()),
-        })
+        vec![
+            self.channel_list(),
+            json!({
+                "type": "channel.dm_opened",
+                "channelId": id,
+                "requestId": frame["requestId"],
+            }),
+        ]
     }
 
-    fn position(&self, channel_id: &str) -> Option<usize> {
-        self.channels
-            .iter()
-            .position(|channel| channel.id == channel_id)
+    /// A page of a channel's messages, read backwards, or of a thread's replies, read
+    /// forwards. The cursor is the sort key of the last one read.
+    fn history(&self, channel_id: &str, frame: &Value) -> Value {
+        let cursor = frame["cursor"].as_str();
+        let thread = &frame["thread"];
+        let parent = thread["sk"].as_str();
+        let channel = self.channels.iter().find(|it| it.id == channel_id);
+        let all = channel.map(|it| match parent {
+            Some(_) => &it.replies,
+            None => &it.messages,
+        });
+        let mut page: Vec<&Value> = all
+            .into_iter()
+            .flatten()
+            .filter(|it| it["parentSk"].as_str() == parent)
+            .filter(|it| {
+                let sk = text_of(it, "sk");
+                cursor.is_none_or(|cursor| {
+                    if parent.is_some() {
+                        sk > cursor
+                    } else {
+                        sk < cursor
+                    }
+                })
+            })
+            .collect();
+        let left = page.len().saturating_sub(PAGE);
+        let last_read = if parent.is_some() {
+            page.truncate(PAGE);
+            page.last()
+        } else {
+            page.drain(..left);
+            page.first()
+        };
+        let next = last_read.filter(|_| left > 0).map(|it| &it["sk"]);
+        let items: Vec<Value> = page.iter().map(|it| self.signed(it)).collect();
+        let mut event = json!({
+            "type": "history.page",
+            "channelId": channel_id,
+            "items": items,
+            "nextCursor": next,
+        });
+        if parent.is_some() {
+            event["thread"] = thread.clone();
+        }
+        event
+    }
+
+    fn read(&mut self, channel_id: &str, sk: &str) {
+        let me = user_id(ME);
+        let Some(channel) = self.channel(channel_id) else {
+            return;
+        };
+        if text_of(&channel.reads[&me], "sk") >= sk {
+            return;
+        }
+        let at = now();
+        channel.reads[&me] = json!({ "sk": sk, "at": at });
+        self.push_event(json!({
+            "type": "channel.read",
+            "channelId": channel_id,
+            "userId": me,
+            "sk": sk,
+            "at": at,
+        }));
+    }
+
+    /// `react`, `edit` and `pin`.
+    fn change(&mut self, channel_id: &str, frame: &Value) -> Vec<Value> {
+        let me = user_id(ME);
+        let Some(message) = self.find(channel_id, text_of(frame, "sk")) else {
+            return error("MESSAGE_NOT_FOUND", &Value::Null);
+        };
+        let event = match text_of(frame, "action") {
+            "react" => {
+                let emoji = text_of(frame, "emoji");
+                let people = message["reactions"][emoji].as_array();
+                let mut people = people.cloned().unwrap_or_default();
+                people.retain(|person| person.as_str() != Some(me.as_str()));
+                if text_of(frame, "op") == "add" {
+                    people.push(me.into());
+                }
+                let nobody = people.is_empty();
+                message["reactions"][emoji] = people.into();
+                if nobody && let Some(all) = message["reactions"].as_object_mut() {
+                    all.remove(emoji);
+                }
+                let mut event = event_of("message.reaction", message);
+                event["reactions"] = message["reactions"].clone();
+                event
+            }
+            "edit" => {
+                if text_of(message, "userId") != me {
+                    return error("FORBIDDEN", &Value::Null);
+                }
+                let mut event = event_of("message.updated", message);
+                for changed in [message, &mut event] {
+                    changed["text"] = frame["text"].clone();
+                    changed["isEdited"] = true.into();
+                    changed["editedAt"] = now().into();
+                }
+                event
+            }
+            _ => {
+                let mut event = event_of("message.pinned", message);
+                if frame["pinned"] == true {
+                    for changed in [message, &mut event] {
+                        changed["pinnedAt"] = now().into();
+                        changed["pinnedBy"] = me.clone().into();
+                    }
+                } else if let Some(fields) = message.as_object_mut() {
+                    fields.remove("pinnedAt");
+                    fields.remove("pinnedBy");
+                }
+                let messages = self.channel(channel_id).map(|it| &it.messages);
+                let pinned = messages.into_iter().flatten();
+                let pinned = pinned.filter(|it| !it["pinnedAt"].is_null());
+                event["pinCount"] = pinned.count().into();
+                event
+            }
+        };
+        self.push_event(event);
+        Vec::new()
+    }
+
+    fn presign(&mut self, channel_id: &str, frame: &Value) -> Vec<Value> {
+        let key = if text_of(frame, "op") == "put" {
+            let key = format!("attachments/{channel_id}/{}", Ulid::new());
+            let size = frame["size"].as_u64().unwrap_or(0);
+            self.uploads.insert(key.clone(), size);
+            key
+        } else {
+            let key = text_of(frame, "key").to_owned();
+            if !self.files.contains_key(&key) {
+                return error("FILE_NOT_FOUND", &frame["requestId"]);
+            }
+            key
+        };
+        vec![json!({
+            "type": "presign.result",
+            "url": self.url(&key),
+            "key": key,
+            "requestId": frame["requestId"],
+        })]
+    }
+
+    /// Dated like S3's, though nothing here is signed or expires.
+    fn url(&self, key: &str) -> String {
+        let port = self.port;
+        let format = format_description!("[year][month][day]T[hour][minute][second]Z");
+        let date = OffsetDateTime::now_utc().format(format).unwrap();
+        format!("http://127.0.0.1:{port}/files/{key}?X-Amz-Date={date}&X-Amz-Expires=10800")
+    }
+
+    /// A message as it goes out: with the URLs of its files.
+    fn signed(&self, message: &Value) -> Value {
+        let mut message = message.clone();
+        for file in message["attachments"].as_array_mut().into_iter().flatten() {
+            for (key, url) in [("key", "url"), ("thumbKey", "thumbUrl")] {
+                let signed = file[key].as_str().map(|key| self.url(key));
+                if let Some(signed) = signed {
+                    file[url] = signed.into();
+                }
+            }
+        }
+        message
     }
 
     /// Someone who isn't the signed-in person: the other one, in a DM.
-    fn someone_writes(&mut self, text: &str) {
-        let peer = self
-            .position(&self.open)
-            .and_then(|c| self.channels[c].peer);
-        let author = peer.unwrap_or(1 + self.written.len() / 3 % (PEOPLE.len() - 1));
-        let channel_id = self.open.clone();
-        self.write(&channel_id, author, text, None);
+    fn someone(&mut self, channel_id: &str) -> usize {
+        self.turn += 1;
+        let other = 1 + self.turn / 3 % (PEOPLE.len() - 1);
+        let peer = self.channel(channel_id).and_then(|it| it.peer);
+        peer.unwrap_or(other)
     }
 
-    fn write(&mut self, channel_id: &str, author: usize, text: &str, client_id: Option<&str>) {
-        // A retry of a message it already has: said again, not written again.
-        let sent = client_id.and_then(|client_id| {
-            let mut written = self.written.iter();
-            written.find(|message| text_of(message, "clientId") == client_id)
-        });
-        let message = match sent {
-            Some(message) => message.clone(),
-            None => {
-                let id = Ulid::new().to_string();
-                let at = now();
-                let mut message = message(channel_id, &id, author, at, text);
-                message["clientId"] = client_id.unwrap_or(&id).into();
-                if let Some(c) = self.position(channel_id) {
-                    self.channels[c].last = at;
-                }
-                self.written.push(message.clone());
-                message
-            }
+    fn someone_writes(&mut self, text: &str) {
+        let channel_id = self.open.clone();
+        let author = self.someone(&channel_id);
+        self.write(&channel_id, author, &json!({ "text": text }));
+    }
+
+    /// In the first thread there is.
+    fn someone_replies(&mut self, text: &str) {
+        let mut all = self.channels.iter().flat_map(|it| &it.messages);
+        let Some(parent) = all.find(|it| it["replyCount"].as_u64() > Some(0)) else {
+            return;
         };
+        let channel_id = text_of(parent, "channelId").to_owned();
+        let thread = json!({ "messageId": parent["messageId"], "sk": parent["sk"] });
+        let author = self.someone(&channel_id);
+        self.write(
+            &channel_id,
+            author,
+            &json!({ "text": text, "thread": thread }),
+        );
+    }
+
+    fn someone_types(&mut self) {
+        let channel_id = self.open.clone();
+        let author = self.someone(&channel_id);
+        self.push_event(json!({
+            "type": "user.typing",
+            "channelId": channel_id,
+            "userId": user_id(author),
+        }));
+    }
+
+    /// In a public channel that isn't open.
+    fn someone_mentions(&mut self, text: &str) {
+        let mut others = self.channels.iter().skip(1);
+        let other = others.find(|it| it.kind == "public" && it.id != self.open);
+        let Some(channel_id) = other.map(|it| it.id.clone()) else {
+            return;
+        };
+        let author = self.someone(&channel_id);
+        let text = format!("@{} {text}", PEOPLE[ME]);
+        self.write(&channel_id, author, &json!({ "text": text }));
+    }
+
+    /// In a direct message that isn't open.
+    fn someone_writes_to_me(&mut self, text: &str) {
+        let mut dms = self.channels.iter().filter(|it| it.peer.is_some());
+        let dm = dms.find(|it| it.id != self.open).map(|it| it.id.clone());
+        if let Some(channel_id) = dm {
+            let author = self.someone(&channel_id);
+            self.write(&channel_id, author, &json!({ "text": text }));
+        }
+    }
+
+    /// `sent`: the `message` action, or the part of it that matters.
+    fn write(&mut self, channel_id: &str, author: usize, sent: &Value) {
+        let client_id = sent["clientId"].as_str();
+        let Some(channel) = self.channel(channel_id) else {
+            return;
+        };
+        let mut all = channel.messages.iter().chain(&channel.replies);
+        let known = all.find(|it| client_id.is_some() && it["clientId"].as_str() == client_id);
+        // A retry of a message it already has: said again, not written again.
+        if let Some(message) = known.cloned() {
+            return self.push_new(&message);
+        }
+
+        let id = Ulid::new().to_string();
+        let at = now();
+        let mut message = message(channel_id, &id, author, at, text_of(sent, "text"));
+        message["clientId"] = client_id.unwrap_or(&id).into();
+        if sent["attachments"].is_array() {
+            message["attachments"] = sent["attachments"].clone();
+        }
+        if sent["isSecret"] == true {
+            message["isSecret"] = true.into();
+            message["expiresAt"] = ((at + DAY) / 1000).into();
+        }
+        if let Some(original) = channel.find(text_of(&sent["replyTo"], "sk")) {
+            message["replyTo"] = snapshot(original);
+        }
+        channel.last = Some(at);
+        let parent = &sent["thread"];
+        let parent_sk = text_of(parent, "sk");
+        if parent.is_null() {
+            channel.messages.push(message.clone());
+        } else {
+            hang_from(&mut message, text_of(parent, "messageId"), parent_sk);
+            channel.replies.push(message.clone());
+        }
+        // `None` too when it isn't a reply: no message has an empty sort key.
+        let counted = channel.recount(parent_sk);
+        self.push_new(&message);
+        if let Some(event) = counted {
+            self.push_event(event);
+        }
+    }
+
+    fn push_new(&self, message: &Value) {
         self.push_event(json!({
             "type": "message.new",
             "clientId": message["clientId"],
-            "message": message,
+            "message": self.signed(message),
         }));
+    }
+
+    /// `false`: there is no such message.
+    fn delete(&mut self, channel_id: &str, sk: &str) -> bool {
+        let Some(channel) = self.channel(channel_id) else {
+            return false;
+        };
+        let Some(message) = channel.find(sk) else {
+            return false;
+        };
+        if message["replyCount"].as_u64() > Some(0) {
+            // It stays, empty, so that its thread can be reached.
+            let mut event = event_of("message.updated", message);
+            for changed in [&mut *message, &mut event] {
+                changed["text"] = "".into();
+                changed["deletedAt"] = now().into();
+            }
+            message["attachments"] = json!([]);
+            message["reactions"] = json!({});
+            self.push_event(event);
+            return true;
+        }
+        let mut event = event_of("message.deleted", message);
+        let parent_sk = message["parentSk"].as_str().map(str::to_owned);
+        channel.messages.retain(|it| text_of(it, "sk") != sk);
+        channel.replies.retain(|it| text_of(it, "sk") != sk);
+        let mut counted = None;
+        if let Some(parent_sk) = parent_sk {
+            counted = channel.recount(&parent_sk);
+            event["parentSk"] = parent_sk.into();
+        }
+        self.push_event(event);
+        if let Some(event) = counted {
+            self.push_event(event);
+        }
+        true
+    }
+
+    /// The answer of `GET /search`: the newest 50 messages with every word.
+    fn search(&self, query: &str) -> Value {
+        let terms = search_terms(query);
+        let mut found: Vec<Value> = Vec::new();
+        if !terms.is_empty() {
+            let channels = self.channels.iter();
+            for message in channels.flat_map(|it| it.messages.iter().chain(&it.replies)) {
+                if let Some(snippet) = matching(message, &terms) {
+                    let mut result = json!({ "snippet": snippet });
+                    for field in ["channelId", "messageId", "sk", "userId", "createdAt"] {
+                        result[field] = message[field].clone();
+                    }
+                    if message["parentSk"].is_string() {
+                        result["parentSk"] = message["parentSk"].clone();
+                    }
+                    found.push(result);
+                }
+            }
+        }
+        found.sort_by_key(|result| -result["createdAt"].as_i64().unwrap_or(0));
+        let truncated = found.len() > PAGE;
+        found.truncate(PAGE);
+        json!({ "results": found, "terms": terms, "truncated": truncated })
     }
 }
 
-/// How many messages of the first ones wait in this channel.
+/// The part of a message where the words searched for are, if it has them all.
+fn matching(message: &Value, terms: &[String]) -> Option<Value> {
+    if message["isSecret"] == true || !message["deletedAt"].is_null() {
+        return None;
+    }
+    let mut text = text_of(message, "text").to_owned();
+    for file in message["attachments"].as_array().into_iter().flatten() {
+        text.push(' ');
+        text.push_str(text_of(file, "name"));
+    }
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let chars: Vec<char> = flat.chars().collect();
+    let mut words: Vec<(usize, usize, String)> = Vec::new();
+    let mut at = 0;
+    for run in chars.chunk_by(|a, b| a.is_alphanumeric() == b.is_alphanumeric()) {
+        let word = normalize_for_search(&run.iter().collect::<String>());
+        words.push((at, at + run.len(), word));
+        at += run.len();
+    }
+    let has = |term: &String| words.iter().any(|it| it.2.starts_with(term.as_str()));
+    if !terms.iter().all(has) {
+        return None;
+    }
+    words.retain(|it| terms.iter().any(|term| it.2.starts_with(term.as_str())));
+
+    // Some 160 characters around the first one.
+    let from = words.first().map_or(0, |it| it.0.saturating_sub(50));
+    let to = (from + 160).min(chars.len());
+    let before = if from > 0 { "…" } else { "" };
+    let after = if to < chars.len() { "…" } else { "" };
+    let shown: String = chars[from..to].iter().collect();
+    // Counted as JavaScript does: an emoji takes two or more.
+    let units = |end: usize| {
+        let shown = chars[from..end].iter().map(|c| c.len_utf16());
+        before.chars().count() + shown.sum::<usize>()
+    };
+    let inside = words.iter().filter(|it| it.1 <= to);
+    let highlights: Vec<[usize; 2]> = inside.map(|it| [units(it.0), units(it.1)]).collect();
+    Some(json!({ "text": format!("{before}{shown}{after}"), "highlights": highlights }))
+}
+
+fn new_dm(peer: usize, created: i64) -> Channel {
+    // `ME` has the lowest id, and a DM's id has its two people in order.
+    let id = format!("dm_{}_{}", user_id(ME), user_id(peer));
+    Channel {
+        name: id.clone(),
+        id,
+        kind: "dm",
+        peer: Some(peer),
+        created,
+        last: None,
+        messages: Vec::new(),
+        replies: Vec::new(),
+        reads: json!({}),
+    }
+}
+
+/// How many of the messages a channel starts with are still unread.
 fn first_unread(c: usize) -> usize {
-    if c % 4 == 1 { 3 } else { 0 }
+    match c {
+        1 => 5,
+        _ if c % 4 == 1 => 3,
+        _ => 0,
+    }
 }
 
 fn user_list() -> Value {
@@ -584,12 +1190,14 @@ fn user_list() -> Value {
     json!({ "type": "user.list", "users": users, "online": online })
 }
 
+// --- What there is at the start -------------------------------------------------------
+
 /// The `n`th of the messages a channel starts with, 0 the oldest. The last page
 /// has one of each kind.
-fn old_message(channel: &Channel, c: usize, n: usize, started: i64) -> Value {
+fn old_message(channel: &Channel, c: usize, n: usize, base: i64, started: i64) -> Value {
     let back = OLD - 1 - n;
     // 17 minutes apart: the three pages span a couple of days.
-    let at = channel.base - back as i64 * 17 * MINUTE;
+    let at = base - back as i64 * 17 * MINUTE;
     // Each person writes three in a row.
     let turn = n / 3;
     let author = match channel.peer {
@@ -614,16 +1222,9 @@ fn old_message(channel: &Channel, c: usize, n: usize, started: i64) -> Value {
             message["expiresAt"] = ((at + DAY) / 1000).into();
         }
         7 => {
-            let original = old_message(channel, c, n - 3, started);
-            let preview: String = text_of(&original, "text").chars().take(80).collect();
+            let original = old_message(channel, c, n - 3, base, started);
             message["text"] = "Sí, eso mismo quería decir yo.".into();
-            message["replyTo"] = json!({
-                "messageId": original["messageId"],
-                "sk": original["sk"],
-                "userId": original["userId"],
-                "preview": preview,
-                "hasAttachments": false,
-            });
+            message["replyTo"] = snapshot(&original);
         }
         9 => {
             message["text"] = "Quedamos a las 11:00 (antes decía a las 10:00).".into();
@@ -643,9 +1244,9 @@ fn old_message(channel: &Channel, c: usize, n: usize, started: i64) -> Value {
         }
         14 => {
             message["attachments"] = json!([{
-                "key": "invented",
+                "key": PDF_KEY,
                 "name": "Presupuesto del año 2027.pdf",
-                "size": 482_133,
+                "size": pdf().bytes.len(),
                 "contentType": "application/pdf",
             }]);
         }
@@ -653,6 +1254,119 @@ fn old_message(channel: &Channel, c: usize, n: usize, started: i64) -> Value {
         _ => {}
     }
     message
+}
+
+/// #general also has a thread, pictures and a voice message.
+fn fill_general(general: &mut Channel, files: &mut HashMap<String, File>) {
+    let parent = general.messages[OLD - 1 - 2].clone();
+    let (parent_id, parent_sk) = (text_of(&parent, "messageId"), text_of(&parent, "sk"));
+    let written = parent["createdAt"].as_i64().unwrap_or(0);
+    let replies = [
+        (3, "Yo creo que sí, pero déjame confirmarlo con el equipo."),
+        (4, "Confirmado ✅ lo tenemos para el miércoles."),
+        (ME, "¡Genial! ¿Incluye también la versión en español?"),
+        (3, "Sí, y con todas las tildes: á, é, í, ó, ú, ü y ñ."),
+        (6, "Perfecto. Lo apunto en el **plan de la semana**."),
+        (4, "Gracias 🙌"),
+    ];
+    for (n, (author, text)) in replies.into_iter().enumerate() {
+        let at = written + (n as i64 + 1) * 3 * MINUTE;
+        let id = format!("01KR{n:022}");
+        let mut reply = message(&general.id, &id, author, at, text);
+        hang_from(&mut reply, parent_id, parent_sk);
+        if n == 1 {
+            reply["reactions"] = json!({ "🎉": [user_id(ME), user_id(3)] });
+        }
+        general.replies.push(reply);
+    }
+    general.recount(parent_sk);
+
+    let mut add = |name: &str, content_type: &str, bytes: Vec<u8>| {
+        let key = format!("attachments/ch_general/inventado-{}", files.len());
+        let size = bytes.len();
+        let file = File {
+            content_type: content_type.to_owned(),
+            bytes: Arc::new(bytes),
+        };
+        files.insert(key.clone(), file);
+        json!({ "key": key, "name": name, "size": size, "contentType": content_type })
+    };
+    // Each picture has the size of what the list shows: its smaller copy.
+    let mut photo = |name: &str, size: (u32, u32), small: (u32, u32), tint: u8| {
+        let mut file = add(name, "image/png", picture(size, tint));
+        let copy = add(name, "image/png", picture(small, tint));
+        file["thumbKey"] = copy["key"].clone();
+        file["width"] = small.0.into();
+        file["height"] = small.1.into();
+        file
+    };
+    let wide = photo("Atardecer en la montaña.png", (1600, 900), (640, 360), 40);
+    let tall = photo("Señal.png", (900, 1400), (360, 560), 200);
+    let strip = photo("Panorámica.png", (1500, 500), (640, 213), 120);
+    let mut voice = add("Mensaje de voz.wav", "audio/wav", tone(6));
+    voice["durationMs"] = 6000.into();
+
+    let samples = [
+        (18, "Así quedó la portada, ¿qué os parece?", json!([wide])),
+        (20, "Dos opciones más:", json!([tall, strip])),
+        (22, "", json!([voice])),
+    ];
+    for (back, text, attachments) in samples {
+        let message = &mut general.messages[OLD - 1 - back];
+        message["text"] = text.into();
+        message["attachments"] = attachments;
+    }
+}
+
+/// A gradient with rings, so that a wrong scale or crop shows.
+fn picture((width, height): (u32, u32), tint: u8) -> Vec<u8> {
+    let image = RgbImage::from_fn(width, height, |x, y| {
+        let (u, v) = (x * 255 / width, y * 255 / height);
+        let (dx, dy) = (u.abs_diff(128), v.abs_diff(128));
+        let ring = (dx * dx + dy * dy) / 1200 % 2 * 24;
+        Rgb([u as u8, (v * 3 / 4 + ring) as u8, tint])
+    });
+    let mut png = Cursor::new(Vec::new());
+    image.write_to(&mut png, ImageFormat::Png).unwrap();
+    png.into_inner()
+}
+
+/// A WAV that goes up and down between two notes, a second each.
+fn tone(seconds: u32) -> Vec<u8> {
+    const RATE: u32 = 16_000;
+    let size = seconds * RATE * 2;
+    let mut wav = Vec::with_capacity(44 + size as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + size).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    // Its length; PCM, one channel; samples and bytes per second; 2 bytes each, 16 bits.
+    for field in [16, 1 | 1 << 16, RATE, RATE * 2, 2 | 16 << 16] {
+        wav.extend_from_slice(&field.to_le_bytes());
+    }
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&size.to_le_bytes());
+    for n in 0..seconds * RATE {
+        let note = if n / RATE % 2 == 0 { 440. } else { 554.4 };
+        let second = (n % RATE) as f32 / RATE as f32;
+        // Each note fades in and out: no clicks.
+        let volume = (second * std::f32::consts::PI).sin() * 6000.;
+        let sample = (second * note * std::f32::consts::TAU).sin() * volume;
+        wav.extend_from_slice(&(sample as i16).to_le_bytes());
+    }
+    wav
+}
+
+/// One empty page.
+fn pdf() -> File {
+    let text = "%PDF-1.4\n\
+        1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n\
+        2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n\
+        3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]>>endobj\n\
+        trailer<</Root 1 0 R>>\n%%EOF\n";
+    File {
+        content_type: "application/pdf".into(),
+        bytes: Arc::new(text.into()),
+    }
 }
 
 /// About 4,000 characters.

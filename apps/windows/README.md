@@ -1,12 +1,12 @@
 # MindfulTech Slack, native for Windows
 
-A Rust client for the same server as the web app: no WebView, one process, and no work while
-nothing happens. It will replace `apps/desktop` once it does everything that one is used for.
+A Rust client for the same server as the web app: one process, no browser inside, and no work
+while nothing happens. It will replace `apps/desktop` after a while of being used every day.
 
-**Does today:** sign in, channels and direct messages, reading (with older pages), writing, live
-updates, reconnection, and a copy of the last conversations to open at once. **Leaves to the
-browser** (a link opens it): threads, files, cards, boards, the calendar and the rest of the apps.
-**Not yet:** notifications, the tray, updates, search, and calls.
+**Does:** channels and direct messages, threads, reactions, editing and deleting, pictures, files and
+voice messages, search, messages that hide a password, notifications, the tray, calls, and its own
+updates. **Leaves to the browser** (a link opens it): cards, boards, the calendar, pins, channel
+settings and the rest of the apps.
 
 ```
 core/   protocol, connection, session, storage and state: no interface, all of the rules
@@ -25,6 +25,19 @@ cargo build --release      # target\release\mindfultech-slack-windows.exe
 
 `.cargo/config.toml` limits it to 4 jobs. GPUI is pinned to a commit: `Cargo.toml` says why.
 
+## Calls
+
+They are the web's own calls (`apps/web/src/lib/call.ts`), in a WebView2 window that exists only
+while a call does: `/call/native`, a page with nothing but the call. It opens no connection of its
+own. The app lends it its WebSocket and its token (`core/src/net`, `app/src/calls.rs`, and
+`apps/web/src/lib/nativeCall.ts` on the other side), so the server sees one device.
+
+## Publish a version
+
+Push a tag `windows-v1.2.3`: `.github/workflows/windows-app.yml` tests, builds, and leaves the
+installer and the updates in the release `windows-app`, where every installed copy looks for them.
+It isn't signed, so Windows warns the first time it is installed.
+
 ## Try it without the real server
 
 A stand-in with invented people, on this computer only:
@@ -38,9 +51,10 @@ $env:MINDFULTECH_SLACK_LOCAL = "http://localhost:4310"; cargo run
 
 ## What it keeps, and where
 
-`%LOCALAPPDATA%\MindfulTech Slack Native`: the session and the newest 50 messages of each
-conversation, both encrypted by Windows for your user (DPAPI). Never the password, a secret or an
-unsent message. `MINDFULTECH_SLACK_LOG=<file>` writes a log, which has no names, texts or tokens.
+`%LOCALAPPDATA%\MindfulTech Slack Native`: the session, the newest 50 messages of each
+conversation and what was being written in it, all encrypted by Windows for your user (DPAPI).
+Never the password, nor a message with one. Also your settings, the window's place, and the folder
+of the calls' WebView2. `MINDFULTECH_SLACK_LOG=<file>` writes a log, which has no names, texts or tokens.
 
 ## Staying at zero
 

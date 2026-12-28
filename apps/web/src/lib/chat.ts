@@ -207,13 +207,15 @@ class ChatController {
     return () => this.dmFailedListeners.delete(listener);
   }
 
-  start(wsUrl: string, onSessionExpired: () => void): void {
+  /** `socket`: the native app's call window goes through the app's own connection. */
+  start(wsUrl: string, onSessionExpired: () => void, socket?: typeof WebSocket): void {
     if (this.client) return;
     const client = new WsClient({
       url: wsUrl,
       getToken: getIdToken,
       isSessionExpired: (err) => err instanceof SessionExpiredError,
       onSessionExpired,
+      ...(socket && { WebSocketImpl: socket }),
     });
     this.client = client;
     const store = useChat.getState;
@@ -884,6 +886,11 @@ class ChatController {
     clearTimeout(pending.timer);
     this.sendTimers.delete(clientId);
     pending.settle(confirmed);
+  }
+
+  /** A finished call's AI notes are still on their way: closing the page now would lose them. */
+  get writingNotes(): boolean {
+    return this.notesInFlight > 0;
   }
 
   /** Counts `work` as in flight (see `notesInFlight`) until it settles. */

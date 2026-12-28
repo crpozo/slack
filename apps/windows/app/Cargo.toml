@@ -15,8 +15,42 @@ serde_json.workspace = true
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", default-features = false }
 gpui-base = "=1.2.0"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
 time = { version = "0.3", features = ["local-offset", "formatting", "macros"] }
 zeroize = "1"
+# `public-utils`: what an update source of our own has to name.
+velopack = { version = "1.2", features = ["public-utils"] }
+smallvec = "1"
+raw-window-handle = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows = { version = "0.62", features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Media_Capture",
+    "Media_Core",
+    "Media_MediaProperties",
+    "Media_Playback",
+    "Storage",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Controls",
+    "Win32_System_Ole",
+    "Win32_UI_HiDpi",
+    "Win32_Graphics_Dwm",
+    "Win32_Media_Audio",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_WinRT",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"

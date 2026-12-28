@@ -26,6 +26,9 @@ pub struct Snapshot {
     pub channel_order: Vec<String>,
     /// Oldest first.
     pub messages: HashMap<String, Vec<Message>>,
+    /// What was being written, per conversation.
+    #[serde(default)]
+    pub drafts: HashMap<String, String>,
 }
 
 /// `None`: there is none, it can't be read, or it's another version's.

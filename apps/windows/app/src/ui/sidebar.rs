@@ -1,24 +1,34 @@
 use std::ops::Range;
 
 use gpui::{
-    Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, uniform_list,
+    Context, Entity, EventEmitter, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    div, px, uniform_list,
 };
 use slack_core::store::SidebarRow;
 
 use crate::chat::{Chat, ChatEvent};
+use crate::settings::Settings;
 use crate::theme::{self, color};
+
+pub enum SidebarEvent {
+    /// To look for a conversation, a person or a message.
+    Search,
+}
 
 pub struct SidebarView {
     chat: Entity<Chat>,
     rows: Vec<SidebarRow>,
+    settings: bool,
     _events: Subscription,
 }
+
+impl EventEmitter<SidebarEvent> for SidebarView {}
 
 impl SidebarView {
     pub fn new(chat: Entity<Chat>, cx: &mut Context<Self>) -> Self {
         let _events = cx.subscribe(&chat, |this, chat, event, cx| {
-            if *event != ChatEvent::Sidebar {
+            if !matches!(event, ChatEvent::Sidebar) {
                 return;
             }
             // Much of what happens (someone else's reactions, their presence) leaves the
@@ -33,6 +43,7 @@ impl SidebarView {
         Self {
             chat,
             rows,
+            settings: false,
             _events,
         }
     }
@@ -131,6 +142,60 @@ impl SidebarView {
     }
 }
 
+impl SidebarView {
+    fn settings(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let settings = cx.global::<Settings>();
+        let row = |id: &'static str, label: String| {
+            div()
+                .id(id)
+                .px_4()
+                .py_1()
+                .cursor_pointer()
+                .hover(|s| s.bg(color(theme::HOVER)))
+                .child(label)
+        };
+        let check = |on: bool| if on { "☑" } else { "☐" };
+        div()
+            .flex_none()
+            .py_2()
+            .border_t_1()
+            .border_color(color(theme::BORDER))
+            .text_sm()
+            .child(
+                row("sounds", format!("{} Sounds", check(settings.sounds))).on_click(cx.listener(
+                    |_, _, _, cx| {
+                        Settings::change(cx, |s| s.sounds = !s.sounds);
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                row(
+                    "notifications",
+                    format!("{} Notifications", check(settings.notifications)),
+                )
+                .on_click(cx.listener(|_, _, _, cx| {
+                    Settings::change(cx, |s| s.notifications = !s.notifications);
+                    cx.notify();
+                })),
+            )
+            .child(
+                row("sign-out", "Sign out".into()).on_click(cx.listener(|this, _, _, cx| {
+                    this.settings = false;
+                    this.chat.update(cx, |_, cx| cx.emit(ChatEvent::SignOut));
+                })),
+            )
+            .child(
+                div()
+                    .px_4()
+                    .pt_1()
+                    .text_size(px(12.))
+                    .text_color(color(theme::MUTED))
+                    .child(concat!("Version ", env!("CARGO_PKG_VERSION"))),
+            )
+    }
+}
+
 impl Render for SidebarView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let store = &self.chat.read(cx).store;
@@ -151,7 +216,21 @@ impl Render for SidebarView {
                     .items_center()
                     .font_weight(FontWeight::BOLD)
                     .text_color(color(theme::STRONG))
-                    .child("MindfulTech"),
+                    .child(div().flex_1().child("MindfulTech"))
+                    .child(
+                        div()
+                            .id("search")
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .text_sm()
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(color(theme::MUTED))
+                            .hover(|s| s.bg(color(theme::HOVER)))
+                            .child("Search  Ctrl K")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::Search))),
+                    ),
             )
             .child(
                 uniform_list("conversations", self.rows.len(), cx.processor(Self::rows))
@@ -159,6 +238,7 @@ impl Render for SidebarView {
                     .min_h_0()
                     .pb_2(),
             )
+            .children(self.settings.then(|| self.settings(cx)))
             .child(
                 div()
                     .h(px(44.))
@@ -173,14 +253,15 @@ impl Render for SidebarView {
                     .child(div().flex_1().min_w_0().truncate().child(me))
                     .child(
                         div()
-                            .id("sign-out")
+                            .id("settings")
                             .flex_none()
                             .cursor_pointer()
                             .text_color(color(theme::MUTED))
                             .hover(|s| s.text_color(color(theme::STRONG)))
-                            .child("Sign out")
+                            .child("Settings")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.chat.update(cx, |_, cx| cx.emit(ChatEvent::SignOut));
+                                this.settings = !this.settings;
+                                cx.notify();
                             })),
                     ),
             )

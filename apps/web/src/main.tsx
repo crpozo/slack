@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import App from "./App";
 import { CallPipPage } from "./components/CallPipPage";
 import { UpdateBanner } from "./components/UpdateBanner";
+import { NATIVE_CALL_PATH } from "./lib/nativeCall";
 import { PIP_PATH } from "./lib/pipTauri";
 import { configureAuth } from "./lib/auth";
 import { CALL_PATH_PREFIX } from "./lib/externalCall";
@@ -36,7 +37,13 @@ if (location.pathname === PIP_PATH) {
 } else {
   try {
     const config = await loadConfig();
-    if (location.pathname.startsWith(CALL_PATH_PREFIX)) {
+    if (location.pathname === NATIVE_CALL_PATH) {
+      // The native Windows app's call window (apps/windows): the call and nothing else. Only
+      // that app gives it a session; opened in a browser it has nothing to show.
+      configureTasksApi(config.tasksUrl ?? null);
+      const { NativeCallPage } = await import("./components/NativeCallPage");
+      render(<NativeCallPage />);
+    } else if (location.pathname.startsWith(CALL_PATH_PREFIX)) {
       // Phase 59: a call link. Only the call: no session, no chat, no app around it.
       const { ExternalCallPage } = await import("./components/ExternalCallPage");
       render(<ExternalCallPage wsUrl={config.wsUrl} />);

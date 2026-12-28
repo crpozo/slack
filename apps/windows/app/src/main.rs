@@ -2,26 +2,59 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod calls;
 mod chat;
 mod demo;
 mod logger;
+mod platform;
+mod settings;
 mod theme;
 mod ui;
+mod updates;
 
+use futures::channel::mpsc;
 use gpui::{
     AppContext as _, Bounds, SharedString, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
 use gpui_base::Root;
+use platform::tray::Tray;
+use platform::{instance, placement};
 use slack_core::Background;
+use slack_core::session::data_dir;
 
 fn main() -> anyhow::Result<()> {
     logger::install();
-    let background = Background::start()?;
+    updates::startup();
     let demo = std::env::args().any(|arg| arg == "--demo");
+    // Opened twice: the first one comes to the front and this one ends.
+    let only = match demo {
+        true => None,
+        false => match instance::acquire() {
+            Some(instance) => Some(instance),
+            None => return Ok(()),
+        },
+    };
+    let background = Background::start()?;
     gpui_platform::application().run(move |cx| {
+        cx.set_app_identity(updates::APP_ID, "MindfulTech Slack");
         gpui_base::init(cx);
         theme::install(cx);
+        settings::Settings::install(cx);
+        ui::init(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
+
+        let (events, from_tray) = mpsc::unbounded();
+        let tray = only.and_then(|only| {
+            only.on_show(events.clone());
+            match Tray::new(events) {
+                Ok(tray) => Some((tray, from_tray)),
+                Err(err) => {
+                    // Without it, closing the window closes the app.
+                    log::warn!("no tray icon: {err:#}");
+                    None
+                }
+            }
+        });
         let bounds = Bounds::centered(None, size(px(1180.), px(780.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -30,18 +63,33 @@ fn main() -> anyhow::Result<()> {
                 ..Default::default()
             }),
             window_min_size: Some(size(px(720.), px(480.))),
-            app_id: Some("ec.mindfultech.slack.native".into()),
+            app_id: Some(updates::APP_ID.into()),
             ..Default::default()
         };
         let opened = cx.open_window(options, move |window, cx| {
+            let place = data_dir()
+                .ok()
+                .and_then(|dir| placement::restore(&dir.join("window.json")));
+            if let (Some(place), Some(handle), false) = (place, ui::handle_of(window), demo) {
+                placement::apply(handle, place);
+                if place.maximized {
+                    window.zoom_window();
+                }
+            }
             let shell = cx.new(|cx| {
                 if demo {
                     let mut shell = ui::Shell::offline(background, window, cx);
                     shell.show_demo(demo::store(), window, cx);
                     shell
                 } else {
-                    ui::Shell::new(background, window, cx)
+                    ui::Shell::new(background, tray, window, cx)
                 }
+            });
+            let (clicked, handle) = (shell.downgrade(), window.window_handle());
+            cx.on_system_notification_response(move |response, cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    clicked.update(cx, |shell, cx| shell.on_notification(&response, window, cx))
+                });
             });
             cx.new(|cx| Root::new(shell, window, cx))
         });

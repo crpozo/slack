@@ -1,0 +1,84 @@
+name: Windows app
+
+# Builds the native Windows app (apps/windows) on GitHub's runner and publishes its
+# installer and update files to the release `windows-app`, always the same one: the
+# installed app looks for updates there (apps/windows/app/src/updates.rs).
+#
+# Run it by pushing a tag `windows-v<version>`, the version in apps/windows/Cargo.toml.
+# It never touches the site or the server. Builds are not code-signed.
+
+on:
+  push:
+    tags: ["windows-v*"]
+
+concurrency:
+  group: windows-app
+  cancel-in-progress: false
+
+permissions:
+  contents: write # the release and its files
+
+env:
+  RELEASE: windows-app
+  VPK: 1.2.161 # the same as the `velopack` crate in Cargo.lock
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: apps/windows
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Check the version
+        id: version
+        run: |
+          $version = "${{ github.ref_name }}" -replace '^windows-v', ''
+          if (-not (Select-String -Path Cargo.toml -SimpleMatch "version = `"$version`"")) {
+            throw "Cargo.toml doesn't say version $version"
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
+        with:
+          toolchain: stable
+
+      - uses: swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: apps/windows -> target
+
+      - run: cargo test --locked
+
+      - run: cargo build --release --locked
+
+      - name: Package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          dotnet tool install --global vpk --version $env:VPK
+          New-Item -ItemType Directory -Force pack, releases | Out-Null
+          Copy-Item target/release/mindfultech-slack-windows.exe pack/
+          # The previous package, if there is one, to make the small update from it.
+          gh release download $env:RELEASE --dir releases --pattern "releases.*.json" --pattern "*-full.nupkg"
+          vpk pack --packId MindfulTechSlack --packTitle "MindfulTech Slack" --packAuthors MindfulTech `
+            --packVersion ${{ steps.version.outputs.version }} --packDir pack `
+            --mainExe mindfultech-slack-windows.exe --outputDir releases `
+            --icon ../desktop/src-tauri/icons/icon.ico --shortcuts StartMenuRoot
+          if ($LASTEXITCODE) { throw "vpk failed" }
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view $env:RELEASE *> $null
+          if ($LASTEXITCODE) {
+            gh release create $env:RELEASE --latest=false --title "MindfulTech Slack for Windows" `
+              --notes "The native app. Install it with the Setup file; it updates itself from here."
+          }
+          # The packages first: the list that names them, last.
+          $files = Get-ChildItem releases -File
+          gh release upload $env:RELEASE --clobber ($files | Where-Object Extension -ne ".json").FullName
+          gh release upload $env:RELEASE --clobber ($files | Where-Object Extension -eq ".json").FullName

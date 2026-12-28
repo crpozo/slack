@@ -4,13 +4,21 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use reqwest::Url;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::json;
 
 pub const GENERAL_CHANNEL_ID: &str = "ch_general";
 pub const MAX_TEXT_CHARS: usize = 10_000;
 pub const MAX_TEXT_BYTES: usize = 24_000;
+pub const MAX_ATTACHMENTS: usize = 10;
+/// What a secret looks like anywhere but its own body: quotes, notifications.
+pub const SECRET_PREVIEW: &str = "🔒 Secret";
 const SECRET_TTL_MS: i64 = 24 * 60 * 60 * 1000;
+const REPLY_PREVIEW_CHARS: usize = 140;
+/// A signed URL about to expire isn't handed out: the file may still be loading when it does.
+const URL_MARGIN_MS: i64 = 2 * 60 * 1000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -72,22 +80,55 @@ pub struct UserProfile {
     pub role: Role,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Attachment {
+    /// Empty while the file is still uploading.
+    #[serde(default)]
+    pub key: String,
     pub name: String,
     #[serde(default)]
     pub size: u64,
     #[serde(default)]
     pub content_type: String,
+    /// Voice messages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    /// Images: a smaller copy, uploaded next to the original.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumb_key: Option<String>,
+    /// Images: the size of what the list shows, to keep its place before it loads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// Signed by the server, for a few hours (see [`is_usable_url`]). Never sent, never logged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumb_url: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// How the server is told which message: one being answered, or a thread's first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageRef {
+    pub message_id: String,
+    pub sk: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReplySnapshot {
+    #[serde(default)]
+    pub message_id: String,
+    #[serde(default)]
+    pub sk: String,
     pub user_id: String,
     #[serde(default)]
     pub preview: String,
+    #[serde(default)]
+    pub has_attachments: bool,
     #[serde(default)]
     pub deleted: bool,
 }
@@ -99,7 +140,7 @@ pub enum Delivery {
     Failed,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
     pub message_id: String,
@@ -130,8 +171,16 @@ pub struct Message {
     /// Set on thread replies, which never belong in the channel's own list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_sk: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
     #[serde(default)]
     pub reply_count: u32,
+    /// The last few people who replied, newest last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reply_user_ids: Vec<String>,
+    /// Pinned to its channel: when.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_at: Option<i64>,
     /// Epoch **seconds**; secrets only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
@@ -147,12 +196,92 @@ impl Message {
         self.expires_at
             .is_some_and(|at| now_ms >= (at * 1000).min(self.created_at + SECRET_TTL_MS))
     }
+
+    /// "Someone was added…": a line of the conversation, not something a person wrote.
+    pub fn is_system(&self) -> bool {
+        self.kind.as_deref() == Some("system")
+    }
+
+    pub fn reference(&self) -> MessageRef {
+        MessageRef {
+            message_id: self.message_id.clone(),
+            sk: self.sk.clone(),
+        }
+    }
+
+    /// What an answer to this message shows of it, until the server's own copy arrives.
+    pub fn quote(&self) -> ReplySnapshot {
+        ReplySnapshot {
+            message_id: self.message_id.clone(),
+            sk: self.sk.clone(),
+            user_id: self.user_id.clone(),
+            preview: if self.is_secret {
+                SECRET_PREVIEW.to_owned()
+            } else {
+                one_line(&self.text, REPLY_PREVIEW_CHARS)
+            },
+            has_attachments: !self.attachments.is_empty(),
+            deleted: false,
+        }
+    }
+}
+
+/// `text` in one line of at most `max` characters, with "…" where it was cut.
+pub(crate) fn one_line(text: &str, max: usize) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= max {
+        return flat;
+    }
+    let kept: String = flat.chars().take(max - 1).collect();
+    format!("{}…", kept.trim_end())
+}
+
+/// The first message of the thread a reply belongs to: replies are stored
+/// under `thread#<parent sk>#<epoch ms>#<ulid>`.
+pub fn parent_sk_of(sk: &str) -> Option<&str> {
+    let (rest, _ulid) = sk.strip_prefix("thread#")?.rsplit_once('#')?;
+    let (parent, _ms) = rest.rsplit_once('#')?;
+    (!parent.is_empty()).then_some(parent)
+}
+
+/// Whether a signed URL will still work for a while.
+pub fn is_usable_url(url: &str, now_ms: i64) -> bool {
+    signed_until(url).is_some_and(|until| until - URL_MARGIN_MS > now_ms)
+}
+
+/// When a signed URL stops working (epoch ms), from its `X-Amz-Date` and `X-Amz-Expires`.
+fn signed_until(url: &str) -> Option<i64> {
+    let url = Url::parse(url).ok()?;
+    let param = |name: &str| {
+        let found = url.query_pairs().find(|(key, _)| key == name);
+        found.map(|(_, value)| value.into_owned())
+    };
+    let seconds: u32 = param("X-Amz-Expires")?.parse().ok()?;
+    // 20261103T140000Z
+    let signed = param("X-Amz-Date")?;
+    let (date, clock) = signed.strip_suffix('Z')?.split_once('T')?;
+    if date.len() != 8 || clock.len() != 6 {
+        return None;
+    }
+    let two = |text: &str, at: usize| text.get(at..at + 2)?.parse::<u8>().ok();
+    let month = time::Month::try_from(two(date, 4)?).ok()?;
+    let day = time::Date::from_calendar_date(date.get(..4)?.parse().ok()?, month, two(date, 6)?);
+    let at = day
+        .ok()?
+        .with_hms(two(clock, 0)?, two(clock, 2)?, two(clock, 4)?);
+    Some((at.ok()?.assume_utc().unix_timestamp() + i64::from(seconds)) * 1000)
 }
 
 /// The two people of a DM's id, or `None` for a channel.
 pub fn dm_members(channel_id: &str) -> Option<(&str, &str)> {
     let (a, b) = channel_id.strip_prefix("dm_")?.split_once('_')?;
     (!a.is_empty() && !b.is_empty() && !b.contains('_')).then_some((a, b))
+}
+
+/// The id of the DM between two people, whichever asks: the server's `dmChannelId`.
+pub fn dm_id(a: &str, b: &str) -> String {
+    let (first, second) = if a <= b { (a, b) } else { (b, a) };
+    format!("dm_{first}_{second}")
 }
 
 /// The other person of a DM (yourself in a DM with yourself).
@@ -181,9 +310,9 @@ pub enum ServerEvent {
     #[serde(rename = "history.page")]
     HistoryPage {
         channel_id: String,
-        /// Present when the page is a thread's replies.
+        /// Present when the page is a thread's replies: the message they hang from.
         #[serde(default)]
-        thread: Option<serde_json::Value>,
+        thread: Option<MessageRef>,
         #[serde(deserialize_with = "readable")]
         items: Vec<Message>,
         next_cursor: Option<String>,
@@ -252,6 +381,32 @@ pub enum ServerEvent {
         channel_id: String,
         sk: String,
         reply_count: u32,
+        #[serde(default)]
+        reply_user_ids: Vec<String>,
+    },
+    #[serde(rename = "message.pinned")]
+    MessagePinned {
+        channel_id: String,
+        sk: String,
+        /// Absent when it was unpinned.
+        #[serde(default)]
+        pinned_at: Option<i64>,
+    },
+    #[serde(rename = "user.typing")]
+    UserTyping { channel_id: String, user_id: String },
+    /// The answer to `ClientAction::OpenDm`; the DM is already in the `channel.list` before it.
+    #[serde(rename = "channel.dm_opened")]
+    DmOpened {
+        channel_id: String,
+        #[serde(default)]
+        request_id: Option<String>,
+    },
+    /// For `presign::Presigner`. The URL is a secret.
+    #[serde(rename = "presign.result")]
+    PresignResult {
+        url: String,
+        key: String,
+        request_id: String,
     },
     #[serde(rename = "error")]
     Error {
@@ -269,7 +424,9 @@ pub enum ServerEvent {
 }
 
 /// The items this app understands: one odd row must not take the whole list with it.
-fn readable<'de, D: Deserializer<'de>, T: DeserializeOwned>(from: D) -> Result<Vec<T>, D::Error> {
+pub(crate) fn readable<'de, D: Deserializer<'de>, T: DeserializeOwned>(
+    from: D,
+) -> Result<Vec<T>, D::Error> {
     let items = Vec::<serde_json::Value>::deserialize(from)?;
     let all = items.len();
     let read: Vec<T> = items
@@ -280,6 +437,23 @@ fn readable<'de, D: Deserializer<'de>, T: DeserializeOwned>(from: D) -> Result<V
         log::warn!("skipped {} malformed items of a list", all - read.len());
     }
     Ok(read)
+}
+
+/// What to tell the person about an error of the server's.
+pub fn error_text(code: &str, message: Option<&str>) -> String {
+    match code {
+        "UNAUTHORIZED" => "Your session expired. Please sign in again.",
+        "CHANNEL_NOT_FOUND" => "That channel doesn't exist or you don't have access.",
+        "FILE_NOT_FOUND" => "That file no longer exists.",
+        // Most say why ("This channel is archived"); the rest, this.
+        "FORBIDDEN" => message.unwrap_or("You don't have permission to do that."),
+        "USER_NOT_FOUND" => "This user is no longer available.",
+        "MESSAGE_NOT_FOUND" => "That message no longer exists.",
+        "RATE_LIMITED" => "Slow down a little and try again in a moment.",
+        "INTERNAL_ERROR" => "Something went wrong on the server. Please try again.",
+        _ => message.unwrap_or("That request isn't valid."),
+    }
+    .to_owned()
 }
 
 // --- What this app sends ------------------------------------------------------
@@ -295,11 +469,23 @@ pub enum ClientAction {
         channel_id: String,
         text: String,
         client_id: String,
+        #[serde(skip_serializing_if = "Vec::is_empty", serialize_with = "unsigned")]
+        attachments: Vec<Attachment>,
+        #[serde(skip_serializing_if = "is_false")]
+        is_secret: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reply_to: Option<MessageRef>,
+        /// The message whose thread this is a reply in.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        thread: Option<MessageRef>,
     },
     History {
         channel_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         cursor: Option<String>,
+        /// The replies to this message instead of the channel's messages.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        thread: Option<MessageRef>,
     },
     Channel {
         op: ListOp,
@@ -311,6 +497,47 @@ pub enum ClientAction {
         channel_id: String,
         sk: String,
     },
+    React {
+        channel_id: String,
+        sk: String,
+        emoji: String,
+        op: ReactOp,
+    },
+    Edit {
+        channel_id: String,
+        sk: String,
+        text: String,
+    },
+    Typing {
+        channel_id: String,
+    },
+    Pin {
+        channel_id: String,
+        sk: String,
+        pinned: bool,
+    },
+    /// Answered by `ServerEvent::DmOpened`.
+    #[serde(rename = "channel", serialize_with = "open_dm")]
+    OpenDm {
+        with_user_id: String,
+        request_id: String,
+    },
+    /// See `presign::Presigner`, which sends these two and waits for their answers.
+    #[serde(rename = "presign", serialize_with = "presign_put")]
+    PresignPut {
+        request_id: String,
+        channel_id: String,
+        name: String,
+        content_type: String,
+        size: u64,
+    },
+    #[serde(rename = "presign", serialize_with = "presign_get")]
+    PresignGet {
+        request_id: String,
+        key: String,
+        /// The name to save it under; without it, the file opens in place.
+        download: Option<String>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -319,19 +546,96 @@ pub enum ListOp {
     List,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReactOp {
+    Add,
+    Remove,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
+/// The files of a message without the server's signed URLs, which never go back to it.
+fn unsigned<S: Serializer>(files: &[Attachment], to: S) -> Result<S::Ok, S::Error> {
+    to.collect_seq(files.iter().map(|file| Attachment {
+        url: None,
+        thumb_url: None,
+        ..file.clone()
+    }))
+}
+
+// Several actions of the protocol share a name and differ in their `op`.
+
+fn open_dm<S: Serializer>(with_user_id: &str, request_id: &str, to: S) -> Result<S::Ok, S::Error> {
+    json!({ "op": "dm", "withUserId": with_user_id, "requestId": request_id }).serialize(to)
+}
+
+fn presign_put<S: Serializer>(
+    request_id: &str,
+    channel_id: &str,
+    name: &str,
+    content_type: &str,
+    size: &u64,
+    to: S,
+) -> Result<S::Ok, S::Error> {
+    json!({ "op": "put", "requestId": request_id, "channelId": channel_id, "name": name,
+        "contentType": content_type, "size": size })
+    .serialize(to)
+}
+
+fn presign_get<S: Serializer>(
+    request_id: &str,
+    key: &str,
+    download: &Option<String>,
+    to: S,
+) -> Result<S::Ok, S::Error> {
+    let mut body = json!({ "op": "get", "requestId": request_id, "key": key });
+    if let Some(name) = download {
+        body["download"] = json!(name);
+    }
+    body.serialize(to)
+}
+
 impl ClientAction {
     /// While offline, a queued frame is replaced by a newer one with its key:
     /// retrying a message must not send it twice on reconnect.
     pub fn queue_key(&self) -> String {
         match self {
             Self::Message { client_id, .. } => format!("message:{client_id}"),
-            Self::History { channel_id, cursor } => {
-                format!("history:{channel_id}:{}", cursor.as_deref().unwrap_or(""))
-            }
+            Self::History {
+                channel_id,
+                cursor,
+                thread,
+            } => format!(
+                "history:{channel_id}:{}:{}",
+                thread.as_ref().map_or("", |parent| &parent.sk),
+                cursor.as_deref().unwrap_or("")
+            ),
             Self::Channel { .. } => "channel.list".into(),
             Self::User { .. } => "user.list".into(),
             Self::Read { channel_id, .. } => format!("read:{channel_id}"),
+            // Added and taken back while offline: only the last one counts.
+            Self::React {
+                channel_id,
+                sk,
+                emoji,
+                ..
+            } => format!("react:{channel_id}:{sk}:{emoji}"),
+            Self::Edit { channel_id, sk, .. } => format!("edit:{channel_id}:{sk}"),
+            Self::Typing { channel_id } => format!("typing:{channel_id}"),
+            Self::Pin { channel_id, sk, .. } => format!("pin:{channel_id}:{sk}"),
+            Self::OpenDm { with_user_id, .. } => format!("dm:{with_user_id}"),
+            Self::PresignPut { request_id, .. } | Self::PresignGet { request_id, .. } => {
+                format!("presign:{request_id}")
+            }
         }
+    }
+
+    /// Only means something now: with the socket closed it is dropped, not queued.
+    pub fn is_fleeting(&self) -> bool {
+        matches!(self, Self::Typing { .. })
     }
 }
 
@@ -348,5 +652,69 @@ mod tests {
             panic!("the whole list was lost")
         };
         assert_eq!((channels.len(), unread), (1, None));
+    }
+
+    #[test]
+    fn actions_are_written_as_the_server_reads_them() {
+        let written = |action: &ClientAction| serde_json::to_value(action).unwrap();
+        let mut message = ClientAction::Message {
+            channel_id: "ch_1".into(),
+            text: "hola".into(),
+            client_id: "c1".into(),
+            attachments: Vec::new(),
+            is_secret: false,
+            reply_to: None,
+            thread: None,
+        };
+        assert_eq!(
+            written(&message),
+            json!({ "action": "message", "channelId": "ch_1", "text": "hola", "clientId": "c1" })
+        );
+        if let ClientAction::Message { attachments, .. } = &mut message {
+            attachments.push(Attachment {
+                key: "k".into(),
+                name: "a.png".into(),
+                size: 1,
+                content_type: "image/png".into(),
+                url: Some("https://signed.test".into()),
+                thumb_url: Some("https://signed.test".into()),
+                ..Default::default()
+            });
+        }
+        assert_eq!(
+            written(&message)["attachments"],
+            json!([{ "key": "k", "name": "a.png", "size": 1, "contentType": "image/png" }])
+        );
+        assert_eq!(
+            written(&ClientAction::OpenDm {
+                with_user_id: "ana".into(),
+                request_id: "r1".into(),
+            }),
+            json!({ "action": "channel", "op": "dm", "withUserId": "ana", "requestId": "r1" })
+        );
+        assert_eq!(
+            written(&ClientAction::PresignGet {
+                request_id: "r1".into(),
+                key: "k".into(),
+                download: None,
+            }),
+            json!({ "action": "presign", "op": "get", "requestId": "r1", "key": "k" })
+        );
+    }
+
+    #[test]
+    fn a_signed_url_is_used_until_two_minutes_before_it_expires() {
+        let url = "https://files.test/k?X-Amz-Date=20261103T140000Z&X-Amz-Expires=10800";
+        let expires = 1_793_725_200_000; // 2026-11-03 17:00 UTC
+        assert!(is_usable_url(url, expires - URL_MARGIN_MS - 1));
+        assert!(!is_usable_url(url, expires - URL_MARGIN_MS));
+        assert!(!is_usable_url("https://files.test/k", 0));
+        assert!(!is_usable_url("nope", 0));
+    }
+
+    #[test]
+    fn a_reply_names_its_thread() {
+        assert_eq!(parent_sk_of("thread#1#a#2#b"), Some("1#a"));
+        assert_eq!(parent_sk_of("1#a"), None);
     }
 }

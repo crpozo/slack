@@ -26,3 +26,15 @@ pub fn day_label(day: Date, today: Date) -> String {
         _ => format!("{}, {} {}", day.weekday(), day.month(), day.day()),
     }
 }
+
+/// `voice-2026-12-28-1305.m4a`, as the web names them.
+pub fn voice_name() -> String {
+    let at = local(crate::chat::now_ms());
+    let (month, day) = (u8::from(at.month()), at.day());
+    format!(
+        "voice-{}-{month:02}-{day:02}-{:02}{:02}.m4a",
+        at.year(),
+        at.hour(),
+        at.minute()
+    )
+}
