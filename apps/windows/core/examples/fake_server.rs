@@ -359,6 +359,26 @@ async fn http(stream: TcpStream, port: u16, world: &Shared) -> anyhow::Result<()
             let found = lock(world).search(&query);
             respond_json(request.stream, &found).await
         }
+        ("GET", ["api", "channels", channel_id, what]) => {
+            let found = lock(world).shared(channel_id, what);
+            respond_json(request.stream, &found).await
+        }
+        ("GET", ["api", "link-preview"]) => {
+            let preview = json!({ "preview": {
+                "title": "Un informe inventado, con un título que ocupa más de una línea para ver cómo queda",
+                "description": "Lo que la página dice de sí misma: dos o tres líneas de texto, con tildes y eñes, para que se vea el corte.",
+                "site": "example.com",
+            } });
+            respond_json(request.stream, &preview).await
+        }
+        ("POST", ["api", "messages", channel_id, sk, "transcribe"]) => {
+            let text = "Hola, te confirmo que mañana a las diez tenemos la reunión. Un saludo.";
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+            if let Some(message) = lock(world).find(channel_id, sk) {
+                message["transcript"] = text.into();
+            }
+            respond_json(request.stream, &json!({ "transcript": text })).await
+        }
         ("DELETE", ["api", "messages", channel_id, sk]) => {
             let deleted = lock(world).delete(channel_id, sk);
             if deleted {
@@ -607,8 +627,9 @@ impl Channel {
             "type": self.kind,
             "createdBy": user_id(1),
             "createdAt": self.created,
-            "archived": self.name == CHANNELS[CHANNELS.len() - 1],
             "reads": self.reads,
+            "slug": self.id,
+            "pinCount": self.messages.iter().filter(|m| !m["pinnedAt"].is_null()).count(),
         })
         .as_object()
         .into_iter()
@@ -622,8 +643,10 @@ impl Channel {
         if let Some(peer) = self.peer {
             row["members"] = json!([user_id(ME), user_id(peer)]);
         } else {
-            row["topic"] = "Todo lo del proyecto, aquí".into();
-            if self.kind == "private" {
+            if row["topic"].is_null() {
+                row["topic"] = "Todo lo del proyecto, aquí".into();
+            }
+            if self.kind == "private" && row["members"].is_null() {
                 row["members"] = (0..PEOPLE.len()).map(user_id).collect();
             }
         }
@@ -654,6 +677,7 @@ impl World {
                     json!({ "projectStatus": "standby", "isProject": c % 2 == 1 })
                 }
                 12 => json!({ "projectStatus": "completed" }),
+                23 => json!({ "archived": true }),
                 _ => json!({}),
             },
         });
@@ -714,6 +738,44 @@ impl World {
         self.channel(channel_id)?.find(sk)
     }
 
+    /// A channel's pins, files or links, the newest first.
+    fn shared(&mut self, channel_id: &str, what: &str) -> Value {
+        let Some(channel) = self.channel(channel_id) else {
+            return json!({});
+        };
+        let from = |message: &Value| {
+            json!({ "channelId": channel_id, "messageId": message["messageId"],
+                "messageSk": message["sk"], "userId": message["userId"],
+                "createdAt": message["createdAt"] })
+        };
+        let mut found = Vec::new();
+        for message in channel.messages.iter().rev() {
+            match what {
+                "pins" if !message["pinnedAt"].is_null() => found.push(message.clone()),
+                "files" => {
+                    for file in message["attachments"].as_array().into_iter().flatten() {
+                        let mut row = from(message);
+                        row["attachment"] = file.clone();
+                        found.push(row);
+                    }
+                }
+                "links" => {
+                    let words = text_of(message, "text").split_whitespace();
+                    for link in words.filter(|word| word.starts_with("https://")) {
+                        let mut row = from(message);
+                        row["url"] = link.into();
+                        row["domain"] = link[8..].split('/').next().into();
+                        row["snippet"] = message["text"].clone();
+                        found.push(row);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let name = if what == "pins" { "messages" } else { what };
+        json!({ name: found, "nextCursor": null })
+    }
+
     /// The events for whoever sent `frame`; the ones for everybody are pushed.
     fn reply(&mut self, frame: &str) -> Vec<Value> {
         let Ok(frame) = serde_json::from_str::<Value>(frame) else {
@@ -729,12 +791,57 @@ impl World {
                 let Some(channel) = channel else {
                     return error("CHANNEL_NOT_FOUND", &Value::Null);
                 };
-                for field in ["priority", "projectStatus", "marketing", "informational"] {
+                for field in [
+                    "priority",
+                    "projectStatus",
+                    "marketing",
+                    "informational",
+                    "topic",
+                    "description",
+                    "archived",
+                    "isProject",
+                ] {
                     if let Some(value) = frame.get(field) {
                         channel.listed[field] = value.clone();
                     }
                 }
+                if let Some(name) = frame["name"].as_str() {
+                    channel.name = name.to_owned();
+                }
                 vec![json!({ "type": "channel.updated", "channel": channel.row() })]
+            }
+            ("channel", "create") => {
+                let mut channel = new_dm(1, now());
+                channel.id = format!("ch_new{}", self.channels.len());
+                channel.name = text_of(&frame, "name").to_owned();
+                channel.kind = match text_of(&frame, "visibility") {
+                    "public" => "public",
+                    _ => "private",
+                };
+                channel.peer = None;
+                channel.listed = json!({ "createdBy": user_id(ME), "members": [user_id(ME)],
+                    "isProject": frame["isProject"] == true });
+                let row = channel.row();
+                self.channels.push(channel);
+                vec![json!({ "type": "channel.created", "channel": row,
+                    "requestId": frame["requestId"] })]
+            }
+            ("channel", "invite" | "remove") => {
+                let Some(channel) = self.channel(channel_id) else {
+                    return error("CHANNEL_NOT_FOUND", &Value::Null);
+                };
+                let mut members = channel.row()["members"].clone();
+                let gone = frame["userId"].clone();
+                if let Some(members) = members.as_array_mut() {
+                    members.extend(frame["userIds"].as_array().into_iter().flatten().cloned());
+                    members.retain(|id| *id != gone);
+                }
+                channel.listed["members"] = members;
+                vec![json!({ "type": "channel.updated", "channel": channel.row() })]
+            }
+            ("channel", "delete") => {
+                self.channels.retain(|channel| channel.id != channel_id);
+                vec![json!({ "type": "channel.deleted", "channelId": channel_id })]
             }
             ("user", "list") => vec![user_list(), self.user_prefs()],
             ("history", _) => {
@@ -1346,6 +1453,64 @@ fn fill_general(general: &mut Channel, files: &mut HashMap<String, File>) {
         message["text"] = text.into();
         message["attachments"] = attachments;
     }
+
+    // Files of this computer, to look at how each kind is shown.
+    if let Some(folder) = std::env::var_os("FAKE_FILES") {
+        let found = std::fs::read_dir(folder).into_iter().flatten().flatten();
+        let shown = found.filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let kind = match name.rsplit('.').next()? {
+                "mp4" => "video/mp4",
+                "pdf" => "application/pdf",
+                "md" => "text/markdown",
+                "csv" => "text/csv",
+                _ => "application/octet-stream",
+            };
+            Some(add(&name, kind, std::fs::read(entry.path()).ok()?))
+        });
+        let shown: Vec<Value> = shown.collect();
+        general.messages[OLD - 1 - 1]["text"] = "De todo un poco:".into();
+        general.messages[OLD - 1 - 1]["attachments"] = shown.into();
+    }
+
+    // The cards, a link with its page and a video.
+    let soon = now() + 3 * MINUTE;
+    let cards = [
+        (
+            14,
+            "meeting",
+            json!({ "eventId": "ev1", "title": "Revisión del diseño",
+            "description": "Repasar la portada y los colores.", "allDay": false,
+            "startAt": soon, "endAt": soon + 30 * MINUTE, "participants": [] }),
+        ),
+        (
+            12,
+            "aiNotes",
+            json!({ "callId": "c1", "status": "ready", "startedAt": 0,
+            "endedAt": 25 * MINUTE, "participants": [], "title": "Reunión del lunes",
+            "summary": "## Resumen\n- La portada queda aprobada\n- Falta el **presupuesto**" }),
+        ),
+        (
+            10,
+            "vault",
+            json!({ "secretId": "s1", "name": "Servidor de pruebas",
+            "username": "persona0" }),
+        ),
+    ];
+    for (back, field, card) in cards {
+        let message = &mut general.messages[OLD - 1 - back];
+        message["kind"] = if field == "aiNotes" {
+            "ai_notes"
+        } else {
+            field
+        }
+        .into();
+        message["text"] = "Una tarjeta".into();
+        message[field] = card;
+    }
+    let video = "Mirad esto: https://www.youtube.com/watch?v=jNQXAC9IVRw";
+    general.messages[OLD - 1 - 7]["text"] = video.into();
+    general.messages[OLD - 1 - 5]["text"] = "El informe: https://example.com/informe/2026".into();
 }
 
 /// A gradient with rings, so that a wrong scale or crop shows.

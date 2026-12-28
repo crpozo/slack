@@ -8,12 +8,14 @@ use reqwest::{Client, Method, Response, Url, redirect};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use crate::model::{Message, readable};
+use crate::model::{Attachment, Message, readable};
 use crate::session::{TokenError, TokenSource};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// A transcription takes a while; API Gateway itself gives up after 30 seconds.
 const TIMEOUT: Duration = Duration::from_secs(35);
+const TRANSCRIPT_TRIES: usize = 12;
+const TRANSCRIPT_WAIT: Duration = Duration::from_millis(2500);
 const MIN_TERM: usize = 2;
 const MAX_TERM: usize = 40;
 const MAX_QUERY: usize = 100;
@@ -81,6 +83,54 @@ pub struct Snippet {
     pub highlights: Vec<(usize, usize)>,
 }
 
+/// Where something was shared: the message to go to.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Shared {
+    pub channel_id: String,
+    pub message_sk: String,
+    #[serde(default)]
+    pub parent_sk: Option<String>,
+    pub user_id: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct SharedFile {
+    #[serde(flatten)]
+    pub from: Shared,
+    pub attachment: Attachment,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct SharedLink {
+    #[serde(flatten)]
+    pub from: Shared,
+    pub url: String,
+    pub domain: String,
+    #[serde(default)]
+    pub snippet: String,
+}
+
+/// Some of a conversation's files or links, the newest first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Page<T> {
+    pub items: Vec<T>,
+    /// Where the next page starts; `None`: this is the last one.
+    pub cursor: Option<String>,
+}
+
+/// What a link's page says of itself. The server reads it.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct LinkPreview {
+    pub title: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub image: Option<String>,
+    pub site: String,
+}
+
 /// Its futures run on the [`Background`](crate::Background) thread.
 #[derive(Clone)]
 pub struct Api(Arc<Inner>);
@@ -122,8 +172,19 @@ impl Api {
         self.request(Method::DELETE, url).await.map(drop)
     }
 
-    /// What a voice message says; empty if nothing was heard. 409: it is being made already.
+    /// What a voice message says; empty if nothing was heard. Someone else may have asked
+    /// already (409): theirs is on its way.
     pub async fn transcribe(&self, channel_id: &str, sk: &str) -> Result<String, ApiError> {
+        for _ in 0..TRANSCRIPT_TRIES {
+            match self.transcribe_once(channel_id, sk).await {
+                Err(err) if err.status == 409 => tokio::time::sleep(TRANSCRIPT_WAIT).await,
+                answer => return answer,
+            }
+        }
+        self.transcribe_once(channel_id, sk).await
+    }
+
+    async fn transcribe_once(&self, channel_id: &str, sk: &str) -> Result<String, ApiError> {
         #[derive(Deserialize)]
         struct Answer {
             transcript: String,
@@ -143,6 +204,73 @@ impl Api {
         let url = self.url(&["channels", channel_id, "pins"])?;
         let answer: Answer = json(self.request(Method::GET, url).await?).await?;
         Ok(answer.messages)
+    }
+
+    pub async fn files(
+        &self,
+        channel_id: &str,
+        cursor: Option<&str>,
+    ) -> Result<Page<SharedFile>, ApiError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Answer {
+            #[serde(deserialize_with = "readable")]
+            files: Vec<SharedFile>,
+            #[serde(default)]
+            next_cursor: Option<String>,
+        }
+        let url = self.page_url(channel_id, "files", cursor)?;
+        let answer: Answer = json(self.request(Method::GET, url).await?).await?;
+        Ok(Page {
+            items: answer.files,
+            cursor: answer.next_cursor,
+        })
+    }
+
+    pub async fn links(
+        &self,
+        channel_id: &str,
+        cursor: Option<&str>,
+    ) -> Result<Page<SharedLink>, ApiError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Answer {
+            #[serde(deserialize_with = "readable")]
+            links: Vec<SharedLink>,
+            #[serde(default)]
+            next_cursor: Option<String>,
+        }
+        let url = self.page_url(channel_id, "links", cursor)?;
+        let answer: Answer = json(self.request(Method::GET, url).await?).await?;
+        Ok(Page {
+            items: answer.links,
+            cursor: answer.next_cursor,
+        })
+    }
+
+    /// `None`: the page has nothing to show, or it couldn't be read.
+    pub async fn link_preview(&self, link: &str) -> Result<Option<LinkPreview>, ApiError> {
+        #[derive(Deserialize)]
+        struct Answer {
+            preview: Option<LinkPreview>,
+        }
+        let mut url = self.url(&["link-preview"])?;
+        url.query_pairs_mut().append_pair("url", link);
+        let answer: Answer = json(self.request(Method::GET, url).await?).await?;
+        Ok(answer.preview)
+    }
+
+    fn page_url(
+        &self,
+        channel_id: &str,
+        what: &str,
+        cursor: Option<&str>,
+    ) -> Result<Url, ApiError> {
+        let mut url = self.url(&["channels", channel_id, what])?;
+        if let Some(cursor) = cursor {
+            url.query_pairs_mut().append_pair("cursor", cursor);
+        }
+        Ok(url)
     }
 
     /// Each part is escaped: a message's key has a "#".

@@ -5,20 +5,27 @@ use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, FontWeight, HighlightStyle,
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, px,
 };
 use gpui_base::{TextView, TextViewStyle};
+use slack_core::api::LinkPreview;
 use slack_core::credentials::secret_parts;
+use slack_core::links::{self, Video};
 use slack_core::model::{Delivery, Message};
 
 use super::attachments::{self, Actions};
-use super::conversation::{ConversationView, Side};
+use super::conversation::{ConversationEvent, ConversationView, Side};
 use super::emoji::QUICK;
-use super::images::Images;
+use super::images::{Images, Picture};
 use super::{avatar, icon_button, tip, when};
 use crate::assets::{Icon, icon};
 use crate::chat::now_ms;
 use crate::theme::{self, color, tint};
+
+/// The width of a card, and of a link's page.
+const CARD: f32 = 420.;
+/// A meeting can be joined from this much before it starts.
+const JOIN_EARLY: i64 = 5 * 60 * 1000;
 
 pub struct View {
     pub author: String,
@@ -31,10 +38,31 @@ pub struct View {
     pub me: String,
     pub can_react: bool,
     pub side: Side,
+    /// The page of its first link, once it is known.
+    pub preview: Option<(String, LinkPreview)>,
+    /// Its words were asked for.
+    pub transcribing: bool,
+}
+
+/// Its text is what a person wrote and everyone reads.
+fn is_plain(message: &Message) -> bool {
+    !message.is_secret && message.kind.is_none() && message.deleted_at.is_none()
+}
+
+/// The link whose page shows under it.
+pub fn preview_link(message: &Message) -> Option<String> {
+    is_plain(message).then(|| links::preview_link(&message.text))?
 }
 
 /// What [`render`] draws of the message itself, as a number: equal keys look the same.
-pub fn key(message: &Message, author: &str, grouped: bool, revealed: bool) -> u64 {
+/// `extras`: what isn't in the message, like the page of its link.
+pub fn key(
+    message: &Message,
+    author: &str,
+    grouped: bool,
+    revealed: bool,
+    extras: (bool, bool),
+) -> u64 {
     let mut hasher = DefaultHasher::new();
     message.message_id.hash(&mut hasher);
     message.text.hash(&mut hasher);
@@ -58,7 +86,14 @@ pub fn key(message: &Message, author: &str, grouped: bool, revealed: bool) -> u6
         .delivery
         .map(|d| d == Delivery::Failed)
         .hash(&mut hasher);
-    (author, grouped, revealed).hash(&mut hasher);
+    message.transcript.hash(&mut hasher);
+    if let Some(meeting) = &message.meeting {
+        (&meeting.title, meeting.start_at, meeting.cancelled).hash(&mut hasher);
+    }
+    if let Some(notes) = &message.ai_notes {
+        (&notes.status, &notes.summary, &notes.title).hash(&mut hasher);
+    }
+    (author, grouped, revealed, extras).hash(&mut hasher);
     hasher.finish()
 }
 
@@ -89,6 +124,10 @@ pub fn render(
     let id = message.message_id.clone();
     let on_reveal = cx.listener(move |this, _: &ClickEvent, _, cx| this.reveal(&id, cx));
     let files = attachments::render(message, actions, images, window, cx);
+    let videos = videos(message, images, window, cx);
+    let page = page(&view, images, window, cx);
+    // A card says it all: its text is for the apps that can't draw it.
+    let card = card(message, cx);
     let body = div()
         .flex_1()
         .min_w_0()
@@ -121,19 +160,24 @@ pub fn render(
         }))
         .children(quote(message, view.quoted.as_deref(), cx))
         .children(
-            (!message.text.is_empty() || message.deleted_at.is_some()).then(|| {
-                bubble(
-                    message,
-                    mine,
-                    content(message, view.revealed, Box::new(on_reveal)),
-                )
-            }),
+            (card.is_none() && (!message.text.is_empty() || message.deleted_at.is_some())).then(
+                || {
+                    bubble(
+                        message,
+                        mine,
+                        content(message, view.revealed, Box::new(on_reveal)),
+                    )
+                },
+            ),
         )
         .children((edited && view.grouped).then(|| small("(edited)".into())))
+        .children(card)
+        .children(videos)
+        .children(page)
         .children(files)
+        .children(transcript(message, &view, cx))
         .children(reactions(message, &view, cx))
         .children(replies(message, &view, cx))
-        .children(card(message))
         .children(failed(message, cx));
     let gutter = div().w(px(36.)).flex_none();
     let gutter = match view.grouped {
@@ -455,11 +499,14 @@ fn content(message: &Message, revealed: bool, on_reveal: Box<OnClick>) -> AnyEle
             )
             .into_any_element();
     }
-    let source = line_breaks(&message.text);
+    markdown(&message.message_id, &message.text)
+}
+
+pub fn markdown(id: &str, text: &str) -> AnyElement {
     let hsla = |token| gpui::Hsla::from(color(token));
     TextView::markdown(
-        gpui::ElementId::Name(format!("text-{}", message.message_id).into()),
-        source,
+        gpui::ElementId::Name(format!("text-{id}").into()),
+        line_breaks(text),
     )
     .style(
         TextViewStyle::default()
@@ -536,15 +583,358 @@ fn line_breaks(text: &str) -> String {
     out
 }
 
-/// Meetings, AI notes and Vault cards are the browser's.
-fn card(message: &Message) -> Option<AnyElement> {
-    message.kind.as_ref()?;
-    let url = format!("{}/app/{}", super::SITE, message.channel_id);
+// --- Under the text ------------------------------------------------------------------------
+
+/// A box of the width of a card, for what isn't text.
+fn boxed() -> gpui::Div {
+    div()
+        .w(px(CARD))
+        .max_w_full()
+        .overflow_hidden()
+        .rounded(px(12.))
+        .border_1()
+        .border_color(color(theme::BORDER))
+        .bg(color(theme::RAISED))
+}
+
+/// A picture from the web that fills its place, or nothing while it isn't here.
+fn cover(
+    address: &str,
+    height: f32,
+    images: &Entity<Images>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    let physical = |side: f32| (side * window.scale_factor()).ceil() as u32;
+    // Twice the height: a wide picture is cut at the sides.
+    let max = gpui::size(physical(CARD * 1.5), physical(height * 2.));
+    let found = images.update(cx, |images, cx| images.get(address, None, max, cx));
+    let picture = match found {
+        Picture::Ready(picture) => Some(picture),
+        Picture::Loading => None,
+        Picture::Failed => return None,
+    };
     Some(
-        link("card", "Open in browser".into())
-            .on_click(move |_, _, cx| super::open_link(&url, cx))
+        div()
+            .w_full()
+            .h(px(height))
+            .overflow_hidden()
+            .bg(color(theme::HOVER))
+            .children(picture.map(|picture| {
+                gpui::img(picture)
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Cover)
+            }))
             .into_any_element(),
     )
+}
+
+fn videos(
+    message: &Message,
+    images: &Entity<Images>,
+    window: &mut Window,
+    cx: &mut Context<ConversationView>,
+) -> Vec<AnyElement> {
+    if !is_plain(message) {
+        return Vec::new();
+    }
+    let all: Vec<Video> = links::videos_in(&message.text);
+    all.into_iter()
+        .map(|video| {
+            let picture = cover(&video.thumbnail(), 236., images, window, cx);
+            let play = div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .w(px(60.))
+                        .h(px(42.))
+                        .rounded(px(12.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(gpui::rgba(0x000000c0))
+                        .child(icon(Icon::Play, 20.).text_color(gpui::rgb(0xffffff))),
+                );
+            boxed()
+                .id(gpui::ElementId::Name(
+                    format!("video-{}-{}", message.message_id, video.id).into(),
+                ))
+                .relative()
+                .h(px(236.))
+                .cursor_pointer()
+                .children(picture)
+                .child(play)
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(ConversationEvent::YouTube(video.clone()))
+                }))
+                .into_any_element()
+        })
+        .collect()
+}
+
+/// The page of its first link: picture, title and a few lines.
+fn page(
+    view: &View,
+    images: &Entity<Images>,
+    window: &mut Window,
+    cx: &mut Context<ConversationView>,
+) -> Option<AnyElement> {
+    let (link, page) = view.preview.as_ref()?;
+    let picture = page
+        .image
+        .as_deref()
+        .and_then(|address| cover(address, CARD / 1.91, images, window, cx));
+    let link = link.clone();
+    Some(
+        boxed()
+            .id("link-preview")
+            .cursor_pointer()
+            .hover(|s| s.border_color(color(theme::ACCENT)))
+            .on_click(move |_, _, cx| super::open_link(&link, cx))
+            .children(picture)
+            .child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .line_clamp(2)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(page.title.clone()),
+                    )
+                    .children(page.description.clone().map(|text| {
+                        div()
+                            .line_clamp(3)
+                            .text_size(px(13.))
+                            .line_height(px(19.))
+                            .text_color(color(theme::MUTED))
+                            .child(text)
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(icon(Icon::Link, 12.))
+                            .child(small(page.site.clone())),
+                    ),
+            )
+            .into_any_element(),
+    )
+}
+
+/// What a voice message says, or the button to ask for it.
+fn transcript(
+    message: &Message,
+    view: &View,
+    cx: &Context<ConversationView>,
+) -> Option<AnyElement> {
+    let audio = |f: &slack_core::model::Attachment| f.content_type.starts_with("audio/");
+    if message.delivery.is_some() || !message.attachments.iter().any(audio) {
+        return None;
+    }
+    if let Some(text) = &message.transcript {
+        let (text, tone) = match text.is_empty() {
+            true => ("No se escuchó voz en este audio.".to_owned(), theme::MUTED),
+            false => (text.clone(), theme::TEXT),
+        };
+        return Some(
+            div()
+                .max_w(px(520.))
+                .pl_3()
+                .py_1()
+                .border_l_2()
+                .border_color(tint(theme::ACCENT, 0.5))
+                .child(small("Transcripción".into()))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .line_height(px(20.))
+                        .text_color(color(tone))
+                        .child(text),
+                )
+                .into_any_element(),
+        );
+    }
+    let sk = message.sk.clone();
+    let label = match view.transcribing {
+        true => "Transcribiendo…",
+        false => "Transcribir",
+    };
+    Some(
+        div()
+            .flex()
+            .child(
+                div()
+                    .id("transcribe")
+                    .px(px(6.))
+                    .py(px(2.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(color(theme::HOVER)))
+                    .child(icon(Icon::Captions, 13.))
+                    .child(small(label.into()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.chat.update(cx, |chat, cx| chat.transcribe(&sk, cx))
+                    })),
+            )
+            .into_any_element(),
+    )
+}
+
+// --- Cards -----------------------------------------------------------------------------------
+
+/// A meeting, the notes of a call or a secret of the Vault.
+fn card(message: &Message, cx: &Context<ConversationView>) -> Option<AnyElement> {
+    let web = |label: &'static str, path: String| {
+        card_button(label)
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(ConversationEvent::Web(path.clone()))))
+    };
+    if message.deleted_at.is_some() {
+        return None;
+    }
+    if let Some(meeting) = &message.meeting {
+        let now = now_ms();
+        let soon = !meeting.all_day
+            && !meeting.cancelled
+            && now >= meeting.start_at - JOIN_EARLY
+            && now < meeting.end_at;
+        let heading = match (meeting.cancelled, meeting.repeats) {
+            (true, _) => "Meeting cancelled",
+            (_, true) => "Repeating meeting",
+            _ => "Meeting scheduled",
+        };
+        let channel_id = message.channel_id.clone();
+        let join = soon.then(|| {
+            card_button("Join call")
+                .bg(color(theme::ONLINE))
+                .text_color(color(theme::ON_COLOR))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(ConversationEvent::Call {
+                        channel_id: channel_id.clone(),
+                        video: true,
+                    })
+                }))
+        });
+        let day = when::day_label(when::day_of(meeting.start_at), when::day_of(now));
+        let at = match (meeting.all_day, meeting.repeats) {
+            // The next one is the calendar's business.
+            (_, true) => "It repeats: see the next one in the calendar".to_owned(),
+            (true, _) => format!("{day} · All day"),
+            _ => format!(
+                "{day} · {} – {}",
+                when::time_of(meeting.start_at),
+                when::time_of(meeting.end_at)
+            ),
+        };
+        let path = format!("/app/calendar?event={}", meeting.event_id);
+        let details = (!meeting.description.is_empty()).then(|| {
+            div()
+                .line_clamp(4)
+                .text_size(px(13.))
+                .text_color(color(theme::MUTED))
+                .child(meeting.description.clone())
+        });
+        return Some(
+            card_box(Icon::Calendar, heading, &meeting.title)
+                .child(div().text_color(color(theme::MUTED)).child(at))
+                .children(details)
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .children(join)
+                        .child(web("Open in the calendar", path)),
+                )
+                .into_any_element(),
+        );
+    }
+    if let Some(notes) = &message.ai_notes {
+        let title = notes.title.as_deref().unwrap_or("Notes of the call");
+        let card = card_box(Icon::Sparkles, "AI notes", title);
+        let minutes = (notes.ended_at - notes.started_at).max(0) / 60_000;
+        let card = match notes.status.as_str() {
+            "ready" => card
+                .child(small(format!("{minutes} min")))
+                .child(markdown(&message.message_id, &notes.summary)),
+            "failed" => card.child(div().text_color(color(theme::MUTED)).child(
+                match &notes.error {
+                    Some(error) => error.clone(),
+                    None => "The notes couldn't be written.".into(),
+                },
+            )),
+            _ => card.child(
+                div()
+                    .text_color(color(theme::MUTED))
+                    .child("Writing the notes…"),
+            ),
+        };
+        let open = web("Open in AI Notes", "/app/notes".into());
+        return Some(card.child(div().flex().child(open)).into_any_element());
+    }
+    if let Some(secret) = &message.vault {
+        let user = secret.username.clone();
+        return Some(
+            card_box(Icon::Lock, "Vault", &secret.name)
+                .children(user.map(|user| div().text_color(color(theme::MUTED)).child(user)))
+                .child(
+                    div()
+                        .flex()
+                        .child(web("Open in the Vault", "/app/vault".into())),
+                )
+                .into_any_element(),
+        );
+    }
+    None
+}
+
+fn card_box(glyph: Icon, heading: &'static str, title: &str) -> gpui::Div {
+    boxed()
+        .px_3()
+        .py_2()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(icon(glyph, 13.).text_color(color(theme::ACCENT)))
+                .child(small(heading.into())),
+        )
+        .child(
+            div()
+                .text_size(px(16.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title.to_owned()),
+        )
+}
+
+fn card_button(label: &'static str) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(label)
+        .px_3()
+        .h(px(30.))
+        .flex()
+        .items_center()
+        .rounded_md()
+        .border_1()
+        .border_color(color(theme::BORDER))
+        .cursor_pointer()
+        .text_size(px(13.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(label)
 }
 
 fn small(text: String) -> impl IntoElement {

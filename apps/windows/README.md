@@ -3,10 +3,12 @@
 A Rust client for the same server as the web app: one process, no browser inside, and no work
 while nothing happens. It will replace `apps/desktop` after a while of being used every day.
 
-**Does:** channels and direct messages, threads, reactions, editing and deleting, pictures, files and
-voice messages, search, messages that hide a password, notifications, the tray, calls, and its own
-updates. **Leaves to the browser** (a link opens it): cards, boards, the calendar, pins, channel
-settings and the rest of the apps.
+**Does:** channels (creating, editing, archiving and deleting them, and inviting people) and direct
+messages, threads, reactions, mentions, editing and deleting, pictures, files and voice messages with
+their transcript, link previews, the cards of meetings, AI notes and the Vault, pins, a conversation's
+files and links, search, messages that hide a password, notifications, the tray, calls, and its own
+updates. **Is the web's, in a window of its own:** boards, the calendar, the Vault, AI Notes, AI News,
+Music, Sales and AI Skills.
 
 ```
 core/   protocol, connection, session, storage and state: no interface, all of the rules
@@ -32,6 +34,15 @@ while a call does: `/call/native`, a page with nothing but the call. It opens no
 own. The app lends it its WebSocket and its token (`core/src/net`, `app/src/calls.rs`, and
 `apps/web/src/lib/nativeCall.ts` on the other side), so the server sees one device.
 
+## The web's apps and videos
+
+Boards, the calendar and the rest open in a WebView2 window that exists only while it is used
+(`app/src/webapps.rs`). The page is the web app itself, without its list of conversations, signed in
+with this app's session. The session is handed over in a message, only to the web app's own address,
+and WebView2 runs in private mode: nothing of it is written to the disk. A video or a PDF of a message
+opens in another window like that one. Pictures, Markdown and text files open in the app itself, and a
+video shows its first frame in the conversation (`app/src/platform/frame.rs`, with Windows' codecs).
+
 ## Publish a version
 
 Push a tag `windows-v1.2.3`: `.github/workflows/windows-app.yml` tests, builds, and leaves the
@@ -46,6 +57,8 @@ A stand-in with invented people, on this computer only:
 cargo run -p slack-core --example fake_server     # then type: msg hola, burst 20, drop, down 10
 $env:MINDFULTECH_SLACK_LOCAL = "http://localhost:4310"; cargo run
 ```
+
+With `$env:FAKE_FILES = "<a folder>"`, the stand-in shares its files in #general.
 
 `cargo run -- --demo` opens a thousand invented messages with no server at all.
 

@@ -58,6 +58,13 @@ pub struct Channel {
     pub last_message_at: Option<i64>,
     #[serde(default)]
     pub topic: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub pin_count: u32,
+    /// Absent in channels from before their names could have spaces.
+    #[serde(default)]
+    pub slug: Option<String>,
     /// Per person, the newest message they have seen.
     #[serde(default)]
     pub reads: HashMap<String, ReadMark>,
@@ -113,6 +120,18 @@ fn is_there<'de, D: Deserializer<'de>>(from: D) -> Result<bool, D::Error> {
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChannelChange {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Empty clears it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub topic: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archived: Option<bool>,
+    /// `true` comes with a new board, named after the channel.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_project: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub informational: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -228,6 +247,15 @@ pub struct Message {
     /// `meeting`, `ai_notes`, `vault` or `system`; absent for ordinary messages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
+    /// What a voice message says, once someone has asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meeting: Option<Meeting>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_notes: Option<AiNotes>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault: Option<VaultCard>,
     /// Set on thread replies, which never belong in the channel's own list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_sk: Option<String>,
@@ -241,6 +269,8 @@ pub struct Message {
     /// Pinned to its channel: when.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_by: Option<String>,
     /// Epoch **seconds**; secrets only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
@@ -248,6 +278,57 @@ pub struct Message {
     pub deleted_at: Option<i64>,
     #[serde(skip)]
     pub delivery: Option<Delivery>,
+}
+
+/// A meeting's card, as the server keeps it up to date.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Meeting {
+    pub event_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub all_day: bool,
+    #[serde(default)]
+    pub start_at: i64,
+    #[serde(default)]
+    pub end_at: i64,
+    #[serde(default)]
+    pub participants: Vec<String>,
+    /// How it repeats is the calendar's business.
+    #[serde(default, rename = "recurrence", deserialize_with = "is_there")]
+    pub repeats: bool,
+    #[serde(default)]
+    pub cancelled: bool,
+}
+
+/// The notes the AI wrote of a call.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiNotes {
+    /// `pending`, `ready` or `failed`.
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub started_at: i64,
+    #[serde(default)]
+    pub ended_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// A secret of the Vault, shared: never the password, only its name.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultCard {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
 }
 
 impl Message {
@@ -385,7 +466,12 @@ pub enum ServerEvent {
         unread: Option<HashMap<String, u32>>,
     },
     #[serde(rename = "channel.created", alias = "channel.updated")]
-    ChannelChanged { channel: Channel },
+    ChannelChanged {
+        channel: Channel,
+        /// Of the `ClientAction::CreateChannel` it answers.
+        #[serde(default)]
+        request_id: Option<String>,
+    },
     #[serde(rename = "channel.deleted")]
     ChannelDeleted { channel_id: String },
     #[serde(rename = "channel.read")]
@@ -433,6 +519,10 @@ pub enum ServerEvent {
         deleted_at: Option<i64>,
         #[serde(default)]
         reply_to: Option<ReplySnapshot>,
+        #[serde(default)]
+        meeting: Option<Meeting>,
+        #[serde(default)]
+        ai_notes: Option<Box<AiNotes>>,
     },
     #[serde(rename = "message.deleted")]
     MessageDeleted { channel_id: String, sk: String },
@@ -591,6 +681,30 @@ pub enum ClientAction {
         channel_id: String,
         change: ChannelChange,
     },
+    /// Answered by `ServerEvent::ChannelChanged`, or an error, with the same request id.
+    #[serde(rename = "channel", serialize_with = "create_channel")]
+    CreateChannel {
+        name: String,
+        private: bool,
+        /// With a board of its own.
+        project: bool,
+        request_id: String,
+    },
+    #[serde(rename = "channel", serialize_with = "invite")]
+    Invite {
+        channel_id: String,
+        user_ids: Vec<String>,
+    },
+    #[serde(rename = "channel", serialize_with = "remove_member")]
+    RemoveMember {
+        channel_id: String,
+        user_id: String,
+    },
+    /// A channel, or a direct conversation for both people.
+    #[serde(rename = "channel", serialize_with = "delete_channel")]
+    DeleteChannel {
+        channel_id: String,
+    },
     /// Answered by `ServerEvent::DmOpened`.
     #[serde(rename = "channel", serialize_with = "open_dm")]
     OpenDm {
@@ -657,9 +771,41 @@ fn change_channel<S: Serializer>(
     to: S,
 ) -> Result<S::Ok, S::Error> {
     let mut body = json!(change);
+    if change.is_project == Some(true) {
+        body["board"] = json!({ "mode": "create" });
+    }
     body["op"] = json!("update");
     body["channelId"] = json!(channel_id);
     body.serialize(to)
+}
+
+fn create_channel<S: Serializer>(
+    name: &str,
+    private: &bool,
+    project: &bool,
+    request_id: &str,
+    to: S,
+) -> Result<S::Ok, S::Error> {
+    let visibility = if *private { "private" } else { "public" };
+    let mut body = json!({ "op": "create", "name": name, "visibility": visibility,
+        "requestId": request_id });
+    if *project {
+        body["isProject"] = json!(true);
+        body["board"] = json!({ "mode": "create" });
+    }
+    body.serialize(to)
+}
+
+fn invite<S: Serializer>(channel_id: &str, user_ids: &[String], to: S) -> Result<S::Ok, S::Error> {
+    json!({ "op": "invite", "channelId": channel_id, "userIds": user_ids }).serialize(to)
+}
+
+fn remove_member<S: Serializer>(channel_id: &str, user_id: &str, to: S) -> Result<S::Ok, S::Error> {
+    json!({ "op": "remove", "channelId": channel_id, "userId": user_id }).serialize(to)
+}
+
+fn delete_channel<S: Serializer>(channel_id: &str, to: S) -> Result<S::Ok, S::Error> {
+    json!({ "op": "delete", "channelId": channel_id }).serialize(to)
 }
 
 fn open_dm<S: Serializer>(with_user_id: &str, request_id: &str, to: S) -> Result<S::Ok, S::Error> {
@@ -724,11 +870,26 @@ impl ClientAction {
             Self::OrderChannels { .. } => "order".into(),
             // Each thing on its own: a new status doesn't take back a new priority.
             Self::ChangeChannel { channel_id, change } => format!(
-                "channel:{channel_id}:{}{}{}",
+                "channel:{channel_id}:{}{}{}{}{}",
                 change.priority.is_some(),
                 change.project_status.is_some(),
-                change.marketing.is_some() || change.informational.is_some()
+                change.marketing.is_some() || change.informational.is_some(),
+                change.archived.is_some(),
+                change.name.is_some()
+                    || change.topic.is_some()
+                    || change.description.is_some()
+                    || change.is_project.is_some()
             ),
+            Self::CreateChannel { request_id, .. } => format!("create:{request_id}"),
+            Self::Invite {
+                channel_id,
+                user_ids,
+            } => format!("invite:{channel_id}:{}", user_ids.join(",")),
+            Self::RemoveMember {
+                channel_id,
+                user_id,
+            } => format!("remove:{channel_id}:{user_id}"),
+            Self::DeleteChannel { channel_id } => format!("delete:{channel_id}"),
             Self::OpenDm { with_user_id, .. } => format!("dm:{with_user_id}"),
             Self::PresignPut { request_id, .. } | Self::PresignGet { request_id, .. } => {
                 format!("presign:{request_id}")

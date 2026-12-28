@@ -14,6 +14,7 @@ use slack_core::net::Status;
 use slack_core::notify::Alert;
 use slack_core::store::{ConversationRow, Glyph, Mark, RowOptions, Section, SidebarRow, Target};
 
+use super::channel_form::Form;
 use super::{avatar, icon_button, open_link, tip, when};
 use crate::assets::{Icon, LOGO, icon};
 use crate::chat::{Chat, ChatEvent, now_ms};
@@ -31,6 +32,9 @@ pub enum SidebarEvent {
     Search,
     /// It is a rail now, or no longer.
     Resized,
+    /// One of the web's apps, by its path.
+    Web(&'static str),
+    Form(Form),
 }
 
 /// What is open over the list.
@@ -378,8 +382,8 @@ impl SidebarView {
         let new_dm = cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::Search));
         let action = match section {
             Section::Channels => Some(
-                plus("new-channel", "Create channel (in the browser)")
-                    .on_click(|_, _, cx| open_link(&format!("{}/app", super::SITE), cx)),
+                plus("new-channel", "Create channel")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::Form(Form::Create)))),
             ),
             Section::DirectMessages => Some(plus("new-dm", "New direct message").on_click(new_dm)),
             Section::Archived if rail => {
@@ -433,11 +437,11 @@ impl SidebarView {
         div().pt_3().child(heading).into_any_element()
     }
 
-    /// The rest of the web app, which opens in the browser.
+    /// The rest of the web app, which opens in a window of its own.
     fn apps(&self, rail: bool, cx: &Context<Self>) -> Vec<AnyElement> {
         let team = self.chat.read(cx).store.me().role != Role::Guest;
         let tools_open = cx.global::<Settings>().tools_open;
-        let app = |label: &'static str, glyph: Icon, url: String| {
+        let app = |label: &'static str, glyph: Icon, path: &'static str| {
             let row = div()
                 .id(label)
                 .w_full()
@@ -451,16 +455,19 @@ impl SidebarView {
                 .text_color(color(theme::MUTED))
                 .hover(|s| s.bg(color(theme::HOVER)).text_color(color(theme::TEXT)))
                 .child(icon(glyph, if rail { 18. } else { 15. }))
-                .on_click(move |_, _, cx| open_link(&url, cx));
+                .on_click(cx.listener(move |_, _, _, cx| match path.starts_with('/') {
+                    true => cx.emit(SidebarEvent::Web(path)),
+                    // Another site.
+                    false => open_link(path, cx),
+                }));
             match rail {
                 true => row.justify_center().tooltip(tip(label.into())),
                 false => row
                     .child(div().flex_1().min_w_0().truncate().child(label))
-                    .child(icon(Icon::Link, 12.).opacity(0.6)),
+                    .children((!path.starts_with('/')).then(|| icon(Icon::Link, 12.).opacity(0.6))),
             }
             .into_any_element()
         };
-        let at = |path: &str| format!("{}/app/{path}", super::SITE);
         let mut rows = vec![
             match rail {
                 true => div()
@@ -481,20 +488,20 @@ impl SidebarView {
                 ),
             }
             .into_any_element(),
-            app("AI News", Icon::Newspaper, at("news")),
-            app("Vault", Icon::Lock, at("vault")),
+            app("AI News", Icon::Newspaper, "/app/news"),
+            app("Vault", Icon::Lock, "/app/vault"),
         ];
         if team {
-            rows.push(app("Música", Icon::Music, at("music")));
-            rows.push(app("Sales", Icon::Sales, at("sales")));
-            rows.push(app("Discovery", Icon::Compass, DISCOVERY.into()));
+            rows.push(app("Música", Icon::Music, "/app/music"));
+            rows.push(app("Sales", Icon::Sales, "/app/sales"));
+            rows.push(app("Discovery", Icon::Compass, DISCOVERY));
         }
         let tools = || {
             [
-                app("Task Manager", Icon::Kanban, at("tasks")),
-                app("Calendar", Icon::Calendar, at("calendar")),
-                app("AI Notes", Icon::Sparkles, at("notes")),
-                app("AI Skills", Icon::Puzzle, at("skills")),
+                app("Task Manager", Icon::Kanban, "/app/tasks"),
+                app("Calendar", Icon::Calendar, "/app/calendar"),
+                app("AI Notes", Icon::Sparkles, "/app/notes"),
+                app("AI Skills", Icon::Puzzle, "/app/skills"),
             ]
         };
         if rail {
@@ -979,7 +986,7 @@ impl SidebarView {
                 })),
             )
             .child(
-                entry("profile-web", Icon::Link, "Profile and the rest").on_click(cx.listener(
+                entry("all-of-it", Icon::Globe, "Open in browser").on_click(cx.listener(
                     |this, _, _, cx| {
                         this.close_panel(cx);
                         open_link(&format!("{}/app", super::SITE), cx);
@@ -1005,8 +1012,7 @@ impl SidebarView {
             .into_any_element()
     }
 
-    /// What can be done with a conversation. Editing, archiving and deleting a channel are
-    /// the browser's.
+    /// What can be done with a conversation.
     fn options(&self, channel_id: &str, cx: &Context<Self>) -> Option<AnyElement> {
         let RowOptions {
             pinned,
@@ -1015,7 +1021,21 @@ impl SidebarView {
             status,
             priority: level,
             section,
+            edits,
+            archives,
+            deletes,
+            invites,
         } = self.chat.read(cx).store.row_options(channel_id)?;
+        let store = &self.chat.read(cx).store;
+        let archived = store.channel(channel_id).is_some_and(|c| c.archived);
+        let dm = store.is_dm(channel_id);
+        let form = |id: &'static str, glyph: Icon, label: &'static str, form: Form| {
+            entry(id, glyph, label).on_click(cx.listener(move |this, _, _, cx| {
+                this.close_panel(cx);
+                cx.emit(SidebarEvent::Form(form.clone()));
+            }))
+        };
+        let of = |make: fn(String) -> Form| make(channel_id.to_owned());
         let id = channel_id.to_owned();
         let pin = entry(
             "pin",
@@ -1114,6 +1134,26 @@ impl SidebarView {
                 .children(priorities)
                 .children(statuses)
                 .children(sections)
+                .children(edits.then(|| form("edit", Icon::Pencil, "Edit channel", of(Form::Edit))))
+                .children(
+                    invites
+                        .then(|| form("invite", Icon::UserPlus, "Invite people", of(Form::Invite))),
+                )
+                .children(archives.then(|| {
+                    let label = match archived {
+                        true => "Restore channel",
+                        false => "Archive channel",
+                    };
+                    form("archive", Icon::Archive, label, of(Form::Archive))
+                }))
+                .children(deletes.then(|| {
+                    let label = match dm {
+                        true => "Delete conversation",
+                        false => "Delete channel",
+                    };
+                    form("delete", Icon::Trash, label, of(Form::Delete))
+                        .text_color(color(theme::DANGER))
+                }))
                 .child(
                     entry("in-browser", Icon::Link, "Open in browser").on_click(cx.listener(
                         move |this, _, _, cx| {

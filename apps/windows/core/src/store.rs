@@ -808,7 +808,7 @@ impl Store {
                 }
                 Changed::ALL
             }
-            ServerEvent::ChannelChanged { channel } => {
+            ServerEvent::ChannelChanged { channel, .. } => {
                 self.channels.insert(channel.channel_id.clone(), channel);
                 Changed::ALL
             }
@@ -877,9 +877,17 @@ impl Store {
                 is_edited,
                 deleted_at,
                 reply_to,
+                meeting,
+                ai_notes,
             } => self.change(&channel_id, &sk, |m| {
                 m.text = text;
                 m.is_edited |= is_edited;
+                if meeting.is_some() {
+                    m.meeting = meeting;
+                }
+                if let Some(notes) = ai_notes {
+                    m.ai_notes = Some(*notes);
+                }
                 if reply_to.is_some() {
                     m.reply_to = reply_to;
                 }
