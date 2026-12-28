@@ -36,13 +36,13 @@ pub const LOGO: &str = "logo.png";
 
 icons! {
     Archive = "archive",
-    BellOff = "bell-off",
     Bell = "bell",
     Browser = "browser",
     Calendar = "calendar",
     Captions = "captions",
     Check = "check",
     ChevronDown = "chevron-down",
+    ChevronRight = "chevron-right",
     ChevronUp = "chevron-up",
     Clock = "clock",
     Close = "close",

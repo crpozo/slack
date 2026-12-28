@@ -501,6 +501,11 @@ impl Chat {
         .detach();
     }
 
+    /// The name the others see. It changes here when the server says so.
+    pub fn rename_me(&mut self, display_name: String) {
+        self.send(ClientAction::RenameMe { display_name });
+    }
+
     // --- Channels --------------------------------------------------------------------------
 
     /// Answered with [`ChatEvent::ChannelMade`], once the people are in it too.

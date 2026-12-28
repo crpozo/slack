@@ -17,6 +17,8 @@ pub struct Modal {
     /// Under the title, outside of what scrolls.
     pub tabs: Option<AnyElement>,
     pub body: AnyElement,
+    /// As tall as this, all of it for the body, which then doesn't scroll.
+    pub height: Option<f32>,
     pub buttons: Vec<AnyElement>,
 }
 
@@ -74,8 +76,9 @@ where
                         ),
                 )
                 .children(modal.tabs)
-                .child(
-                    div()
+                .child(match modal.height {
+                    Some(height) => div().h(px(height)).min_h_0().child(modal.body),
+                    None => div()
                         .relative()
                         .flex_1()
                         .min_h_0()
@@ -91,7 +94,7 @@ where
                                 .child(div().p_5().child(modal.body)),
                         )
                         .child(Scrollbar::vertical(&modal.scroll)),
-                )
+                })
                 .children((!modal.buttons.is_empty()).then(|| {
                     div()
                         .flex_none()

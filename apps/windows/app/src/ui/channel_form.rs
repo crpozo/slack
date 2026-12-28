@@ -547,6 +547,7 @@ impl Render for ChannelForm {
                 scroll: self.scroll.clone(),
                 tabs: None,
                 body: div().children(body).children(error).into_any_element(),
+                height: None,
                 buttons: vec![no.into_any_element(), yes.into_any_element()],
             },
             move |_, cx| {

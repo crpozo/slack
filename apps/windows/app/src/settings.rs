@@ -9,6 +9,8 @@ use slack_core::session::data_dir;
 pub struct Settings {
     pub sounds: bool,
     pub notifications: bool,
+    /// Of the sounds, from 0 to 1.
+    pub volume: f32,
     pub light: bool,
     /// The sidebar as a rail of icons.
     pub rail: bool,
@@ -24,6 +26,7 @@ impl Default for Settings {
         Self {
             sounds: true,
             notifications: true,
+            volume: 1.,
             light: false,
             rail: false,
             archived_open: false,

@@ -11,13 +11,25 @@ use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowPlacement, GetWindowRect, IsIconic, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED,
-    SW_SHOWMINIMIZED, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow,
-    SetWindowPos, ShowWindow, ShowWindowAsync, WINDOWPLACEMENT, WPF_RESTORETOMAXIMIZED,
+    GetForegroundWindow, GetWindowPlacement, GetWindowRect, IsIconic, SW_HIDE, SW_RESTORE, SW_SHOW,
+    SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    SetForegroundWindow, SetWindowPos, ShowWindow, ShowWindowAsync, WINDOWPLACEMENT,
+    WPF_RESTORETOMAXIMIZED,
 };
 use windows::core::HSTRING;
+
+/// The keyboard, back from a window inside this one. Not from another program's.
+pub fn focus(hwnd: isize) {
+    let window = HWND(hwnd as _);
+    unsafe {
+        if GetFocus() != window && GetForegroundWindow() == window {
+            let _ = SetFocus(Some(window));
+        }
+    }
+}
 
 pub fn hide(hwnd: isize) {
     let _ = unsafe { ShowWindowAsync(HWND(hwnd as _), SW_HIDE) };

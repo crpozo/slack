@@ -781,6 +781,7 @@ impl Render for Details {
                 scroll: self.scroll.clone(),
                 tabs: Some(self.tabs(cx)),
                 body: div().min_h(px(260.)).children(rows).into_any_element(),
+                height: None,
                 buttons: Vec::new(),
             },
             move |_, cx| {

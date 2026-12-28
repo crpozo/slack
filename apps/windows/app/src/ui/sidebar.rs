@@ -15,7 +15,7 @@ use slack_core::notify::Alert;
 use slack_core::store::{ConversationRow, Glyph, Mark, RowOptions, Section, SidebarRow, Target};
 
 use super::channel_form::Form;
-use super::{avatar, icon_button, open_link, tip, when};
+use super::{Cover, avatar, icon_button, open_link, tip, when};
 use crate::assets::{Icon, LOGO, icon};
 use crate::chat::{Chat, ChatEvent, now_ms};
 use crate::settings::Settings;
@@ -35,6 +35,7 @@ pub enum SidebarEvent {
     /// One of the web's apps, by its path.
     Web(&'static str),
     Form(Form),
+    Preferences,
 }
 
 /// What is open over the list.
@@ -45,7 +46,8 @@ enum Panel {
         at: Point<Pixels>,
     },
     Bell(Point<Pixels>),
-    Settings(Point<Pixels>),
+    /// Before signing out.
+    Leave(Point<Pixels>),
 }
 
 pub struct SidebarView {
@@ -212,6 +214,15 @@ impl SidebarView {
             self.panel = Some(panel);
         }
         cx.notify();
+    }
+
+    /// Closes the panel. False: there was none.
+    pub(super) fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = self.panel.is_some();
+        if open {
+            self.close_panel(cx);
+        }
+        open
     }
 
     fn close_panel(&mut self, cx: &mut Context<Self>) {
@@ -763,10 +774,11 @@ impl SidebarView {
     fn footer(&self, rail: bool, cx: &Context<Self>) -> AnyElement {
         let email = self.chat.read(cx).store.me().email.clone();
         let light = theme::is_light();
-        let settings =
-            |this: &mut Self, event: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
-                this.open_panel(Panel::Settings(event.position()), cx)
-            };
+        type OnClick =
+            fn(&mut SidebarView, &gpui::ClickEvent, &mut Window, &mut Context<SidebarView>);
+        let settings: OnClick = |_, _, _, cx| cx.emit(SidebarEvent::Preferences);
+        let leave: OnClick =
+            |this, event, _, cx| this.open_panel(Panel::Leave(event.position()), cx);
         let theme_button = icon_button("theme", if light { Icon::Moon } else { Icon::Sun }, 17.)
             .tooltip(tip(if light { "Dark theme" } else { "Light theme" }.into()))
             .on_click(cx.listener(|_, _, _, cx| {
@@ -834,7 +846,7 @@ impl SidebarView {
             .child(
                 icon_button("sign-out", Icon::LogOut, 17.)
                     .tooltip(tip("Sign out".into()))
-                    .on_click(cx.listener(settings)),
+                    .on_click(cx.listener(leave)),
             )
             .into_any_element()
     }
@@ -848,7 +860,7 @@ impl SidebarView {
                 (*at, Anchor::TopLeft, 0., self.options(channel_id, cx)?)
             }
             Panel::Bell(at) => (*at, Anchor::TopLeft, 20., self.bell(cx)),
-            Panel::Settings(at) => (*at, Anchor::BottomLeft, -24., self.settings(cx)),
+            Panel::Leave(at) => (*at, Anchor::BottomLeft, -24., self.leave(cx)),
         };
         let close = cx.listener(|this, _, _, cx| {
             this.closed = this.panel.take().map(|panel| (panel, Instant::now()));
@@ -951,48 +963,10 @@ impl SidebarView {
             .into_any_element()
     }
 
-    fn settings(&self, cx: &Context<Self>) -> AnyElement {
-        let settings = cx.global::<Settings>();
-        let toggle = |id: &'static str, glyph: Icon, label: &'static str, on: bool| {
-            entry(id, glyph, label)
-                .child(div().flex_1())
-                .children(on.then(|| icon(Icon::Check, 15.).text_color(color(theme::ACCENT))))
-        };
+    fn leave(&self, cx: &Context<Self>) -> AnyElement {
         div()
-            .w(px(250.))
+            .w(px(200.))
             .p_1()
-            .child(
-                toggle("sounds", Icon::Play, "Sounds", settings.sounds).on_click(cx.listener(
-                    |_, _, _, cx| {
-                        Settings::change(cx, |s| s.sounds = !s.sounds);
-                        cx.notify();
-                    },
-                )),
-            )
-            .child(
-                toggle(
-                    "notifications",
-                    if settings.notifications {
-                        Icon::Bell
-                    } else {
-                        Icon::BellOff
-                    },
-                    "Notifications",
-                    settings.notifications,
-                )
-                .on_click(cx.listener(|_, _, _, cx| {
-                    Settings::change(cx, |s| s.notifications = !s.notifications);
-                    cx.notify();
-                })),
-            )
-            .child(
-                entry("all-of-it", Icon::Globe, "Open in browser").on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.close_panel(cx);
-                        open_link(&format!("{}/app", super::SITE), cx);
-                    },
-                )),
-            )
             .child(
                 entry("sign-out-yes", Icon::LogOut, "Sign out")
                     .text_color(color(theme::DANGER))
@@ -1000,14 +974,6 @@ impl SidebarView {
                         this.close_panel(cx);
                         this.chat.update(cx, |_, cx| cx.emit(ChatEvent::SignOut));
                     })),
-            )
-            .child(
-                div()
-                    .px_2()
-                    .py_1()
-                    .text_size(px(12.))
-                    .text_color(color(theme::MUTED))
-                    .child(concat!("Version ", env!("CARGO_PKG_VERSION"))),
             )
             .into_any_element()
     }
@@ -1237,5 +1203,6 @@ impl Render for SidebarView {
             .child(self.list(rail, cx))
             .child(self.footer(rail, cx))
             .children(self.panel(cx))
+            .child(Cover::while_drawn("sidebar", self.panel.is_some()))
     }
 }

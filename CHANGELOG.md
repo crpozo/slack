@@ -13,6 +13,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 - **The native app does what was missing** (0.2.0): @mentions as you type, pins, files and links, the
   people of a channel, creating and editing channels, transcripts, link previews and cards. Boards,
   the calendar, the Vault and the other apps open in a window of the app, with no browser to go to.
+- **Videos, PDFs and settings inside the native app** (0.3.0): a video plays in its message, a PDF opens
+  over the conversation, and the settings are one window with the name, the volume, the microphone,
+  the camera with its preview, and the password.
 
 - **Calls on a phone start on the earpiece, with a speaker button:** a voice call made or taken
   from a phone no longer blasts out of the loudspeaker. It sounds on the earpiece, like a phone

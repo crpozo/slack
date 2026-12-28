@@ -844,6 +844,10 @@ impl World {
                 vec![json!({ "type": "channel.deleted", "channelId": channel_id })]
             }
             ("user", "list") => vec![user_list(), self.user_prefs()],
+            ("user", "update") => vec![json!({ "type": "user.updated", "user": {
+                "userId": user_id(ME), "email": "persona0@example.test",
+                "displayName": frame["displayName"], "role": "admin", "updatedAt": now(),
+            } })],
             ("history", _) => {
                 if frame["thread"].is_null() {
                     self.open = channel_id.into();

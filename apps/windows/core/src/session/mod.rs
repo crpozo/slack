@@ -202,6 +202,22 @@ impl Session {
         ])
     }
 
+    /// Cognito wants the current one too. Neither is kept anywhere.
+    pub async fn change_password(
+        &self,
+        current: Zeroizing<String>,
+        new: Zeroizing<String>,
+    ) -> Result<(), AuthError> {
+        const FAILED: &str = "Couldn't change your password. Please try again.";
+        let Some(cognito) = &self.cognito else {
+            return Err(AuthError("There are no passwords here.".into()));
+        };
+        let refresh = self.tokens.lock().await.refresh.clone();
+        let renewed = cognito.refresh(&refresh).await;
+        let access = renewed.map_err(|_| AuthError(FAILED.into()))?.access;
+        cognito.change_password(&access, &current, &new).await
+    }
+
     fn live(&self) -> MutexGuard<'_, bool> {
         self.live.lock().unwrap_or_else(PoisonError::into_inner)
     }

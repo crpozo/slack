@@ -19,7 +19,7 @@ use slack_core::model::{UserProfile, text_too_long};
 use super::conversation::Side;
 use super::emoji::{EmojiEvent, EmojiPicker};
 use super::message::size;
-use super::{icon_button, tip};
+use super::{Cover, icon_button, tip};
 use crate::assets::{Icon, icon};
 use crate::chat::{Chat, ChatEvent, Outgoing, Upload, UploadState};
 use crate::platform::audio::Recorder;
@@ -892,6 +892,13 @@ impl Render for ComposerView {
                 }
             }))
             .children(self.suggestions(cx))
+            .child(Cover::while_drawn(
+                match self.side {
+                    Side::Channel => "composer",
+                    Side::Thread => "thread-composer",
+                },
+                self.picker.is_some() || self.mentioning.is_some(),
+            ))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.attach(
                     paths.paths().iter().cloned().map(Source::Path).collect(),

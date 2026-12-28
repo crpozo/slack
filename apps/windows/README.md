@@ -39,9 +39,17 @@ own. The app lends it its WebSocket and its token (`core/src/net`, `app/src/call
 Boards, the calendar and the rest open in a WebView2 window that exists only while it is used
 (`app/src/webapps.rs`). The page is the web app itself, without its list of conversations, signed in
 with this app's session. The session is handed over in a message, only to the web app's own address,
-and WebView2 runs in private mode: nothing of it is written to the disk. A video or a PDF of a message
-opens in another window like that one. Pictures, Markdown and text files open in the app itself, and a
+and WebView2 runs in private mode: nothing of it is written to the disk. The video of a message
+and a PDF go in windows like that one, but inside the app's: a child window over a hole left in what
+the app draws (`app/src/ui/spot.rs`), which follows it, is cut where the list ends, and steps aside
+for whatever opens over the conversation. Pictures, Markdown and text files open in the app itself, and a
 video shows its first frame in the conversation (`app/src/platform/frame.rs`, with Windows' codecs).
+
+## The settings
+
+`app/src/ui/preferences.rs`. The microphone, the camera and the use of the graphics card are the calls'
+page's own preferences, in its `localStorage`: the camera's window is a page of the same site, with the
+same folder, that writes them and shows the camera while it is on screen.
 
 ## Publish a version
 

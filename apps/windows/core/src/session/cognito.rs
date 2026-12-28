@@ -154,6 +154,23 @@ impl Cognito {
         })
     }
 
+    /// `access`: a token of the person who changes it. Their other devices stay signed in.
+    pub async fn change_password(
+        &self,
+        access: &str,
+        current: &str,
+        new: &str,
+    ) -> Result<(), AuthError> {
+        let http = client().map_err(change_error)?;
+        let request = json!({
+            "AccessToken": access,
+            "PreviousPassword": current,
+            "ProposedPassword": new,
+        });
+        let changed = self.call(&http, "ChangePassword", &request).await;
+        changed.map(drop).map_err(change_error)
+    }
+
     /// The answer to `PASSWORD_VERIFIER`. `None`: the challenge lacks something.
     fn password_answer(&self, srp: &Srp, challenge: &Answer, password: &str) -> Option<Value> {
         let parameters = challenge.challenge_parameters.as_ref()?;
@@ -267,6 +284,24 @@ fn refresh_error(failure: Failure) -> TokenError {
         }
         _ => TokenError::Unavailable,
     }
+}
+
+/// `authErrorMessage` of apps/web/src/lib/auth.ts, for changing the password.
+fn change_error(failure: Failure) -> AuthError {
+    let text = match &failure {
+        Failure::Offline => "You're offline. Check your connection and try again.",
+        Failure::Refused { name, .. } => match name.as_str() {
+            "NotAuthorizedException" => "Your current password is incorrect.",
+            "InvalidPasswordException" => "Choose a password of at least 8 characters.",
+            "InvalidParameterException" => "Passwords can't start or end with a space.",
+            "LimitExceededException"
+            | "TooManyRequestsException"
+            | "TooManyFailedAttemptsException" => "Too many attempts. Wait a moment and try again.",
+            _ => "Couldn't change your password. Please try again.",
+        },
+        Failure::Unexpected => "Couldn't change your password. Please try again.",
+    };
+    AuthError(text.into())
 }
 
 /// `authErrorMessage` of apps/web/src/lib/auth.ts, for signing in.

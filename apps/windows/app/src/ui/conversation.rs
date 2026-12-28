@@ -13,7 +13,6 @@ use gpui::{
     Subscription, Task, Window, anchored, deferred, div, list, px,
 };
 use gpui_base::Scrollbar;
-use gpui_base::input::Escape;
 use slack_core::links::Video;
 use slack_core::model::{Attachment, ChannelType, Message};
 use slack_core::store::{Mark, Store, is_grouped};
@@ -23,16 +22,23 @@ use super::composer::{ComposerEvent, ComposerView};
 use super::details::Tab;
 use super::emoji::{EmojiEvent, EmojiPicker};
 use super::images::Images;
-use super::{icon_button, message, sidebar, tip, when};
+use super::spot::Spot;
+use super::{Cover, icon_button, message, sidebar, tip, when};
 use crate::assets::{Icon, icon};
 use crate::chat::{Chat, ChatEvent, now_ms};
 use crate::settings::Settings;
 use crate::theme::{self, Token, color};
+use crate::webapps::{WebApps, WebEvent, Which};
 
 /// Ask for the page before when this few rows are left above.
 const OLDER_AHEAD: usize = 12;
 /// How long a message that was jumped to stays marked.
 const MARKED: Duration = Duration::from_secs(3);
+/// Under a video, its name and its buttons.
+const BUTTONS: f32 = 34.;
+/// How often it looks if a video is drawn, and how many times.
+const TRIES: usize = 10;
+const DRAWN: Duration = Duration::from_millis(60);
 /// Someone who stops writing without sending is forgotten after this.
 const TYPING: Duration = Duration::from_secs(6);
 
@@ -69,14 +75,21 @@ impl Side {
 }
 
 pub enum ConversationEvent {
-    /// Show this file, whatever it is.
-    View(Attachment),
+    /// Show this file, whatever it is. A video plays where the message leaves a hole for
+    /// it, by this id.
+    View {
+        file: Attachment,
+        id: String,
+    },
     /// Call the other person, or join or start the channel's call.
     Call {
         channel_id: String,
         video: bool,
     },
-    YouTube(Video),
+    YouTube {
+        id: String,
+        video: Video,
+    },
     /// A page of the web app, by its path.
     Web(String),
     /// The conversation's files, pins and people.
@@ -131,8 +144,14 @@ pub struct ConversationView {
     online: bool,
     /// How many people are in this channel's call.
     in_call: usize,
+    /// Plays the videos inside the app. Absent without a server.
+    player: Option<(Entity<WebApps>, Subscription)>,
+    spot: Spot,
+    /// How wide a message's text can be, and how tall the list is.
+    room: (f32, f32),
+    _reveal: Task<()>,
     _typing: Task<()>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl EventEmitter<ConversationEvent> for ConversationView {}
@@ -155,6 +174,12 @@ impl ConversationView {
             }),
             // A picture arrived: the space was already kept for it, so nothing moves.
             cx.observe(&images, |_, _, cx| cx.notify()),
+            // Something opened over the conversation, or closed: a video makes room for it.
+            cx.observe_global::<Cover>(|this, cx| {
+                if this.plays_here(cx) {
+                    cx.notify();
+                }
+            }),
         ];
         let list = ListState::new(0, ListAlignment::Bottom, px(400.));
         list.set_follow_mode(FollowMode::Tail);
@@ -195,6 +220,10 @@ impl ConversationView {
             typing: Vec::new(),
             online: false,
             in_call: 0,
+            player: None,
+            spot: Spot::default(),
+            room: (0., 0.),
+            _reveal: Task::ready(()),
             _typing: Task::ready(()),
             _subscriptions,
         };
@@ -206,6 +235,86 @@ impl ConversationView {
         if self.in_call != people {
             self.in_call = people;
             cx.notify();
+        }
+    }
+
+    pub fn set_player(&mut self, player: Entity<WebApps>, cx: &mut Context<Self>) {
+        let events = cx.subscribe(&player, |this, _, event, cx| {
+            if matches!(event, WebEvent::Playing) {
+                this.sync(cx);
+                if this.plays_here(cx) {
+                    this.reveal_video(cx);
+                }
+            }
+        });
+        self.player = Some((player, events));
+    }
+
+    /// The video that plays inside the app, if there is one.
+    fn playing(&self, cx: &gpui::App) -> Option<String> {
+        let (player, _) = self.player.as_ref()?;
+        player.read(cx).playing().map(str::to_owned)
+    }
+
+    fn plays_here(&self, cx: &gpui::App) -> bool {
+        let side = format!("{:?}/", self.side);
+        self.playing(cx).is_some_and(|id| id.starts_with(&side))
+    }
+
+    /// A video grows when it plays: all of it on screen, once it is known where it ended up.
+    fn reveal_video(&mut self, cx: &mut Context<Self>) {
+        self.spot.forget();
+        self._reveal = cx.spawn(async move |this, cx| {
+            for _ in 0..TRIES {
+                cx.background_executor().timer(DRAWN).await;
+                match this.update(cx, |this, cx| this.bring_video(cx)) {
+                    Ok(false) => {}
+                    Ok(true) | Err(_) => break,
+                }
+            }
+        });
+    }
+
+    /// False: the video isn't drawn yet.
+    fn bring_video(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(video) = self.spot.last() else {
+            return false;
+        };
+        let list = self.list.viewport_bounds();
+        let below = video.bottom() + px(BUTTONS) - list.bottom();
+        let above = video.top() - list.top();
+        if below > px(0.) {
+            self.list.scroll_by(below);
+        } else if above < px(0.) {
+            // At its end, the list counts from there and not from what is seen first.
+            let at_end = self.list.logical_scroll_top().item_ix >= self.list.item_count();
+            let from = if at_end { list.size.height } else { px(0.) };
+            self.list.scroll_by(above - from);
+        }
+        cx.notify();
+        true
+    }
+
+    /// Closes the menu that is open. False: none was.
+    pub(super) fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = self.menu.take().is_some() | self.more.take().is_some();
+        if open {
+            cx.notify();
+        }
+        open
+    }
+
+    pub(super) fn stop(&mut self, cx: &mut Context<Self>) {
+        if self.plays_here(cx)
+            && let Some((player, _)) = &self.player
+        {
+            player.update(cx, |player, cx| player.stop(cx));
+        }
+    }
+
+    pub(super) fn pop_out(&mut self, cx: &mut Context<Self>) {
+        if let Some((player, _)) = &self.player {
+            player.update(cx, |player, cx| player.pop_out(cx));
         }
     }
 
@@ -247,6 +356,7 @@ impl ConversationView {
     }
 
     fn opened(&mut self, cx: &mut Context<Self>) {
+        self.stop(cx);
         self.revealed.clear();
         self.menu = None;
         self.marked = None;
@@ -323,6 +433,7 @@ impl ConversationView {
             hasher.finish()
         };
         let mut previous: Option<(&Message, time::Date)> = None;
+        let playing = self.playing(cx).unwrap_or_default();
         for (index, message) in messages.iter().enumerate() {
             let day = when::day_of(message.created_at);
             let same_day = previous.is_some_and(|(_, d)| d == day);
@@ -349,6 +460,8 @@ impl ConversationView {
             let extras = (
                 link.is_some_and(|link| chat.preview(&link).is_some()),
                 chat.is_transcribing(&message.sk),
+                !playing.is_empty()
+                    && playing.starts_with(&message::stage_prefix(self.side, &message.message_id)),
             );
             keys.push(message::key(message, &author, grouped, revealed, extras));
             ids.push(id_of(&message.message_id));
@@ -454,7 +567,8 @@ impl ConversationView {
         }
     }
 
-    fn file_actions(&self, cx: &Context<Self>) -> Actions {
+    fn file_actions(&self, message_id: &str, cx: &Context<Self>) -> Actions {
+        let (side, message_id) = (self.side, message_id.to_owned());
         let on = |act: fn(&mut Chat, &Attachment, &mut Context<Chat>)| {
             let chat = self.chat.clone();
             Rc::new(move |file: &Attachment, _: &mut Window, cx: &mut App| {
@@ -465,7 +579,8 @@ impl ConversationView {
         Actions {
             view: Rc::new(move |file, _, cx| {
                 let file = file.clone();
-                let _ = view.update(cx, |_, cx| cx.emit(ConversationEvent::View(file)));
+                let id = message::stage_id(side, &message_id, &file.key);
+                let _ = view.update(cx, |_, cx| cx.emit(ConversationEvent::View { file, id }));
             }),
             save: on(|chat, file, cx| chat.save_file(file, cx)),
             toggle_audio: on(Chat::toggle_audio),
@@ -498,9 +613,14 @@ impl ConversationView {
                     }
                     Some((link, page?))
                 });
+                let playing = self.playing(cx);
+                let room = self.room;
                 let chat = self.chat.read(cx);
                 let store = &chat.store;
                 let view = message::View {
+                    playing,
+                    spot: self.spot.clone(),
+                    room,
                     preview,
                     transcribing: chat.is_transcribing(&message.sk),
                     author: store.author_of(&message),
@@ -515,7 +635,7 @@ impl ConversationView {
                     can_react: store.can_react(&message),
                     side: self.side,
                 };
-                let actions = self.file_actions(cx);
+                let actions = self.file_actions(&message.message_id, cx);
                 message::render(&message, view, &actions, &self.images, window, cx)
             }
             None => div().into_any_element(),
@@ -835,9 +955,12 @@ impl ConversationView {
         // Always there, so the list doesn't jump when somebody starts writing.
         Some(
             div()
-                .h(px(18.))
+                .h(px(26.))
                 .flex_none()
-                .px_4()
+                // Under the messages' text, and with air on both sides.
+                .pl(px(64.))
+                .pr_4()
+                .pt(px(3.))
                 .truncate()
                 .text_size(px(12.))
                 .text_color(color(theme::MUTED))
@@ -997,6 +1120,12 @@ fn rule(label: SharedString, edge: Token, text: Token) -> AnyElement {
 
 impl Render for ConversationView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Without what goes beside the text: the edges, the picture and the bar.
+        let list_size = self.list.viewport_bounds().size;
+        self.room = (
+            f32::from(list_size.width) - 96.,
+            f32::from(list_size.height),
+        );
         let store = &self.chat.read(cx).store;
         let loading = match self.side {
             Side::Channel => store.is_loading(),
@@ -1027,12 +1156,6 @@ impl Render for ConversationView {
             .size_full()
             .flex()
             .flex_col()
-            .capture_action(cx.listener(|this, _: &Escape, _, cx| {
-                if this.menu.take().is_some() {
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }))
             .children(self.header(cx))
             .child(
                 div()
@@ -1056,5 +1179,14 @@ impl Render for ConversationView {
             })
             .children(self.menu(cx))
             .children(self.more(cx))
+            .children(self.plays_here(cx).then(|| {
+                let covered = self.menu.is_some() || self.more.is_some() || Cover::any(cx);
+                let player = self.player.as_ref().map(|(player, _)| player.downgrade());
+                self.spot.settle(covered, move |place, cx| {
+                    if let Some(player) = &player {
+                        let _ = player.update(cx, |player, _| player.place(Which::Video, place));
+                    }
+                })
+            }))
     }
 }

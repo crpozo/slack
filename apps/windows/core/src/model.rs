@@ -666,6 +666,11 @@ pub enum ClientAction {
         sk: String,
         pinned: bool,
     },
+    /// What the others see. Answered to everyone by `ServerEvent::UserUpdated`.
+    #[serde(rename = "user", serialize_with = "rename_me")]
+    RenameMe {
+        display_name: String,
+    },
     /// Pins a conversation to the top of this person's sidebar.
     #[serde(rename = "user", serialize_with = "pin_chat")]
     PinChat {
@@ -756,6 +761,10 @@ fn unsigned<S: Serializer>(files: &[Attachment], to: S) -> Result<S::Ok, S::Erro
 }
 
 // Several actions of the protocol share a name and differ in their `op`.
+
+fn rename_me<S: Serializer>(display_name: &str, to: S) -> Result<S::Ok, S::Error> {
+    json!({ "op": "update", "displayName": display_name }).serialize(to)
+}
 
 fn pin_chat<S: Serializer>(channel_id: &str, pinned: &bool, to: S) -> Result<S::Ok, S::Error> {
     json!({ "op": "pin", "channelId": channel_id, "pinned": pinned }).serialize(to)
@@ -866,6 +875,7 @@ impl ClientAction {
             Self::Edit { channel_id, sk, .. } => format!("edit:{channel_id}:{sk}"),
             Self::Typing { channel_id } => format!("typing:{channel_id}"),
             Self::Pin { channel_id, sk, .. } => format!("pin:{channel_id}:{sk}"),
+            Self::RenameMe { .. } => "rename-me".into(),
             Self::PinChat { channel_id, .. } => format!("pin-chat:{channel_id}"),
             Self::OrderChannels { .. } => "order".into(),
             // Each thing on its own: a new status doesn't take back a new priority.

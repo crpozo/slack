@@ -1,5 +1,6 @@
 //! What stays the web app's: boards, the calendar, the Vault and the rest, in one window that
-//! exists only while it is used, and the videos of a message in another.
+//! exists only while it is used; and what only a browser can show, inside the app: the video
+//! of a message, a PDF, and the camera while its settings are open.
 //!
 //! The window is signed in with this app's own session. The page asks for it and it is handed
 //! over in a message, only to the web app's own address; WebView2 keeps it in memory (private
@@ -11,12 +12,12 @@ use std::sync::Arc;
 use futures::StreamExt as _;
 use futures::channel::mpsc;
 use gpui::{Context, EventEmitter, Task};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use slack_core::Background;
-use slack_core::links::Video;
 use slack_core::session::Session;
 
-use crate::platform::webcall::{CallEvent, CallWindow, LARGE, NORMAL, Page, origin_of};
+use crate::platform::webcall::{CallEvent, CallWindow, LARGE, NORMAL, Page, Place, origin_of};
 use crate::theme;
 
 const YOUTUBE: &str = "https://www.youtube-nocookie.com";
@@ -25,7 +26,7 @@ const YOUTUBE: &str = "https://www.youtube-nocookie.com";
 const DOOR: &str = "/config.json";
 
 /// Before anything of each document of the window.
-const APP_SCRIPT: &str = r#"(() => {
+const APP_SCRIPT: &str = r##"(() => {
   if (window.top !== window || location.origin !== ORIGIN) return;
   const app = window.chrome.webview;
   const say = (kind) => app.postMessage({ kind });
@@ -63,7 +64,18 @@ const APP_SCRIPT: &str = r#"(() => {
     dispatchEvent(new PopStateEvent("popstate"));
   });
   say("here");
-})()"#;
+  // The team's roles are one click into the settings.
+  if (location.hash === "#team") {
+    history.replaceState(null, "", location.pathname);
+    const press = (selector, tries = 60) => {
+      const button = document.querySelector(selector);
+      if (button) return button.click();
+      if (tries) setTimeout(() => press(selector, tries - 1), 100);
+    };
+    press('[aria-label="Settings"]');
+    press("[data-admin-section] button");
+  }
+})()"##;
 
 /// The page is only a video, or a document in the browser's own reader.
 const VIEW_SCRIPT: &str = r#"(() => {
@@ -84,12 +96,133 @@ const VIEW_SCRIPT: &str = r#"(() => {
   });
 })()"#;
 
+/// The camera and the microphones, as the calls' page knows them: it keeps the choice.
+const DEVICES_SCRIPT: &str = r#"(() => {
+  if (window.top !== window || location.origin !== ORIGIN) return;
+  const app = window.chrome.webview, media = navigator.mediaDevices;
+  const KEY = "slack.mediaDevices", HARDWARE = "slack.calls.hardwareVideo";
+  const style = new CSSStyleSheet();
+  style.replaceSync(`html, body { margin: 0; height: 100%; background: #0e0d12; overflow: hidden; }
+    video { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
+    p { position: absolute; inset: 0; margin: 0; display: grid; place-items: center; padding: 16px;
+      text-align: center; font: 13px "Segoe UI", sans-serif; color: rgb(255 255 255 / 0.75); }
+    b { position: absolute; left: 8px; top: 8px; padding: 2px 8px; border-radius: 99px;
+      font: 11px "Segoe UI", sans-serif; background: rgb(0 0 0 / 0.55); color: #fff; }`);
+  document.adoptedStyleSheets = [style];
+  const chosen = () => {
+    try {
+      return { audioInputId: "", videoInputId: "", ...JSON.parse(localStorage.getItem(KEY) ?? "{}") };
+    } catch {
+      return { audioInputId: "", videoInputId: "" };
+    }
+  };
+  const tell = async () => {
+    const all = await media.enumerateDevices().catch(() => []);
+    const of = (kind) =>
+      all.filter((d) => d.kind === kind && d.deviceId).map((d) => ({ id: d.deviceId, label: d.label }));
+    app.postMessage({ kind: "devices", microphones: of("audioinput"), cameras: of("videoinput"),
+      ...chosen(), hardware: localStorage.getItem(HARDWARE) !== "off" });
+  };
+  let stream = null, turn = 0, video, note, badge;
+  const stop = () => {
+    stream?.getTracks().forEach((track) => track.stop());
+    stream = null;
+    video.srcObject = null;
+    badge.hidden = true;
+  };
+  // The camera is on only while it is seen.
+  const look = async () => {
+    const mine = ++turn;
+    stop();
+    if (document.visibilityState !== "visible") return;
+    note.textContent = "Starting camera…";
+    const id = chosen().videoInputId;
+    try {
+      const got = await media.getUserMedia({
+        video: { width: { ideal: 1280 }, height: { ideal: 720 }, ...(id && { deviceId: { exact: id } }) },
+      });
+      if (mine !== turn) return got.getTracks().forEach((track) => track.stop());
+      stream = got;
+      video.srcObject = got;
+      note.textContent = "";
+      badge.hidden = false;
+    } catch (err) {
+      if (mine !== turn) return;
+      note.textContent = /NotFound|Overconstrained/.test(err?.name)
+        ? "No camera was found."
+        : err?.name === "NotReadableError"
+          ? "Your camera is being used by another app."
+          : "Couldn't access your camera.";
+    }
+    void tell();
+  };
+  addEventListener("DOMContentLoaded", async () => {
+    video = Object.assign(document.createElement("video"), { autoplay: true, muted: true });
+    note = document.createElement("p");
+    badge = Object.assign(document.createElement("b"), { textContent: "Camera on", hidden: true });
+    document.body.replaceChildren(video, note, badge);
+    media.addEventListener("devicechange", () => void tell());
+    document.addEventListener("visibilitychange", () => void look());
+    app.addEventListener("message", ({ data }) => {
+      if (data.kind === "choose") {
+        localStorage.setItem(KEY, JSON.stringify({ ...chosen(), [data.key]: data.id }));
+        if (data.key === "videoInputId") void look();
+        else void tell();
+      } else if (data.kind === "hardware") {
+        if (data.on) localStorage.removeItem(HARDWARE);
+        else localStorage.setItem(HARDWARE, "off");
+        void tell();
+      }
+    });
+    // Their names are hidden until a microphone has been allowed once.
+    const all = await media.enumerateDevices().catch(() => []);
+    if (all.some((d) => d.kind === "audioinput") && !all.some((d) => d.label)) {
+      const once = await media.getUserMedia({ audio: true }).catch(() => null);
+      once?.getTracks().forEach((track) => track.stop());
+    }
+    await tell();
+    void look();
+  });
+})()"#;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct Device {
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Devices {
+    pub microphones: Vec<Device>,
+    pub cameras: Vec<Device>,
+    /// The chosen ones; empty, the system's.
+    pub audio_input_id: String,
+    pub video_input_id: String,
+    /// The graphics card does the video of the calls.
+    pub hardware: bool,
+}
+
 pub enum WebEvent {
     Toast(String),
+    /// A video began or ended inside the app.
+    Playing,
+    Devices(Devices),
+}
+
+/// A video inside the app: which one, and how to open it in a window of its own.
+struct Playing {
+    id: String,
+    title: String,
+    source: String,
+    embed: bool,
 }
 
 struct Open {
     window: CallWindow,
+    /// Where it was last put inside the app.
+    place: Option<Place>,
     /// The page is the web app: it can be told where to go.
     here: bool,
     /// Where to go once it is.
@@ -105,14 +238,19 @@ pub struct WebApps {
     data: PathBuf,
     app: Option<Open>,
     video: Option<Open>,
+    playing: Option<Playing>,
+    document: Option<Open>,
+    devices: Option<Open>,
 }
 
 impl EventEmitter<WebEvent> for WebApps {}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Which {
+pub enum Which {
     App,
     Video,
+    Document,
+    Devices,
 }
 
 impl WebApps {
@@ -131,6 +269,9 @@ impl WebApps {
             data,
             app: None,
             video: None,
+            playing: None,
+            document: None,
+            devices: None,
         }
     }
 
@@ -138,6 +279,18 @@ impl WebApps {
         match which {
             Which::App => &mut self.app,
             Which::Video => &mut self.video,
+            Which::Document => &mut self.document,
+            Which::Devices => &mut self.devices,
+        }
+    }
+
+    /// Where one of those inside the app goes, or nowhere.
+    pub fn place(&mut self, which: Which, place: Option<Place>) {
+        if let Some(open) = self.slot(which)
+            && open.place != place
+        {
+            open.place = place;
+            open.window.place(place);
         }
     }
 
@@ -154,41 +307,120 @@ impl WebApps {
             url: format!("{}{DOOR}", self.site),
             title: "MindfulTech Slack · Apps".into(),
             size: LARGE,
-            // The videos of AI News.
             script: Some(APP_SCRIPT.replace("ORIGIN", &json!(self.site).to_string())),
             private: true,
+            // The videos of AI News.
             frames: Some(YOUTUBE.into()),
+            parent: None,
         };
         self.show(Which::App, page, path, cx);
     }
 
-    /// A video of a message, by its signed address.
-    pub fn play(&mut self, name: &str, url: &str, cx: &mut Context<Self>) {
-        self.watch(name, url, false, NORMAL, cx);
+    /// The video that plays inside the app, if there is one.
+    pub fn playing(&self) -> Option<&str> {
+        self.playing.as_ref().map(|playing| playing.id.as_str())
+    }
+
+    /// Plays a file, by its signed address, or a page of YouTube (`embed`). With a
+    /// `parent`, inside that window, where the message with this `id` leaves a hole.
+    pub fn play(
+        &mut self,
+        id: String,
+        title: &str,
+        source: &str,
+        embed: bool,
+        parent: Option<isize>,
+        cx: &mut Context<Self>,
+    ) {
+        let page = self.view_page(title, source, embed, NORMAL, parent);
+        // One at a time: the other one stops.
+        self.video = None;
+        self.playing = parent.map(|_| Playing {
+            id,
+            title: title.to_owned(),
+            source: source.to_owned(),
+            embed,
+        });
+        self.show(Which::Video, page, "", cx);
+        if self.video.is_none() {
+            self.playing = None;
+        }
+        cx.emit(WebEvent::Playing);
+    }
+
+    /// The one inside the app goes to a window of its own.
+    pub fn pop_out(&mut self, cx: &mut Context<Self>) {
+        if let Some(playing) = self.playing.take() {
+            let Playing {
+                title,
+                source,
+                embed,
+                ..
+            } = playing;
+            self.play(String::new(), &title, &source, embed, None, cx);
+        }
+    }
+
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        if self.playing.take().is_some() {
+            self.video = None;
+            cx.emit(WebEvent::Playing);
+        }
     }
 
     /// A PDF of a message, by its signed address, in the browser's own reader.
-    pub fn read(&mut self, name: &str, url: &str, cx: &mut Context<Self>) {
-        self.watch(name, url, true, LARGE, cx);
+    pub fn read(&mut self, title: &str, url: &str, parent: isize, cx: &mut Context<Self>) {
+        let page = self.view_page(title, url, true, LARGE, Some(parent));
+        self.show(Which::Document, page, "", cx);
     }
 
-    pub fn play_youtube(&mut self, video: &Video, cx: &mut Context<Self>) {
-        self.watch("YouTube", &video.embed(), true, NORMAL, cx);
+    /// The camera and the lists of devices, for the settings.
+    pub fn open_devices(&mut self, parent: isize, cx: &mut Context<Self>) {
+        let page = Page {
+            url: format!("{}{DOOR}", self.site),
+            title: "Camera".into(),
+            size: NORMAL,
+            script: Some(DEVICES_SCRIPT.replace("ORIGIN", &json!(self.site).to_string())),
+            // With the calls, which read there what is chosen here.
+            private: false,
+            frames: None,
+            parent: Some(parent),
+        };
+        self.show(Which::Devices, page, "", cx);
     }
 
-    /// `embed`: a page framed in this one, and not a file to play.
-    fn watch(
-        &mut self,
+    /// `key`: `audioInputId` or `videoInputId`.
+    pub fn choose_device(&self, key: &'static str, id: &str) {
+        if let Some(open) = &self.devices {
+            let message = json!({ "kind": "choose", "key": key, "id": id });
+            open.window.post(&message);
+        }
+    }
+
+    pub fn set_hardware(&self, on: bool) {
+        if let Some(open) = &self.devices {
+            open.window.post(&json!({ "kind": "hardware", "on": on }));
+        }
+    }
+
+    /// What was open over the app is gone, and its windows with it.
+    pub fn close_inner(&mut self) {
+        self.document = None;
+        self.devices = None;
+    }
+
+    fn view_page(
+        &self,
         title: &str,
         source: &str,
         embed: bool,
         size: (i32, i32),
-        cx: &mut Context<Self>,
-    ) {
+        parent: Option<isize>,
+    ) -> Page {
         let script = VIEW_SCRIPT
             .replace("EMBED", if embed { "true" } else { "false" })
             .replace("SOURCE", &json!(source).to_string());
-        let page = Page {
+        Page {
             url: format!("{}{DOOR}", self.site),
             title: title.to_owned(),
             size,
@@ -196,10 +428,8 @@ impl WebApps {
             private: true,
             // Only where it comes from.
             frames: origin_of(source).map(str::to_owned),
-        };
-        // One at a time: the other one stops.
-        self.video = None;
-        self.show(Which::Video, page, "", cx);
+            parent,
+        }
     }
 
     fn show(&mut self, which: Which, page: Page, path: &str, cx: &mut Context<Self>) {
@@ -222,6 +452,7 @@ impl WebApps {
         });
         *self.slot(which) = Some(Open {
             window,
+            place: None,
             here: false,
             path: path.to_owned(),
             _events,
@@ -230,13 +461,27 @@ impl WebApps {
 
     fn on_window(&mut self, which: Which, event: CallEvent, cx: &mut Context<Self>) {
         match event {
-            CallEvent::Page(message) if which == Which::App => self.on_page(&message, cx),
-            CallEvent::Page(_) => {}
-            CallEvent::CloseAsked | CallEvent::Gone => *self.slot(which) = None,
+            CallEvent::Page(message) => match which {
+                Which::App => self.on_page(&message, cx),
+                Which::Devices if message["kind"] == "devices" => {
+                    if let Ok(devices) = serde_json::from_value(message) {
+                        cx.emit(WebEvent::Devices(devices));
+                    }
+                }
+                _ => {}
+            },
+            CallEvent::CloseAsked | CallEvent::Gone => self.gone(which, cx),
             CallEvent::Failed(text) => {
-                *self.slot(which) = None;
+                self.gone(which, cx);
                 cx.emit(WebEvent::Toast(text));
             }
+        }
+    }
+
+    fn gone(&mut self, which: Which, cx: &mut Context<Self>) {
+        *self.slot(which) = None;
+        if which == Which::Video && self.playing.take().is_some() {
+            cx.emit(WebEvent::Playing);
         }
     }
 
@@ -283,8 +528,10 @@ impl WebApps {
         .detach();
     }
 
-    pub fn close(&mut self) {
+    pub fn close(&mut self, cx: &mut Context<Self>) {
         self.app = None;
         self.video = None;
+        self.close_inner();
+        self.stop(cx);
     }
 }

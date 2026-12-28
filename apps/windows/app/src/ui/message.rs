@@ -1,6 +1,7 @@
 //! One message.
 
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, FontWeight, HighlightStyle,
@@ -17,6 +18,7 @@ use super::attachments::{self, Actions};
 use super::conversation::{ConversationEvent, ConversationView, Side};
 use super::emoji::QUICK;
 use super::images::{Images, Picture};
+use super::spot::Spot;
 use super::{avatar, icon_button, tip, when};
 use crate::assets::{Icon, icon};
 use crate::chat::now_ms;
@@ -42,6 +44,20 @@ pub struct View {
     pub preview: Option<(String, LinkPreview)>,
     /// Its words were asked for.
     pub transcribing: bool,
+    /// The video that plays in the app, by its [`stage_id`], and where it goes.
+    pub playing: Option<String>,
+    pub spot: Spot,
+    /// How wide the text can be, and how tall the list is.
+    pub room: (f32, f32),
+}
+
+/// Which video of which message, on this side: the same message can be on both.
+pub fn stage_id(side: Side, message_id: &str, what: &str) -> String {
+    format!("{}{what}", stage_prefix(side, message_id))
+}
+
+pub fn stage_prefix(side: Side, message_id: &str) -> String {
+    format!("{side:?}/{message_id}/")
 }
 
 /// Its text is what a person wrote and everyone reads.
@@ -61,7 +77,7 @@ pub fn key(
     author: &str,
     grouped: bool,
     revealed: bool,
-    extras: (bool, bool),
+    extras: (bool, bool, bool),
 ) -> u64 {
     let mut hasher = DefaultHasher::new();
     message.message_id.hash(&mut hasher);
@@ -123,8 +139,17 @@ pub fn render(
     let sent = message.delivery.is_none() && message.deleted_at.is_none();
     let id = message.message_id.clone();
     let on_reveal = cx.listener(move |this, _: &ClickEvent, _, cx| this.reveal(&id, cx));
-    let files = attachments::render(message, actions, images, window, cx);
-    let videos = videos(message, images, window, cx);
+    let mut files = attachments::render(message, actions, images, window, cx);
+    for (shown, file) in files.iter_mut().zip(&message.attachments) {
+        let id = stage_id(view.side, &message.message_id, &file.key);
+        if view.playing.as_ref() == Some(&id) {
+            let shape = file.width.zip(file.height);
+            // The one it showed before it played.
+            let poster = images.read(cx).frame_of(&file.key);
+            *shown = stage(file.name.clone(), shape, poster, &view, cx);
+        }
+    }
+    let videos = videos(message, &view, images, window, cx);
     let page = page(&view, images, window, cx);
     // A card says it all: its text is for the apps that can't draw it.
     let card = card(message, cx);
@@ -629,8 +654,76 @@ fn cover(
     )
 }
 
+/// A video that plays: the hole its window goes over, and what can be done with it.
+fn stage(
+    title: String,
+    shape: Option<(u32, u32)>,
+    poster: Option<Arc<gpui::RenderImage>>,
+    view: &View,
+    cx: &Context<ConversationView>,
+) -> AnyElement {
+    let (width, height) = stage_size(shape, view.room);
+    let action = |id: &'static str, label: &'static str| {
+        div()
+            .id(id)
+            .flex_none()
+            .cursor_pointer()
+            .text_color(color(theme::ACCENT))
+            .child(label)
+    };
+    div()
+        .w(px(width))
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .w_full()
+                .h(px(height))
+                .relative()
+                .bg(gpui::rgb(0x000000))
+                // What is seen while something of the app is over it.
+                .children(poster.map(|poster| {
+                    gpui::img(poster)
+                        .absolute()
+                        .size_full()
+                        .object_fit(gpui::ObjectFit::Contain)
+                }))
+                .child(view.spot.hole()),
+        )
+        .child(
+            div()
+                .flex()
+                .gap_3()
+                .text_size(px(12.))
+                .text_color(color(theme::MUTED))
+                .child(div().flex_1().min_w_0().truncate().child(title))
+                .child(
+                    action("pop-out", "Open in a window")
+                        .on_click(cx.listener(|this, _, _, cx| this.pop_out(cx))),
+                )
+                .child(
+                    action("stop", "Close").on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
+                ),
+        )
+        .into_any_element()
+}
+
+/// As large as fits, up to a size, with the video's own shape or a screen's.
+fn stage_size(shape: Option<(u32, u32)>, room: (f32, f32)) -> (f32, f32) {
+    const MAX: (f32, f32) = (720., 480.);
+    // All of it on screen, with its buttons.
+    let tall = MAX.1.min((room.1 - 60.).max(135.));
+    let (width, height) = shape
+        .filter(|(width, height)| *width > 0 && *height > 0)
+        .map_or((16., 9.), |(width, height)| (width as f32, height as f32));
+    let scale = (MAX.0.min(room.0.max(240.)) / width).min(tall / height);
+    ((width * scale).round(), (height * scale).round())
+}
+
 fn videos(
     message: &Message,
+    view: &View,
     images: &Entity<Images>,
     window: &mut Window,
     cx: &mut Context<ConversationView>,
@@ -641,6 +734,11 @@ fn videos(
     let all: Vec<Video> = links::videos_in(&message.text);
     all.into_iter()
         .map(|video| {
+            let id = stage_id(view.side, &message.message_id, &video.id);
+            if view.playing.as_ref() == Some(&id) {
+                let poster = images.read(cx).peek(&video.thumbnail());
+                return stage("YouTube".into(), None, poster, view, cx);
+            }
             let picture = cover(&video.thumbnail(), 236., images, window, cx);
             let play = div()
                 .absolute()
@@ -669,7 +767,10 @@ fn videos(
                 .children(picture)
                 .child(play)
                 .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(ConversationEvent::YouTube(video.clone()))
+                    cx.emit(ConversationEvent::YouTube {
+                        id: id.clone(),
+                        video: video.clone(),
+                    })
                 }))
                 .into_any_element()
         })
@@ -954,7 +1055,17 @@ pub fn size(bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::line_breaks;
+    use super::{line_breaks, stage_size};
+
+    #[test]
+    fn a_video_fits_where_it_plays() {
+        assert_eq!(stage_size(None, (2000., 900.)), (720., 405.));
+        assert_eq!(stage_size(None, (320., 900.)), (320., 180.));
+        assert_eq!(stage_size(None, (2000., 330.)), (480., 270.));
+        // Standing up, from a phone.
+        assert_eq!(stage_size(Some((1080, 1920)), (2000., 900.)), (270., 480.));
+        assert_eq!(stage_size(Some((0, 9)), (160., 900.)), (240., 135.));
+    }
 
     #[test]
     fn lines_stay_lines_except_in_code() {
