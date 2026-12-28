@@ -8,10 +8,13 @@ use gpui::{
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, deferred, div, px,
 };
-use gpui_base::input::{Escape, InputEvent, Paste, Textarea, TextareaState};
+use gpui_base::input::{
+    Enter, Escape, IndentInline, InputEvent, MoveDown, MoveUp, Paste, Textarea, TextareaState,
+};
 use slack_core::credentials::is_credential;
 use slack_core::files::Source;
-use slack_core::model::text_too_long;
+use slack_core::mentions;
+use slack_core::model::{UserProfile, text_too_long};
 
 use super::conversation::Side;
 use super::emoji::{EmojiEvent, EmojiPicker};
@@ -35,6 +38,14 @@ pub enum ComposerEvent {
 struct Attached {
     upload: Entity<Upload>,
     _progress: Subscription,
+}
+
+/// The people suggested for the `@` being written.
+struct Mentioning {
+    /// Where the `@` is, in bytes.
+    start: usize,
+    people: Vec<UserProfile>,
+    selected: usize,
 }
 
 struct Recording {
@@ -61,6 +72,9 @@ pub struct ComposerView {
     too_long: bool,
     recording: Option<Recording>,
     picker: Option<(Entity<EmojiPicker>, Subscription)>,
+    mentioning: Option<Mentioning>,
+    /// The `@` whose suggestions were closed with Esc.
+    unwanted: Option<usize>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -118,6 +132,8 @@ impl ComposerView {
             too_long: false,
             recording: None,
             picker: None,
+            mentioning: None,
+            unwanted: None,
             _subscriptions,
         };
         this.opened(window, cx);
@@ -160,6 +176,125 @@ impl ComposerView {
         self.secret = false;
         self.as_text = false;
         self.picker = None;
+        self.mentioning = None;
+        self.unwanted = None;
+    }
+
+    // --- @someone --------------------------------------------------------------------------
+
+    fn look_for_mention(&mut self, cx: &mut Context<Self>) {
+        let input = self.input.read(cx);
+        let (text, caret) = (input.value(), input.cursor());
+        let found = mentions::query_at(&text, caret).map(|(start, query)| {
+            let chat = self.chat.read(cx);
+            let me = &chat.store.me().user_id;
+            let members = self.channel_id.as_deref().map(|id| chat.store.members(id));
+            let mut people = members.unwrap_or_default();
+            people.retain(|person| person.user_id != *me);
+            (start, mentions::candidates(people, query))
+        });
+        if found.as_ref().map(|(start, _)| *start) != self.unwanted {
+            self.unwanted = None;
+        }
+        let had = self.mentioning.is_some();
+        self.mentioning = found
+            .filter(|(start, people)| !people.is_empty() && self.unwanted != Some(*start))
+            .map(|(start, people)| Mentioning {
+                start,
+                people,
+                selected: 0,
+            });
+        if had || self.mentioning.is_some() {
+            cx.notify();
+        }
+    }
+
+    fn step_mention(&mut self, down: bool, cx: &mut Context<Self>) -> bool {
+        let Some(mentioning) = &mut self.mentioning else {
+            return false;
+        };
+        let count = mentioning.people.len();
+        let by = if down { 1 } else { count - 1 };
+        mentioning.selected = (mentioning.selected + by) % count;
+        cx.notify();
+        true
+    }
+
+    fn mention(&mut self, ix: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(mentioning) = self.mentioning.take() else {
+            return false;
+        };
+        let ix = ix.unwrap_or(mentioning.selected);
+        if let Some(person) = mentioning.people.get(ix) {
+            let name = person.display_name.clone();
+            self.input.update(cx, |input, cx| {
+                let (text, caret) = (input.value().to_string(), input.cursor());
+                let (text, caret) = mentions::insert(&text, mentioning.start, caret, &name);
+                input.set_value(text, window, cx);
+                input.set_selected_range(caret..caret, cx);
+            });
+            self.changed(cx);
+        }
+        self.focus(window, cx);
+        cx.notify();
+        true
+    }
+
+    fn suggestions(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let mentioning = self.mentioning.as_ref()?;
+        let rows = mentioning.people.iter().enumerate().map(|(ix, person)| {
+            let row = div()
+                .id(("mention", ix))
+                .h(px(36.))
+                .px_2()
+                .flex()
+                .items_center()
+                .gap_2()
+                .rounded_md()
+                .cursor_pointer()
+                .child(super::avatar(&person.display_name, false, 24.))
+                .child(
+                    div()
+                        .flex_none()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(person.display_name.clone()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(color(theme::MUTED))
+                        .child(person.email.clone()),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.mention(Some(ix), window, cx);
+                }));
+            match ix == mentioning.selected {
+                true => row.bg(color(theme::HOVER)),
+                false => row.hover(|s| s.bg(color(theme::HOVER))),
+            }
+        });
+        Some(
+            deferred(
+                div()
+                    .absolute()
+                    .bottom_full()
+                    .left(px(16.))
+                    .w(px(380.))
+                    .p_1()
+                    .occlude()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(color(theme::BORDER))
+                    .bg(color(theme::RAISED))
+                    .shadow_lg()
+                    .children(rows),
+            )
+            .with_priority(1)
+            .into_any_element(),
+        )
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -188,7 +323,9 @@ impl ComposerView {
 
     /// Esc: leaves the edit or the reply first, then the emoji.
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.picker.take().is_some() {
+        if let Some(mentioning) = self.mentioning.take() {
+            self.unwanted = Some(mentioning.start);
+        } else if self.picker.take().is_some() {
         } else if self.editing.take().is_some() {
             self.input
                 .update(cx, |input, cx| input.set_value("", window, cx));
@@ -201,6 +338,7 @@ impl ComposerView {
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
+        self.look_for_mention(cx);
         let text = self.input.read(cx).value();
         let too_long = text_too_long(&text);
         let looks_secret = self.editing.is_none() && is_credential(&text);
@@ -733,6 +871,27 @@ impl Render for ComposerView {
                     cx.stop_propagation();
                 }
             }))
+            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+                if this.step_mention(false, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                if this.step_mention(true, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &Enter, window, cx| {
+                if this.mention(None, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+                if this.mention(None, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .children(self.suggestions(cx))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.attach(
                     paths.paths().iter().cloned().map(Source::Path).collect(),

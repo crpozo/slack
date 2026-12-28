@@ -10,6 +10,8 @@ pub mod config;
 pub mod credentials;
 pub mod download;
 pub mod files;
+pub mod links;
+pub mod mentions;
 pub mod model;
 pub mod net;
 pub mod notify;

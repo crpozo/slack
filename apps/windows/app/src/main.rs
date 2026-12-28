@@ -12,6 +12,7 @@ mod settings;
 mod theme;
 mod ui;
 mod updates;
+mod webapps;
 
 use futures::channel::mpsc;
 use gpui::{

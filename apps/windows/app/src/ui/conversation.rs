@@ -14,11 +14,13 @@ use gpui::{
 };
 use gpui_base::Scrollbar;
 use gpui_base::input::Escape;
+use slack_core::links::Video;
 use slack_core::model::{Attachment, ChannelType, Message};
 use slack_core::store::{Mark, Store, is_grouped};
 
 use super::attachments::Actions;
 use super::composer::{ComposerEvent, ComposerView};
+use super::details::Tab;
 use super::emoji::{EmojiEvent, EmojiPicker};
 use super::images::Images;
 use super::{icon_button, message, sidebar, tip, when};
@@ -70,7 +72,19 @@ pub enum ConversationEvent {
     /// Open this picture over the window.
     Picture(Attachment),
     /// Call the other person, or join or start the channel's call.
-    Call { channel_id: String, video: bool },
+    Call {
+        channel_id: String,
+        video: bool,
+    },
+    /// Play this file in a window.
+    Video(Attachment),
+    YouTube(Video),
+    /// A page of the web app, by its path.
+    Web(String),
+    /// The conversation's files, pins and people.
+    Details(Tab),
+    Edit(String),
+    Invite(String),
 }
 
 enum Row {
@@ -103,11 +117,15 @@ pub struct ConversationView {
     list: ListState,
     /// What each row shows, as a number: a row is laid out again when its own changes.
     keys: Vec<u64>,
+    /// Which row each one is, whatever it shows: how the scroll finds its place again.
+    ids: Vec<u64>,
     rows: Vec<Row>,
     composer: Entity<ComposerView>,
     /// Secrets the person asked to see, until they leave the conversation.
     revealed: HashSet<String>,
     menu: Option<Menu>,
+    /// Where the header's own menu was opened.
+    more: Option<Point<Pixels>>,
     /// The message jumped to.
     marked: Option<(String, Task<()>)>,
     typing: Vec<String>,
@@ -148,6 +166,7 @@ impl ConversationView {
             let (count, at_end) = (event.count, event.is_following_tail);
             let _ = view.update(cx, |this, cx| {
                 this.menu = None;
+                this.more = None;
                 let side = this.side;
                 this.chat.update(cx, |chat, cx| match side {
                     Side::Channel => {
@@ -168,10 +187,12 @@ impl ConversationView {
             images,
             list,
             keys: Vec::new(),
+            ids: Vec::new(),
             rows: Vec::new(),
             composer,
             revealed: HashSet::new(),
             menu: None,
+            more: None,
             marked: None,
             typing: Vec::new(),
             online: false,
@@ -212,6 +233,7 @@ impl ConversationView {
                     cx.notify();
                 }
             }
+            (ChatEvent::Extras, _) => self.sync(cx),
             (ChatEvent::Audio, _) => {
                 let has_audio = |m: &&Message| {
                     let audio = |a: &Attachment| a.content_type.starts_with("audio/");
@@ -232,6 +254,7 @@ impl ConversationView {
         self.marked = None;
         self.typing.clear();
         self.keys.clear();
+        self.ids.clear();
         self.rows.clear();
         self.list.reset(0);
         if self.side == Side::Channel {
@@ -295,6 +318,12 @@ impl ConversationView {
         };
         let mut rows = Vec::with_capacity(messages.len() + 8);
         let mut keys = Vec::with_capacity(messages.len() + 8);
+        let mut ids = Vec::with_capacity(messages.len() + 8);
+        let id_of = |what: &str| {
+            let mut hasher = DefaultHasher::new();
+            what.hash(&mut hasher);
+            hasher.finish()
+        };
         let mut previous: Option<(&Message, time::Date)> = None;
         for (index, message) in messages.iter().enumerate() {
             let day = when::day_of(message.created_at);
@@ -303,18 +332,28 @@ impl ConversationView {
                 let label = when::day_label(day, today);
                 let mut hasher = DefaultHasher::new();
                 label.hash(&mut hasher);
-                keys.push(hasher.finish());
+                let id = hasher.finish();
+                keys.push(id);
+                ids.push(id);
                 rows.push(Row::Day(label.into()));
             }
             let new = first_unread == Some(message.sk.as_str());
             if new {
                 keys.push(1);
+                ids.push(1);
                 rows.push(Row::New);
             }
             let grouped = !new && is_grouped(previous.map(|(m, _)| m), message, same_day);
             let revealed = self.revealed.contains(&message.message_id);
             let author = store.author_of(message);
-            keys.push(message::key(message, &author, grouped, revealed));
+            let chat = self.chat.read(cx);
+            let link = message::preview_link(message);
+            let extras = (
+                link.is_some_and(|link| chat.preview(&link).is_some()),
+                chat.is_transcribing(&message.sk),
+            );
+            keys.push(message::key(message, &author, grouped, revealed, extras));
+            ids.push(id_of(&message.message_id));
             rows.push(Row::Message { index, grouped });
             previous = Some((message, day));
         }
@@ -329,8 +368,17 @@ impl ConversationView {
             .count();
         let (old, new) = (self.keys.len() - tail, keys.len() - tail);
         if head != old || head != new {
+            let top = self.list.logical_scroll_top();
+            let reading = self.ids.get(top.item_ix).copied();
             self.list.splice(head..old, new - head);
+            // Older messages arrived and others changed at once: the list only sees one
+            // stretch of new rows, and would go to where it starts.
+            let place = reading.and_then(|id| ids.iter().position(|it| *it == id));
+            if let (Some(item_ix), false) = (place, self.list.is_following_tail()) {
+                self.list.scroll_to(ListOffset { item_ix, ..top });
+            }
         }
+        self.ids = ids;
         self.keys = keys;
         self.rows = rows;
         cx.notify();
@@ -416,12 +464,17 @@ impl ConversationView {
             })
         };
         let (view, seek, rate) = (cx.weak_entity(), self.chat.clone(), self.chat.clone());
+        let videos = view.clone();
         Actions {
             open_image: Rc::new(move |file, _, cx| {
                 let file = file.clone();
                 let _ = view.update(cx, |_, cx| cx.emit(ConversationEvent::Picture(file)));
             }),
             open_file: on(|chat, file, cx| chat.open_file(file, cx)),
+            play_video: Rc::new(move |file, _, cx| {
+                let file = file.clone();
+                let _ = videos.update(cx, |_, cx| cx.emit(ConversationEvent::Video(file)));
+            }),
             save: on(|chat, file, cx| chat.save_file(file, cx)),
             toggle_audio: on(Chat::toggle_audio),
             seek_audio: Rc::new(move |file, to, _, cx| {
@@ -444,7 +497,20 @@ impl ConversationView {
                 let Some(message) = self.side.message(store, *index).cloned() else {
                     return div().into_any_element();
                 };
+                let preview = message::preview_link(&message).and_then(|link| {
+                    let page = self.chat.read(cx).preview(&link).cloned();
+                    if page.is_none() {
+                        // Asked for now that it is on screen, and only once.
+                        let link = link.clone();
+                        self.chat.update(cx, |chat, cx| chat.load_preview(link, cx));
+                    }
+                    Some((link, page?))
+                });
+                let chat = self.chat.read(cx);
+                let store = &chat.store;
                 let view = message::View {
+                    preview,
+                    transcribing: chat.is_transcribing(&message.sk),
                     author: store.author_of(&message),
                     quoted: message.reply_to.as_ref().map(|r| store.name_of(&r.user_id)),
                     grouped: *grouped,
@@ -529,25 +595,186 @@ impl ConversationView {
                 .text_color(color(theme::MUTED))
                 .child(topic)
         });
-        let url = format!("{}/app/{id}", super::SITE);
+        let pins = channel.pin_count;
+        let about = match channel.kind {
+            ChannelType::Dm => Tab::Members,
+            _ => Tab::About,
+        };
         Some(
             bar.children(mark)
                 .child(
                     div()
+                        .id("about")
                         .min_w_0()
+                        .px_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(color(theme::HOVER)))
                         .child(title(store.label_of(id)))
-                        .children(topic),
+                        .children(topic)
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(ConversationEvent::Details(about))
+                        })),
                 )
                 .children(presence)
                 .child(div().flex_1())
+                .child(self.segments(pins, cx))
                 .child(self.call_buttons(id, cx))
                 .child(
-                    icon_button("open-in-browser", Icon::Link, 17.)
+                    icon_button("more-of-it", Icon::More, 17.)
                         .size(px(34.))
-                        .tooltip(tip("Open in browser: files, pins and settings".into()))
-                        .on_click(move |_, _, cx| super::open_link(&url, cx)),
+                        .tooltip(tip("More".into()))
+                        .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+                            this.more = Some(event.position());
+                            cx.notify();
+                        })),
                 )
                 .into_any_element(),
+        )
+    }
+
+    /// The files and the pins, together as in the web.
+    fn segments(&self, pins: u32, cx: &Context<Self>) -> AnyElement {
+        let segment = |id: &'static str, glyph: Icon, label: &'static str, tab: Tab| {
+            div()
+                .id(id)
+                .h(px(28.))
+                .px_2()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .rounded_md()
+                .cursor_pointer()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(color(theme::MUTED))
+                .hover(|s| s.bg(color(theme::HOVER)).text_color(color(theme::TEXT)))
+                .child(icon(glyph, 14.))
+                .child(label)
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(ConversationEvent::Details(tab))))
+        };
+        let count = (pins > 0).then(|| {
+            div()
+                .min_w(px(20.))
+                .px(px(6.))
+                .flex()
+                .justify_center()
+                .rounded_full()
+                .bg(crate::theme::tint(theme::PRIMARY, 0.2))
+                .text_size(px(11.))
+                .line_height(px(18.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(color(theme::ACCENT))
+                .child(pins.to_string())
+        });
+        div()
+            .flex_none()
+            .p(px(2.))
+            .flex()
+            .items_center()
+            .rounded_lg()
+            .border_1()
+            .border_color(color(theme::BORDER))
+            .child(segment(
+                "files",
+                Icon::Paperclip,
+                "Files & Links",
+                Tab::Files,
+            ))
+            .child(
+                div()
+                    .mx(px(2.))
+                    .w(px(1.))
+                    .h(px(18.))
+                    .bg(color(theme::BORDER)),
+            )
+            .child(segment("pins", Icon::Pin, "Pins", Tab::Pins).children(count))
+            .into_any_element()
+    }
+
+    /// The header's own menu.
+    fn more(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let at = self.more?;
+        let store = &self.chat.read(cx).store;
+        let id = store.active()?.to_owned();
+        let options = store.row_options(&id)?;
+        let entry = |name: &'static str, glyph: Icon, label: &'static str| {
+            div()
+                .id(name)
+                .h(px(32.))
+                .px_2()
+                .flex()
+                .items_center()
+                .gap_2()
+                .rounded_md()
+                .cursor_pointer()
+                .hover(|s| s.bg(color(theme::HOVER)))
+                .child(icon(glyph, 15.))
+                .child(label)
+        };
+        type Make = fn(String) -> ConversationEvent;
+        let item = |name: &'static str, glyph: Icon, label: &'static str, make: Make| {
+            let id = id.clone();
+            entry(name, glyph, label).on_click(cx.listener(move |this, _, _, cx| {
+                this.more = None;
+                cx.emit(make(id.clone()));
+                cx.notify();
+            }))
+        };
+        let url = format!("{}/app/{id}", super::SITE);
+        let close = cx.listener(|this, _, _, cx| {
+            this.more = None;
+            cx.notify();
+        });
+        let content = div()
+            .occlude()
+            .on_mouse_down_out(close)
+            .w(px(240.))
+            .p_1()
+            .rounded_lg()
+            .border_1()
+            .border_color(color(theme::BORDER))
+            .bg(color(theme::RAISED))
+            .shadow_lg()
+            .child(item("members", Icon::Users, "Members", |_| {
+                ConversationEvent::Details(Tab::Members)
+            }))
+            .children(options.invites.then(|| {
+                item(
+                    "invite",
+                    Icon::UserPlus,
+                    "Invite people",
+                    ConversationEvent::Invite,
+                )
+            }))
+            .children(options.edits.then(|| {
+                item(
+                    "edit-it",
+                    Icon::Pencil,
+                    "Edit channel",
+                    ConversationEvent::Edit,
+                )
+            }))
+            .child(item("hours", Icon::Clock, "Hours, board and AI", |id| {
+                ConversationEvent::Web(format!("/app/{id}"))
+            }))
+            .child(
+                entry("in-browser", Icon::Link, "Open in browser").on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.more = None;
+                        super::open_link(&url, cx);
+                        cx.notify();
+                    },
+                )),
+            );
+        Some(
+            deferred(
+                anchored()
+                    .position(at + gpui::point(px(0.), px(16.)))
+                    .snap_to_window_with_margin(px(8.))
+                    .child(content),
+            )
+            .with_priority(2)
+            .into_any_element(),
         )
     }
 
@@ -836,5 +1063,6 @@ impl Render for ConversationView {
                 }),
             })
             .children(self.menu(cx))
+            .children(self.more(cx))
     }
 }

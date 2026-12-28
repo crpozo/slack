@@ -35,6 +35,11 @@ pub(super) struct SignedIn {
     pub refresh_token: Zeroizing<String>,
 }
 
+pub(super) struct Renewed {
+    pub id: Zeroizing<String>,
+    pub access: Zeroizing<String>,
+}
+
 enum Failure {
     /// Nothing came back: no connection, or it took too long.
     Offline,
@@ -57,6 +62,7 @@ struct Answer {
 #[serde(rename_all = "PascalCase")]
 struct Issued {
     id_token: String,
+    access_token: Option<String>,
     /// Only when signing in: a refresh keeps the one it was made with.
     refresh_token: Option<String>,
 }
@@ -114,6 +120,7 @@ impl Cognito {
                 Some(Issued {
                     id_token,
                     refresh_token: Some(refresh_token),
+                    ..
                 }),
                 _,
             ) => Ok(SignedIn {
@@ -126,8 +133,8 @@ impl Cognito {
         }
     }
 
-    /// A new id token.
-    pub async fn refresh(&self, refresh_token: &str) -> Result<Zeroizing<String>, TokenError> {
+    /// A new id token, and the access token that comes with it.
+    pub async fn refresh(&self, refresh_token: &str) -> Result<Renewed, TokenError> {
         let http = client().map_err(refresh_error)?;
         let request = json!({
             "AuthFlow": "REFRESH_TOKEN_AUTH",
@@ -141,7 +148,10 @@ impl Cognito {
         let issued = answer
             .authentication_result
             .ok_or(TokenError::Unavailable)?;
-        Ok(Zeroizing::new(issued.id_token))
+        Ok(Renewed {
+            id: Zeroizing::new(issued.id_token),
+            access: Zeroizing::new(issued.access_token.unwrap_or_default()),
+        })
     }
 
     /// The answer to `PASSWORD_VERIFIER`. `None`: the challenge lacks something.

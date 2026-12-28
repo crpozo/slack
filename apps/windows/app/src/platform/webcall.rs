@@ -1,6 +1,6 @@
-//! The call window: the web app's own calls page in WebView2, which exists only while
-//! there is a call. It has a thread of its own, asleep in `GetMessage`; closing the window
-//! ends the thread, and the browser's processes with it.
+//! The windows with a page of the web in WebView2: a call, one of the web's apps, or a video.
+//! Each exists only while it is used. It has a thread of its own, asleep in `GetMessage`;
+//! closing the window ends the thread, and the browser's processes with the last one.
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -21,11 +21,11 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2Environment10, ICoreWebView2EnvironmentOptions, ICoreWebView2Settings6,
 };
 use webview2_com::{
-    ContentLoadingEventHandler, CoreWebView2EnvironmentOptions,
-    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-    NavigationStartingEventHandler, NewWindowRequestedEventHandler,
-    PermissionRequestedEventHandler, ProcessFailedEventHandler, WebMessageReceivedEventHandler,
-    take_pwstr,
+    AddScriptToExecuteOnDocumentCreatedCompletedHandler, ContentLoadingEventHandler,
+    CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, NavigationStartingEventHandler,
+    NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
+    WebMessageReceivedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::{
     E_POINTER, ERROR_FILE_NOT_FOUND, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
@@ -69,11 +69,26 @@ const BLACK: COREWEBVIEW2_COLOR = COREWEBVIEW2_COLOR {
 };
 
 // Width and height, in pixels at 100 %.
-const NORMAL: (i32, i32) = (960, 640);
+pub const NORMAL: (i32, i32) = (960, 640);
+/// For a whole app of the web.
+pub const LARGE: (i32, i32) = (1240, 820);
 const SMALL: (i32, i32) = (380, 280);
 const LEAST: (i32, i32) = (320, 240);
 /// Between the small window and the edges of the screen.
 const MARGIN: i32 = 16;
+
+pub struct Page {
+    pub url: String,
+    pub title: String,
+    pub size: (i32, i32),
+    /// Runs before anything of each document. It can be read by whoever is in the page: no
+    /// secrets here.
+    pub script: Option<String>,
+    /// Nothing of it is written to the disk, and it shares nothing with the others.
+    pub private: bool,
+    /// Another origin whose pages may be framed in this one.
+    pub frames: Option<&'static str>,
+}
 
 pub enum CallEvent {
     /// Each message of the page, as it is.
@@ -104,21 +119,23 @@ impl CallWindow {
     /// Returns once there is a window, black: the page comes later, and so do its failures
     /// ([`CallEvent::Failed`]). `data`: the folder where the browser keeps its things.
     pub fn open(
-        url: String,
-        title: &str,
+        page: Page,
         data: PathBuf,
         events: UnboundedSender<CallEvent>,
     ) -> anyhow::Result<Self> {
-        let origin = origin_of(&url).context("it isn't an address")?.to_owned();
-        let title = HSTRING::from(title);
+        let origin = origin_of(&page.url)
+            .context("it isn't an address")?
+            .to_owned();
+        let title = HSTRING::from(&page.title);
+        let size = page.size;
         let (commands, received) = channel();
         let (ready, created) = channel();
         std::thread::Builder::new()
             .name("call".into())
             .spawn(move || {
-                run(&title, &data, &ready, |window| Call {
+                run(&title, size, &data, &ready, |window| Call {
                     window,
-                    url,
+                    page,
                     origin,
                     events,
                     commands: received,
@@ -182,7 +199,7 @@ fn current() -> Option<Rc<Call>> {
 
 struct Call {
     window: HWND,
-    url: String,
+    page: Page,
     origin: String,
     events: UnboundedSender<CallEvent>,
     commands: Receiver<Command>,
@@ -203,6 +220,7 @@ struct Browser {
 
 fn run(
     title: &HSTRING,
+    size: (i32, i32),
     data: &Path,
     ready: &Sender<anyhow::Result<isize>>,
     call: impl FnOnce(HWND) -> Call,
@@ -210,7 +228,7 @@ fn run(
     unsafe {
         let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let events = match create_window(title) {
+        let events = match create_window(title, size) {
             Ok(window) => {
                 let call = Rc::new(call(window));
                 CALL.set(Some(call.clone()));
@@ -264,9 +282,9 @@ impl Call {
         log::warn!("the call window has no browser: {}", err.code());
         self.send(CallEvent::Failed(
             if err.code() == ERROR_FILE_NOT_FOUND.to_hresult() {
-                "Calls need Microsoft Edge WebView2, and it isn't installed.".into()
+                "This needs Microsoft Edge WebView2, and it isn't installed.".into()
             } else {
-                format!("Couldn't open the call window ({}).", err.code())
+                format!("Couldn't open the window ({}).", err.code())
             },
         ));
     }
@@ -424,11 +442,31 @@ impl Call {
                 controller: controller.clone(),
                 page: page.clone(),
             }));
-            page.Navigate(&HSTRING::from(&self.url))?;
+            match &self.page.script {
+                None => self.go(&page)?,
+                // The page waits for its script to be in place.
+                Some(script) => {
+                    let placed = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(
+                        Box::new(|result, _| {
+                            result?;
+                            let Some(call) = current() else { return Ok(()) };
+                            match call.browser() {
+                                Some(browser) => call.go(&browser.page),
+                                None => Ok(()),
+                            }
+                        }),
+                    );
+                    page.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(script), &placed)?;
+                }
+            }
             // It fails if the window isn't in front.
             let _ = controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
         }
         Ok(())
+    }
+
+    fn go(&self, page: &ICoreWebView2) -> Result<()> {
+        unsafe { page.Navigate(&HSTRING::from(&self.page.url)) }
     }
 
     fn is_ours(&self, url: &str) -> bool {
@@ -457,7 +495,7 @@ impl Call {
             || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED;
         log::warn!("a process of the call window failed: {}", kind.0);
         if ends {
-            self.send(CallEvent::Failed("The call window stopped working.".into()));
+            self.send(CallEvent::Failed("The window stopped working.".into()));
         }
     }
 }
@@ -474,7 +512,9 @@ fn create_browser(data: &Path) -> Result<()> {
                 if let Some(call) = current()
                     && let Err(err) = result
                         .and_then(|()| made.ok_or_else(|| Error::from(E_POINTER)))
-                        .and_then(|environment| create_controller(call.window, &environment))
+                        .and_then(|environment| {
+                            create_controller(call.window, &environment, call.page.private)
+                        })
                 {
                     call.fail(&err);
                 }
@@ -485,7 +525,11 @@ fn create_browser(data: &Path) -> Result<()> {
     }
 }
 
-fn create_controller(window: HWND, environment: &ICoreWebView2Environment) -> Result<()> {
+fn create_controller(
+    window: HWND,
+    environment: &ICoreWebView2Environment,
+    private: bool,
+) -> Result<()> {
     unsafe {
         let created =
             CreateCoreWebView2ControllerCompletedHandler::create(Box::new(|result, made| {
@@ -503,13 +547,17 @@ fn create_controller(window: HWND, environment: &ICoreWebView2Environment) -> Re
             .cast::<ICoreWebView2Environment10>()
             .and_then(|environment| {
                 let options = environment.CreateCoreWebView2ControllerOptions()?;
+                options.SetIsInPrivateModeEnabled(private)?;
                 options
                     .cast::<ICoreWebView2ControllerOptions3>()?
                     .SetDefaultBackgroundColor(BLACK)?;
                 environment.CreateCoreWebView2ControllerWithOptions(window, &options, &created)
             })
-            // A WebView2 from before 2025.
-            .or_else(|_| environment.CreateCoreWebView2Controller(window, &created))
+            // A WebView2 from before 2025. It can't promise to write nothing down.
+            .or_else(|err| match private {
+                true => Err(err),
+                false => environment.CreateCoreWebView2Controller(window, &created),
+            })
     }
 }
 
@@ -553,8 +601,11 @@ fn listen(page: &ICoreWebView2) -> Result<()> {
             let Some(args) = args else { return Ok(()) };
             args.SetCancel(true)?;
             let url = text(|it| args.Uri(it))?;
-            let ours = current().is_some_and(|call| call.is_ours(&url));
-            args.SetCancel(!ours)
+            let fits = current().is_some_and(|call| {
+                let origin = origin_of(&url);
+                call.is_ours(&url) || (origin.is_some() && origin == call.page.frames)
+            });
+            args.SetCancel(!fits)
         }));
         page.add_FrameNavigationStarting(&framed, &mut token)?;
 
@@ -674,7 +725,7 @@ fn open_in_browser(url: String) {
 // --- The window ------------------------------------------------------------------
 
 /// Not shown yet, in the middle of the screen where the person is.
-fn create_window(title: &HSTRING) -> Result<HWND> {
+fn create_window(title: &HSTRING, size: (i32, i32)) -> Result<HWND> {
     unsafe {
         let module = GetModuleHandleW(None)?;
         // Resource 1 of the executable (app.rc).
@@ -696,7 +747,7 @@ fn create_window(title: &HSTRING) -> Result<HWND> {
         let area = work_area(monitor);
         let (mut dpi, mut same) = (96, 96);
         let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut same);
-        let (width, height) = scaled(NORMAL, dpi);
+        let (width, height) = scaled(size, dpi);
         let width = width.min(area.right - area.left);
         let height = height.min(area.bottom - area.top);
         let window = CreateWindowExW(

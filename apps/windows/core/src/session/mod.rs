@@ -159,7 +159,7 @@ impl Session {
             && tokens.expires_at - unix_now() <= MIN_LEFT_SECS
         {
             let id = match cognito.refresh(&tokens.refresh).await {
-                Ok(id) => id,
+                Ok(renewed) => renewed.id,
                 Err(TokenError::Expired) => {
                     // It will never work again: the next start goes straight to signing in.
                     self.end();
@@ -172,6 +172,34 @@ impl Session {
             self.keep(&tokens);
         }
         Ok(tokens.id.as_str().to_owned())
+    }
+
+    /// The session as the web app keeps it in its `localStorage` (Amplify's names), for a
+    /// window of the web inside this app. The window keeps nothing on the disk.
+    pub async fn lend(&self, client_id: &str) -> Result<Vec<(String, String)>, TokenError> {
+        let id = self.current_id_token().await?;
+        let (access, refresh) = match &self.cognito {
+            Some(cognito) => {
+                let refresh = self.tokens.lock().await.refresh.clone();
+                (cognito.refresh(&refresh).await?.access, refresh)
+            }
+            // Of the local server's invented person: the page only reads who it is.
+            None => (
+                Zeroizing::new(id.clone()),
+                Zeroizing::new("local".to_owned()),
+            ),
+        };
+        // Cognito's name for the person, which is not always their id.
+        let person = username_of(&access).unwrap_or_else(|| self.user.user_id.clone());
+        let base = format!("CognitoIdentityServiceProvider.{client_id}");
+        let of = |name: &str| format!("{base}.{person}.{name}");
+        Ok(vec![
+            (format!("{base}.LastAuthUser"), person.clone()),
+            (of("idToken"), id),
+            (of("accessToken"), access.to_string()),
+            (of("refreshToken"), refresh.to_string()),
+            (of("clockDrift"), "0".into()),
+        ])
     }
 
     fn live(&self) -> MutexGuard<'_, bool> {
@@ -307,6 +335,15 @@ fn role_from_groups(groups: &[String]) -> Role {
     } else {
         Role::Member
     }
+}
+
+fn username_of(access: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Access {
+        username: Option<String>,
+    }
+    let payload = URL_SAFE_NO_PAD.decode(access.split('.').nth(1)?).ok()?;
+    serde_json::from_slice::<Access>(&payload).ok()?.username
 }
 
 fn unsigned_token(claims: &serde_json::Value) -> Zeroizing<String> {

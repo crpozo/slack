@@ -32,6 +32,7 @@ pub type OnFile = Rc<dyn Fn(&Attachment, &mut Window, &mut App)>;
 pub struct Actions {
     pub open_image: OnFile,
     pub open_file: OnFile,
+    pub play_video: OnFile,
     pub save: OnFile,
     pub toggle_audio: OnFile,
     /// To this part of it, from 0 to 1.
@@ -200,7 +201,12 @@ fn card(ix: usize, file: &Attachment, actions: Option<&Actions>) -> AnyElement {
                         .child(size_label(file.size)),
                 ),
         )
-        .children(actions.map(|actions| link("Open", &actions.open_file)))
+        .children(
+            actions.map(|actions| match file.content_type.starts_with("video/") {
+                true => link("Play", &actions.play_video),
+                false => link("Open", &actions.open_file),
+            }),
+        )
         .children(actions.map(|actions| link("Save", &actions.save)))
         .into_any_element()
 }

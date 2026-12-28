@@ -10,6 +10,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 - **A native app for Windows** (`apps/windows`, in Rust): the same conversations with no browser
   inside, about 80 MB instead of 500 and no processor while nothing happens. Its calls open in a
   window of their own, `/call/native`, a page with only the call that nobody else uses.
+- **The native app does what was missing** (0.2.0): @mentions as you type, pins, files and links, the
+  people of a channel, creating and editing channels, transcripts, link previews and cards. Boards,
+  the calendar, the Vault and the other apps open in a window of the app, with no browser to go to.
 
 - **Calls on a phone start on the earpiece, with a speaker button:** a voice call made or taken
   from a phone no longer blasts out of the loudspeaker. It sounds on the earpiece, like a phone

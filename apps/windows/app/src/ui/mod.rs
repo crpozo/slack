@@ -1,13 +1,16 @@
 //! The window: signing in, or the conversations and what opens over them.
 
 pub mod attachments;
+mod channel_form;
 mod composer;
 mod conversation;
+mod details;
 mod emoji;
 mod images;
 mod lightbox;
 mod login;
 mod message;
+mod modal;
 mod palette;
 mod sidebar;
 mod when;
@@ -40,7 +43,10 @@ use crate::platform::{instance, placement, sound};
 use crate::settings::Settings;
 use crate::theme::{self, Token, color};
 use crate::updates::{Ready, Updates};
+use crate::webapps::{WebApps, WebEvent};
+use channel_form::{ChannelForm, Form, FormEvent};
 use conversation::{ConversationEvent, ConversationView, Side};
+use details::{Details, DetailsEvent, Tab};
 use images::Images;
 use lightbox::{Lightbox, LightboxEvent};
 use login::{LoginEvent, LoginView};
@@ -92,6 +98,7 @@ struct Open {
     images: Entity<Images>,
     /// Absent without a server.
     calls: Option<Entity<Calls>>,
+    web: Option<Entity<WebApps>>,
     _events: Vec<Subscription>,
 }
 
@@ -109,6 +116,8 @@ enum Screen {
 enum Overlay {
     Palette(Entity<Palette>, #[allow(dead_code)] Subscription),
     Picture(Entity<Lightbox>, #[allow(dead_code)] Subscription),
+    Details(Entity<Details>, #[allow(dead_code)] Subscription),
+    Form(Entity<ChannelForm>, #[allow(dead_code)] Subscription),
 }
 
 pub struct Shell {
@@ -324,10 +333,24 @@ impl Shell {
         let connection = Connection::open(&self.background, config.ws_url.clone(), tokens);
         self.session = Some(session.clone());
         self.show_chat(store, api, Some(connection), window, cx);
-        let site = self.config.as_ref().map(|config| config.site.clone());
-        if let (Screen::Chat(open), Some(site), Ok(dir)) = (&mut self.screen, site, data_dir()) {
+        let config = self.config.clone();
+        if let (Screen::Chat(open), Some(config), Ok(dir)) = (&mut self.screen, config, data_dir())
+        {
             let (chat, background) = (open.chat.clone(), self.background.clone());
-            let data = dir.join("webview");
+            let (site, data) = (config.site, dir.join("webview"));
+            let web = WebApps::new(
+                background.clone(),
+                session.clone(),
+                config.user_pool_client_id,
+                site.clone(),
+                data.clone(),
+            );
+            let web = cx.new(|_| web);
+            open._events.push(cx.subscribe(&web, |this, _, event, cx| {
+                let WebEvent::Toast(text) = event;
+                this.say(text.clone(), None, cx);
+            }));
+            open.web = Some(web);
             let calls = cx.new(|cx| Calls::new(chat, background, session, &site, data, cx));
             open._events
                 .push(cx.subscribe_in(&calls, window, Self::on_calls));
@@ -363,12 +386,26 @@ impl Shell {
             cx.subscribe_in(&sidebar, window, |this, _, event, window, cx| match event {
                 SidebarEvent::Search => this.open_palette(window, cx),
                 SidebarEvent::Resized => cx.notify(),
+                SidebarEvent::Web(path) => this.with_web(cx, |web, cx| web.open(path, cx)),
+                SidebarEvent::Form(form) => this.open_form(form.clone(), window, cx),
             }),
         ];
         for view in [&conversation, &thread] {
             _events.push(
                 cx.subscribe_in(view, window, |this, _, event, window, cx| match event {
                     ConversationEvent::Picture(file) => this.open_picture(file, window, cx),
+                    ConversationEvent::Video(file) => this.play(file, cx),
+                    ConversationEvent::YouTube(video) => {
+                        this.with_web(cx, |web, cx| web.play_youtube(video, cx))
+                    }
+                    ConversationEvent::Web(path) => this.with_web(cx, |web, cx| web.open(path, cx)),
+                    ConversationEvent::Details(tab) => this.open_details(*tab, window, cx),
+                    ConversationEvent::Edit(id) => {
+                        this.open_form(Form::Edit(id.clone()), window, cx)
+                    }
+                    ConversationEvent::Invite(id) => {
+                        this.open_form(Form::Invite(id.clone()), window, cx)
+                    }
                     ConversationEvent::Call { channel_id, video } => {
                         this.with_calls(cx, |calls, cx| calls.start(channel_id, *video, cx))
                     }
@@ -387,6 +424,7 @@ impl Shell {
             thread,
             images,
             calls: None,
+            web: None,
             _events,
         }));
         cx.notify();
@@ -427,6 +465,7 @@ impl Shell {
             }
             ChatEvent::SignOut => {
                 self.with_calls(cx, Calls::close);
+                self.with_web(cx, |web, _| web.close());
                 if let Screen::Chat(open) = &self.screen {
                     open.chat.update(cx, |chat, _| chat.close());
                 }
@@ -513,6 +552,85 @@ impl Shell {
         {
             calls.update(cx, act);
         }
+    }
+
+    fn with_web(
+        &self,
+        cx: &mut Context<Self>,
+        act: impl FnOnce(&mut WebApps, &mut Context<WebApps>),
+    ) {
+        if let Screen::Chat(open) = &self.screen
+            && let Some(web) = &open.web
+        {
+            web.update(cx, act);
+        }
+    }
+
+    /// A video of a message, in a window.
+    fn play(&mut self, file: &Attachment, cx: &mut Context<Self>) {
+        let Screen::Chat(open) = &self.screen else {
+            return;
+        };
+        let (address, name) = (open.chat.read(cx).address(file, None), file.name.clone());
+        cx.spawn(async move |this, cx| {
+            let address = address.await;
+            let _ = this.update(cx, |this, cx| match address {
+                Ok(url) => this.with_web(cx, |web, cx| web.play(&name, &url, cx)),
+                Err(err) => this.say(err, None, cx),
+            });
+        })
+        .detach();
+    }
+
+    fn open_details(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        let Screen::Chat(open) = &self.screen else {
+            return;
+        };
+        let (chat, images) = (open.chat.clone(), open.images.clone());
+        let Some(channel_id) = chat.read(cx).store.active().map(str::to_owned) else {
+            return;
+        };
+        let details = cx.new(|cx| Details::new(chat, images, channel_id, tab, cx));
+        let events = cx.subscribe_in(&details, window, |this, _, event, window, cx| match event {
+            DetailsEvent::Close => this.close_overlay(window, cx),
+            DetailsEvent::Picture(file) => this.open_picture(file, window, cx),
+            DetailsEvent::Video(file) => this.play(file, cx),
+            DetailsEvent::Edit(id) => this.open_form(Form::Edit(id.clone()), window, cx),
+            DetailsEvent::Invite(id) => this.open_form(Form::Invite(id.clone()), window, cx),
+            DetailsEvent::Jump {
+                channel_id,
+                sk,
+                parent_sk,
+            } => {
+                this.close_overlay(window, cx);
+                if let Screen::Chat(open) = &this.screen {
+                    open.chat.update(cx, |chat, cx| {
+                        chat.jump_to(channel_id, sk, parent_sk.as_deref(), cx)
+                    });
+                }
+            }
+        });
+        self.overlay = Some(Overlay::Details(details, events));
+        cx.notify();
+    }
+
+    fn open_form(&mut self, form: Form, window: &mut Window, cx: &mut Context<Self>) {
+        let Screen::Chat(open) = &self.screen else {
+            return;
+        };
+        let chat = open.chat.clone();
+        let form = cx.new(|cx| ChannelForm::new(chat, form, window, cx));
+        let events = cx.subscribe_in(&form, window, |this, _, event, window, cx| match event {
+            FormEvent::Close => this.close_overlay(window, cx),
+            FormEvent::Done(says) => {
+                this.close_overlay(window, cx);
+                if let Some(text) = says {
+                    this.say(text.clone(), None, cx);
+                }
+            }
+        });
+        self.overlay = Some(Overlay::Form(form, events));
+        cx.notify();
     }
 
     /// Tells the open conversation how many are in its call.
@@ -845,6 +963,8 @@ impl Render for Shell {
         let overlay = self.overlay.as_ref().map(|overlay| match overlay {
             Overlay::Palette(view, _) => view.clone().into_any_element(),
             Overlay::Picture(view, _) => view.clone().into_any_element(),
+            Overlay::Details(view, _) => view.clone().into_any_element(),
+            Overlay::Form(view, _) => view.clone().into_any_element(),
         });
         div()
             .relative()

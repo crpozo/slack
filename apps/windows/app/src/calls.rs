@@ -18,7 +18,7 @@ use slack_core::session::TokenSource;
 
 use crate::chat::{Chat, ChatEvent};
 use crate::platform::sound;
-use crate::platform::webcall::{CallEvent, CallWindow};
+use crate::platform::webcall::{CallEvent, CallWindow, NORMAL, Page};
 
 /// As the web: the caller gives up after 45 seconds.
 const RINGS: Duration = Duration::from_secs(50);
@@ -290,12 +290,15 @@ impl Calls {
 
     fn open_window(&mut self, title: String, call: Value, cx: &mut Context<Self>) {
         let (sender, mut events) = mpsc::unbounded();
-        let window = CallWindow::open(
-            self.page.clone(),
-            &format!("Call · {title}"),
-            self.data.clone(),
-            sender,
-        );
+        let page = Page {
+            url: self.page.clone(),
+            title: format!("Call · {title}"),
+            size: NORMAL,
+            script: None,
+            private: false,
+            frames: None,
+        };
+        let window = CallWindow::open(page, self.data.clone(), sender);
         let window = match window {
             Ok(window) => window,
             Err(err) => {

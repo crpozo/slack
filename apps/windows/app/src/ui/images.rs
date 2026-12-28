@@ -18,6 +18,8 @@ use crate::chat::now_ms;
 
 const KEPT_BYTES: usize = 48 * 1024 * 1024;
 const MAX_FILE_BYTES: usize = 25 * 1024 * 1024;
+/// A link's picture, from its own site.
+const MAX_LINK_BYTES: usize = 5 * 1024 * 1024;
 /// What decoding one picture may take, for a moment: a 48-megapixel photo fits.
 const MAX_DECODED_BYTES: u64 = 200 * 1024 * 1024;
 /// What is kept of one: a 4K screenshot whole. Well under `KEPT_BYTES`, so a large picture
@@ -178,6 +180,10 @@ impl Images {
 /// The file, from the address the message came with or, when that one is missing, expired
 /// or refused, from a new one.
 async fn download(presigner: Presigner, key: String, url: Option<String>) -> Option<Vec<u8>> {
+    // Not a file of a message: the picture of a link, by its address.
+    if key.starts_with("https://") {
+        return files::fetch(&key, MAX_LINK_BYTES).await.ok();
+    }
     if let Some(url) = url.filter(|url| model::is_usable_url(url, now_ms()))
         && let Ok(bytes) = files::fetch(&url, MAX_FILE_BYTES).await
     {

@@ -1,7 +1,7 @@
 //! The open session: the state, the connection and what ties them to the
 //! window. Views listen to [`ChatEvent`] and draw only what each one names.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -10,10 +10,10 @@ use futures::StreamExt as _;
 use futures::channel::mpsc::{self, UnboundedReceiver};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 use slack_core::Background;
-use slack_core::api::{Api, SearchResponse};
+use slack_core::api::{Api, ApiError, LinkPreview, Page, SearchResponse, SharedFile, SharedLink};
 use slack_core::files::{self, Meta, Source};
 use slack_core::model::{
-    Attachment, ChannelChange, ClientAction, GENERAL_CHANNEL_ID, ListOp, ServerEvent,
+    Attachment, ChannelChange, ClientAction, GENERAL_CHANNEL_ID, ListOp, Message, ServerEvent,
 };
 use slack_core::net::{Connection, Status, Update};
 use slack_core::notify::{Alert, alert_for};
@@ -32,6 +32,8 @@ const TYPING_EVERY: Duration = Duration::from_secs(3);
 /// How far back a search result is looked for: 40 pages are 2,000 messages.
 const JUMP_PAGES: u32 = 40;
 const RATES: [f64; 3] = [1., 1.5, 2.];
+/// Of link previews: only their texts are kept here.
+const MAX_PREVIEWS: usize = 300;
 
 #[derive(Clone, Debug)]
 pub enum ChatEvent {
@@ -56,6 +58,10 @@ pub enum ChatEvent {
     Saved(PathBuf),
     /// The voice message playing: its position or state.
     Audio,
+    /// A link's page is known now, or a voice message's words.
+    Extras,
+    /// The channel this app asked for exists, or why it doesn't.
+    ChannelMade(Result<String, String>),
     /// What the server says of calls, as it came.
     Call(String),
     /// Everything else, as it came, while there is a call window.
@@ -171,6 +177,12 @@ pub struct Chat {
     typed_at: Option<Instant>,
     jump: Option<(String, bool, u32)>,
     opening_dm: Option<String>,
+    /// The channel being made: the request, and who to put in it.
+    creating: Option<(String, Vec<String>)>,
+    /// By link. `None`: asked, and nothing to show so far.
+    previews: HashMap<String, Option<LinkPreview>>,
+    /// The voice messages whose words were asked for.
+    transcribing: HashSet<String>,
     audio: Option<Playing>,
     rate: f64,
     _updates: Task<()>,
@@ -238,6 +250,9 @@ impl Chat {
             typed_at: None,
             jump: None,
             opening_dm: None,
+            creating: None,
+            previews: HashMap::new(),
+            transcribing: HashSet::new(),
             audio: None,
             rate: 1.,
             _updates,
@@ -365,6 +380,168 @@ impl Chat {
                 .await
                 .unwrap_or_else(|_| Err("The search failed.".into()))
         })
+    }
+
+    // --- What the server knows of a conversation --------------------------------------------
+
+    /// Asks the HTTP API for something. The error is for the person.
+    fn ask<T, F>(
+        &self,
+        request: impl FnOnce(Api) -> F + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<T, String>>
+    where
+        T: Send + 'static,
+        F: Future<Output = Result<T, ApiError>> + Send + 'static,
+    {
+        let Some(api) = self.api.clone() else {
+            return Task::ready(Err("This isn't available here.".into()));
+        };
+        let answer = self
+            .background
+            .run(async move { request(api).await.map_err(|err| err.message) });
+        cx.background_spawn(async move {
+            answer
+                .await
+                .unwrap_or_else(|_| Err("The request failed.".into()))
+        })
+    }
+
+    pub fn pins(
+        &self,
+        channel_id: String,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Vec<Message>, String>> {
+        self.ask(async move |api| api.pins(&channel_id).await, cx)
+    }
+
+    pub fn files(
+        &self,
+        channel_id: String,
+        cursor: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Page<SharedFile>, String>> {
+        self.ask(
+            async move |api| api.files(&channel_id, cursor.as_deref()).await,
+            cx,
+        )
+    }
+
+    pub fn links(
+        &self,
+        channel_id: String,
+        cursor: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Page<SharedLink>, String>> {
+        self.ask(
+            async move |api| api.links(&channel_id, cursor.as_deref()).await,
+            cx,
+        )
+    }
+
+    /// The page of a link, once it is known. Each one is asked for once.
+    pub fn preview(&self, link: &str) -> Option<&LinkPreview> {
+        self.previews.get(link)?.as_ref()
+    }
+
+    pub fn load_preview(&mut self, link: String, cx: &mut Context<Self>) {
+        if self.previews.contains_key(&link) || self.api.is_none() {
+            return;
+        }
+        if self.previews.len() >= MAX_PREVIEWS {
+            self.previews.clear();
+        }
+        self.previews.insert(link.clone(), None);
+        let asked = link.clone();
+        let answer = self.ask(async move |api| api.link_preview(&asked).await, cx);
+        cx.spawn(async move |this, cx| {
+            if let Ok(Some(preview)) = answer.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.previews.insert(link, Some(preview));
+                    cx.emit(ChatEvent::Extras);
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn is_transcribing(&self, sk: &str) -> bool {
+        self.transcribing.contains(sk)
+    }
+
+    /// Asks what a voice message says. The server writes it once, for everyone.
+    pub fn transcribe(&mut self, sk: &str, cx: &mut Context<Self>) {
+        let Some(channel_id) = self.store.message(sk).map(|m| m.channel_id.clone()) else {
+            return;
+        };
+        if !self.transcribing.insert(sk.to_owned()) {
+            return;
+        }
+        cx.emit(ChatEvent::Extras);
+        let sk = sk.to_owned();
+        let (channel, message) = (channel_id.clone(), sk.clone());
+        let answer = self.ask(
+            async move |api| api.transcribe(&channel, &message).await,
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            let answer = answer.await;
+            let _ = this.update(cx, |this, cx| {
+                this.transcribing.remove(&sk);
+                match answer {
+                    Ok(text) => {
+                        let changed = this.store.set_transcript(&channel_id, &sk, text);
+                        this.tell(changed, cx);
+                    }
+                    Err(err) => cx.emit(ChatEvent::Toast(err)),
+                }
+                cx.emit(ChatEvent::Extras);
+            });
+        })
+        .detach();
+    }
+
+    // --- Channels --------------------------------------------------------------------------
+
+    /// Answered with [`ChatEvent::ChannelMade`], once the people are in it too.
+    pub fn create_channel(
+        &mut self,
+        name: String,
+        private: bool,
+        project: bool,
+        people: Vec<String>,
+    ) {
+        let request_id = format!("ch-{}", now_ms());
+        self.creating = Some((request_id.clone(), people));
+        self.send(ClientAction::CreateChannel {
+            name,
+            private,
+            project,
+            request_id,
+        });
+    }
+
+    pub fn invite(&mut self, channel_id: &str, user_ids: Vec<String>) {
+        if !user_ids.is_empty() {
+            self.send(ClientAction::Invite {
+                channel_id: channel_id.to_owned(),
+                user_ids,
+            });
+        }
+    }
+
+    pub fn remove_member(&mut self, channel_id: &str, user_id: &str) {
+        self.send(ClientAction::RemoveMember {
+            channel_id: channel_id.to_owned(),
+            user_id: user_id.to_owned(),
+        });
+    }
+
+    /// It goes from the list when the server says so.
+    pub fn delete_channel(&mut self, channel_id: &str) {
+        self.send(ClientAction::DeleteChannel {
+            channel_id: channel_id.to_owned(),
+        });
     }
 
     // --- Writing -------------------------------------------------------------------------
@@ -685,7 +862,7 @@ impl Chat {
         .detach();
     }
 
-    fn address(
+    pub fn address(
         &self,
         file: &Attachment,
         download: Option<String>,
@@ -896,6 +1073,7 @@ impl Chat {
             return;
         }
         let mut page = false;
+        let mut created = None;
         match &event {
             ServerEvent::MessageNew { client_id, message } => {
                 if let Some(id) = client_id.as_ref().or(message.client_id.as_ref()) {
@@ -904,6 +1082,17 @@ impl Chat {
                 self.alert(message, cx);
             }
             ServerEvent::HistoryPage { .. } => page = true,
+            ServerEvent::ChannelChanged {
+                channel,
+                request_id: Some(request_id),
+            } => {
+                let made = self.creating.take_if(|(asked, _)| asked == request_id);
+                if let Some((_, people)) = made {
+                    let channel_id = channel.channel_id.clone();
+                    self.invite(&channel_id, people);
+                    created = Some(channel_id);
+                }
+            }
             ServerEvent::DmOpened {
                 channel_id,
                 request_id,
@@ -920,7 +1109,15 @@ impl Chat {
                 let sent = request_id
                     .as_ref()
                     .is_some_and(|id| self.store.is_pending(id));
-                if let (false, Some(text)) = (sent, message) {
+                let refused = self
+                    .creating
+                    .take_if(|(asked, _)| Some(&*asked) == request_id.as_ref());
+                if refused.is_some() {
+                    let text = message.clone();
+                    cx.emit(ChatEvent::ChannelMade(Err(
+                        text.unwrap_or_else(|| "Couldn't create the channel.".into())
+                    )));
+                } else if let (false, Some(text)) = (sent, message) {
                     cx.emit(ChatEvent::Toast(text.clone()));
                 }
             }
@@ -932,6 +1129,10 @@ impl Chat {
         }
         self.open_first(cx);
         self.tell(changed, cx);
+        if let Some(channel_id) = created {
+            self.open(&channel_id, cx);
+            cx.emit(ChatEvent::ChannelMade(Ok(channel_id)));
+        }
         if changed.conversation {
             self.viewed(cx);
         }

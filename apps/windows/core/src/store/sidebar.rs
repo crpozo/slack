@@ -77,6 +77,11 @@ pub struct RowOptions {
     pub status: Option<ProjectStatus>,
     pub priority: Option<u8>,
     pub section: Option<Section>,
+    /// Its name, topic and description.
+    pub edits: bool,
+    pub archives: bool,
+    pub deletes: bool,
+    pub invites: bool,
 }
 
 fn words(name: &str) -> Vec<String> {
@@ -288,6 +293,36 @@ impl Store {
         }
     }
 
+    /// Who is in a conversation; in a public channel, the whole team.
+    pub fn members(&self, channel_id: &str) -> Vec<UserProfile> {
+        let Some(channel) = self.channels.get(channel_id) else {
+            return Vec::new();
+        };
+        let inside = |user: &&UserProfile| match channel.kind {
+            ChannelType::Public => user.role != Role::Guest,
+            ChannelType::Private => channel.members.contains(&user.user_id),
+            ChannelType::Dm => {
+                user.user_id == self.me.user_id
+                    || dm_peer(channel_id, &self.me.user_id) == Some(&user.user_id)
+            }
+        };
+        let mut members: Vec<UserProfile> = self.users.values().filter(inside).cloned().collect();
+        members.sort_by_cached_key(|user| {
+            let name = normalize_for_search(&user.display_name);
+            (user.user_id != self.me.user_id, name)
+        });
+        members
+    }
+
+    pub fn is_person_online(&self, user_id: &str) -> bool {
+        user_id == self.me.user_id || self.online.contains(user_id)
+    }
+
+    /// What a voice message says, for everyone who draws it.
+    pub fn set_transcript(&mut self, channel_id: &str, sk: &str, text: String) -> Changed {
+        self.change(channel_id, sk, |m| m.transcript = Some(text))
+    }
+
     pub fn glyph(&self, channel_id: &str) -> Option<Mark> {
         Some(self.mark_of(self.channels.get(channel_id)?))
     }
@@ -313,8 +348,34 @@ impl Store {
             status: None,
             priority: None,
             section: None,
+            edits: false,
+            archives: false,
+            deletes: false,
+            invites: false,
         };
-        if channel.kind == ChannelType::Dm || channel.archived {
+        let me = &self.me.user_id;
+        if channel.kind == ChannelType::Dm {
+            options.deletes = true;
+            return Some(options);
+        }
+        let member = channel.kind == ChannelType::Public || channel.members.contains(me);
+        let theirs = channel.created_by == *me;
+        let admin = self.me.role == Role::Admin;
+        let general = channel_id == GENERAL_CHANNEL_ID;
+        options.edits = member && (theirs || admin);
+        options.archives = options.edits && !general;
+        // Someone else's can go too if nobody is left to do it.
+        let orphan = channel.slug.is_none()
+            || (!self.users.is_empty() && !self.users.contains_key(&channel.created_by));
+        options.deletes = match general {
+            true => admin,
+            false => member && (theirs || orphan),
+        };
+        options.invites = options.edits
+            && channel.kind == ChannelType::Private
+            && self.me.role != Role::Guest
+            && !channel.archived;
+        if channel.archived {
             return Some(options);
         }
         let section = self.section_of(channel);
@@ -329,13 +390,10 @@ impl Store {
             options.up = at.checked_sub(1).and_then(|at| list.get(at)).map(id);
             options.down = list.get(at + 1).map(id);
         }
-        let me = &self.me.user_id;
-        let member = channel.kind == ChannelType::Public || channel.members.contains(me);
         if member && self.me.role != Role::Guest {
             options.status = Some(channel.project_status);
         }
-        let edits = member && (channel.created_by == *me || self.me.role == Role::Admin);
-        if edits && channel_id != GENERAL_CHANNEL_ID && section != Section::Externals {
+        if options.edits && !general && section != Section::Externals {
             options.priority = Some(channel.priority);
             options.section = Some(section);
         }
