@@ -178,6 +178,8 @@ pub fn render(
                 .gap_2()
                 .child(
                     div()
+                        .min_w_0()
+                        .truncate()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(color(theme::STRONG))
                         .child(view.author.clone()),

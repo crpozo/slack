@@ -44,7 +44,7 @@ impl Default for Settings {
             music_place: None,
             boards_open: Vec::new(),
             thread_width: 400.,
-            board_width: 560.,
+            board_width: 500.,
             recent_emoji: Vec::new(),
         }
     }

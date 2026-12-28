@@ -10,7 +10,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FollowMode, FontWeight,
     InteractiveElement as _, IntoElement, ListAlignment, ListOffset, ListState, ParentElement as _,
     Pixels, Point, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, Window, anchored, deferred, div, list, px,
+    Subscription, Task, Window, anchored, canvas, deferred, div, list, px,
 };
 use gpui_base::Scrollbar;
 use slack_core::links::Video;
@@ -37,6 +37,8 @@ use crate::webapps::{WebApps, WebEvent, Which};
 const OLDER_AHEAD: usize = 12;
 /// How long a message that was jumped to stays marked.
 const MARKED: Duration = Duration::from_secs(3);
+/// Narrower than this, some of the header's buttons go to its menu.
+const NARROW: f32 = 660.;
 /// Under a video, its name and its buttons.
 const BUTTONS: f32 = 34.;
 /// How often it looks if a video is drawn, and how many times.
@@ -163,6 +165,8 @@ pub struct ConversationView {
     /// How wide a message's text can be, and how tall the list is.
     room: (f32, f32),
     secrets: HashMap<String, (Entity<SecretCard>, Subscription)>,
+    /// There is something beside it: the header keeps only what matters most.
+    narrow: bool,
     _reveal: Task<()>,
     _typing: Task<()>,
     _subscriptions: [Subscription; 4],
@@ -245,6 +249,7 @@ impl ConversationView {
             spot: Spot::default(),
             room: (0., 0.),
             secrets: HashMap::new(),
+            narrow: false,
             _reveal: Task::ready(()),
             _typing: Task::ready(()),
             _subscriptions,
@@ -805,9 +810,9 @@ impl ConversationView {
                 )
                 .children(presence)
                 .children(self.board_button(channel, cx))
-                .child(div().flex_1())
-                .child(self.segments(pins, cx))
-                .children((channel.kind != ChannelType::Dm).then(|| {
+                .child(self.measured(cx))
+                .children((!self.narrow).then(|| self.segments(pins, cx)))
+                .children((channel.kind != ChannelType::Dm && !self.narrow).then(|| {
                     let id = id.to_owned();
                     icon_button("hours", Icon::Clock, 17.)
                         .size(px(34.))
@@ -816,7 +821,7 @@ impl ConversationView {
                             cx.emit(ConversationEvent::Hours(id.clone()))
                         }))
                 }))
-                .child({
+                .children((!self.narrow).then(|| {
                     let id = id.to_owned();
                     icon_button("ask-ai", Icon::Sparkles, 17.)
                         .size(px(34.))
@@ -824,7 +829,7 @@ impl ConversationView {
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.emit(ConversationEvent::Assistant(id.clone()))
                         }))
-                })
+                }))
                 .child(self.call_buttons(id, cx))
                 .child(
                     icon_button("more-of-it", Icon::More, 17.)
@@ -941,6 +946,28 @@ impl ConversationView {
             .border_color(color(theme::BORDER))
             .bg(color(theme::RAISED))
             .shadow_lg()
+            .children(
+                self.narrow
+                    .then(|| {
+                        [
+                            item("files-too", Icon::Paperclip, "Files & Links", |_| {
+                                ConversationEvent::Details(Tab::Files)
+                            }),
+                            item("pins-too", Icon::Pin, "Pins", |_| {
+                                ConversationEvent::Details(Tab::Pins)
+                            }),
+                            item("hours-too", Icon::Clock, "Horas", ConversationEvent::Hours),
+                            item(
+                                "ai-too",
+                                Icon::Sparkles,
+                                "Ask the AI",
+                                ConversationEvent::Assistant,
+                            ),
+                        ]
+                    })
+                    .into_iter()
+                    .flatten(),
+            )
             .child(item("members", Icon::Users, "Members", |_| {
                 ConversationEvent::Details(Tab::Members)
             }))
@@ -959,9 +986,6 @@ impl ConversationView {
                     "Edit channel",
                     ConversationEvent::Edit,
                 )
-            }))
-            .child(item("hours", Icon::Clock, "Hours and board", |id| {
-                ConversationEvent::Web(format!("/app/{id}"))
             }))
             .child(
                 entry("in-browser", Icon::Link, "Open in browser").on_click(cx.listener(
@@ -982,6 +1006,27 @@ impl ConversationView {
             .with_priority(2)
             .into_any_element(),
         )
+    }
+
+    /// The room between the title and the buttons, which says how wide the header is.
+    fn measured(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let view = cx.weak_entity();
+        let width = canvas(
+            move |bounds, window, cx| {
+                // The list is as wide as the header.
+                let _ = view.update(cx, |this, cx| {
+                    let list = f32::from(this.list.viewport_bounds().size.width);
+                    let narrow = list > 0. && list < NARROW;
+                    if this.narrow != narrow {
+                        this.narrow = narrow;
+                        cx.notify();
+                    }
+                });
+                let _ = (bounds, window);
+            },
+            |_, _, _, _| {},
+        );
+        div().flex_1().child(width.size_full())
     }
 
     /// Of a project: its board, beside the conversation.

@@ -191,7 +191,9 @@ impl Assistant {
                     .child(kit::muted(
                         "Pregúntame sobre esta conversación: leo sus mensajes (hilos incluidos) y \
                          te respondo con lo que dicen.",
-                    )),
+                    )
+                    .flex_1()
+                    .min_w_0()),
             )
             .child(div().flex().flex_wrap().gap_2().children(ideas))
     }

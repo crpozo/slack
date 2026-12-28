@@ -58,6 +58,8 @@ pub struct SidebarView {
     closed: Option<(Panel, Instant)>,
     /// The app that is open instead of a conversation.
     desk: Option<String>,
+    /// They are one of the few who may see the platform's insights.
+    insights: bool,
     scroll: ScrollHandle,
     _events: Subscription,
 }
@@ -168,11 +170,32 @@ impl SidebarView {
             panel: None,
             closed: None,
             desk: None,
+            insights: false,
             scroll: ScrollHandle::new(),
             _events,
         };
         this.sync(cx);
+        this.ask_for_insights(cx);
         this
+    }
+
+    /// Once per session, as the web does.
+    fn ask_for_insights(&mut self, cx: &mut Context<Self>) {
+        let chat = self.chat.read(cx);
+        let Some(api) = chat.api().filter(|_| chat.store.me().role != Role::Guest) else {
+            return;
+        };
+        let asked = chat
+            .background()
+            .run(async move { api.insights_access().await });
+        cx.spawn(async move |this, cx| {
+            let may = asked.await.ok().and_then(Result::ok).unwrap_or(false);
+            let _ = this.update(cx, |this, cx| {
+                this.insights = may;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Much of what happens (someone else's reactions, their reading) leaves the list as it
@@ -460,6 +483,7 @@ impl SidebarView {
     fn apps(&self, rail: bool, cx: &Context<Self>) -> Vec<AnyElement> {
         let team = self.chat.read(cx).store.me().role != Role::Guest;
         let tools_open = cx.global::<Settings>().tools_open;
+        let insights = self.insights;
         let app = |label: &'static str, glyph: Icon, path: &'static str| {
             let here = self.desk.as_deref().is_some_and(|at| at.starts_with(path));
             let row = div()
@@ -529,6 +553,8 @@ impl SidebarView {
                 app("AI Notes", Icon::Sparkles, "/app/notes"),
                 app("AI Skills", Icon::Puzzle, "/app/skills"),
             ]
+            .into_iter()
+            .chain(insights.then(|| app("Insights", Icon::Chart, "/app/insights")))
         };
         if rail {
             rows.extend(tools());
