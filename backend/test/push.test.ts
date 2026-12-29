@@ -162,6 +162,28 @@ describe("sendPush", () => {
     expect(options).toMatchObject({ vapidDetails: VAPID, TTL: 3600, urgency: "high" });
   });
 
+  it("gives each conversation its own Topic, always 32 characters whatever its id", async () => {
+    ddbMock.on(QueryCommand, { TableName: PUSH }).resolves({
+      Items: [{ userId: BOB.userId, sk: "a", subscription: subscription(), createdAt: 1 }],
+    });
+    const topicOf = async (tag: string) => {
+      sendNotification.mockClear();
+      await sendPush([BOB.userId], { ...payload, tag });
+      return sendNotification.mock.calls[0]?.[2]?.topic;
+    };
+
+    // Two DMs of the same person: their ids only differ after the 32nd character.
+    const me = "0a1b2c3d-0000-4000-8000-000000000001";
+    const tags = ["ch_01JABCDEFGHJKMNPQRSTVWXYZ0", "ev_x", `dm_${me}_bob`, `dm_${me}_carol`];
+    const topics: (string | undefined)[] = [];
+    for (const tag of tags) topics.push(await topicOf(tag));
+
+    for (const topic of topics) expect(topic).toMatch(/^[\w-]{32}$/);
+    expect(new Set(topics).size).toBe(tags.length);
+    // The same one every time: a newer push replaces the one still waiting.
+    expect(await topicOf(tags[0]!)).toBe(topics[0]);
+  });
+
   it("deletes subscriptions the push service reports gone, and never throws", async () => {
     ddbMock.on(QueryCommand, { TableName: PUSH }).resolves({
       Items: [{ userId: BOB.userId, sk: "a", subscription: subscription(), createdAt: 1 }],
@@ -375,8 +397,8 @@ describe("message handler → push", () => {
       senderName: "Alicia",
       url: `/app/${TEAM.channelId}`,
     });
-    // A valid Web Push Topic (RFC 8030: at most 32 URL-safe base64 characters).
-    expect(options?.topic).toMatch(/^[\w-]{1,32}$/);
+    // The channel's id is 29 characters, a length Apple rejects as a Topic (BadWebPushTopic).
+    expect(options?.topic).toMatch(/^[\w-]{32}$/);
   });
 
   it("doesn't push to a member who is in front of the app", async () => {

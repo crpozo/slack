@@ -26,8 +26,17 @@ export interface PushSubscriptionItem {
 /** Messages older than this aren't worth a notification. */
 const PUSH_TTL_SECONDS = 60 * 60;
 
-export const endpointKey = (endpoint: string) =>
-  createHash("sha256").update(endpoint).digest("base64url");
+const sha256 = (text: string) => createHash("sha256").update(text).digest("base64url");
+
+export const endpointKey = (endpoint: string) => sha256(endpoint);
+
+/**
+ * The push's `Topic` (RFC 8030: up to 32 base64url characters): while a device is
+ * offline, a newer push replaces the waiting one with the same topic. A hash and not
+ * the tag itself: Apple decodes it, and answers `BadWebPushTopic` to a length base64
+ * can't have, like the 29 characters of a channel's id.
+ */
+const pushTopic = (tag: string) => sha256(tag).slice(0, 32);
 
 export async function saveSubscription(
   userId: string,
@@ -107,7 +116,7 @@ async function sendWebPush(userIds: string[], payload: PushPayload): Promise<num
             vapidDetails: vapid,
             TTL: PUSH_TTL_SECONDS,
             urgency: "high",
-            topic: payload.tag.replace(/[^\w-]/g, "").slice(0, 32) || undefined,
+            topic: pushTopic(payload.tag),
             timeout: 5000,
           });
         } catch (err) {
