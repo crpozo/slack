@@ -456,7 +456,7 @@ function Install({
           </div>
         ) : (
           <p className="rounded-xl border border-warning/40 bg-warning/10 p-3 text-xs text-ink">
-            Este skill no se puede escribir en línea con PowerShell. Descárgalo y descomprímelo en{" "}
+            Este skill no se puede instalar con un comando seguro. Descárgalo y descomprímelo en{" "}
             <code>{skillDir(skill.slug, scope)}</code>.
           </p>
         )}
