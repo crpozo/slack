@@ -134,6 +134,23 @@ impl About {
         given(&self.repo_url).filter(|_| self.source_type == Source::Github)
     }
 
+    /// Its repository is GitHub's, and what its owner called the branch and the folder can go
+    /// in a command that someone else will run: nothing that ends a string or an argument in
+    /// bash, PowerShell or git, and no way out of the clone. The team's skills have neither.
+    fn can_be_cloned(&self) -> bool {
+        let safe = |name: Option<&str>| {
+            let name = name.unwrap_or_default();
+            let fine = |c: char| c.is_alphanumeric() || " ._/@+#&(),-".contains(c);
+            name.chars().all(fine) && name.split('/').all(|part| part != "..")
+        };
+        self.repo().is_none_or(|repo| {
+            is_plain(repo)
+                && repo.starts_with("https://github.com/")
+                && safe(given(&self.repo_ref))
+                && safe(given(&self.repo_path))
+        })
+    }
+
     /// Where to read it again: the same folder of the same branch.
     pub fn sync_address(&self) -> Option<String> {
         let repo = self.repo()?;
@@ -653,6 +670,9 @@ pub fn install_command(skill: &Skill, scope: Scope, shell: Shell) -> Option<Stri
         (_, Scope::Project) => format!("Join-Path (Get-Location) '.claude/skills/{slug}'"),
         (_, Scope::Global) => format!("Join-Path $HOME '.claude/skills/{slug}'"),
     };
+    if !skill.about.can_be_cloned() {
+        return None;
+    }
     match (skill.about.repo(), shell) {
         (Some(repo), Shell::Bash) => Some(clone_with_bash(&skill.about, repo, &to)),
         (Some(repo), Shell::PowerShell) => Some(clone_with_powershell(&skill.about, repo, &to)),
@@ -665,8 +685,19 @@ fn sh_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
+/// To PowerShell the curly quotes are quotes too: they also end a string.
+const PS_QUOTES: [char; 5] = ['\'', '‘', '’', '‚', '‛'];
+
 fn ps_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "''"))
+    let mut quoted = String::from("'");
+    for c in text.chars() {
+        quoted.push(c);
+        if PS_QUOTES.contains(&c) {
+            quoted.push(c);
+        }
+    }
+    quoted.push('\'');
+    quoted
 }
 
 /// Nothing in it means something to a shell. The names in a repository are its owner's choice,
@@ -767,7 +798,13 @@ fn write_with_bash(skill: &Skill, to: &str) -> String {
 fn write_with_powershell(skill: &Skill, to: &str) -> Option<String> {
     let files = skill.bundle();
     // A line that starts like this ends PowerShell's text: such a file can't be inside one.
-    let ends = |content: &str| content.split('\n').any(|line| line.starts_with("'@"));
+    let ends = |content: &str| {
+        let mut lines = content.split(['\r', '\n']);
+        lines.any(|line| {
+            line.strip_prefix(PS_QUOTES)
+                .is_some_and(|rest| rest.starts_with('@'))
+        })
+    };
     if files.iter().any(|(_, content)| ends(content)) {
         return None;
     }
@@ -1298,14 +1335,55 @@ mod tests {
         assert!(powershell.contains("$d = Join-Path $HOME '.claude/skills/security-audit'"));
         assert!(powershell.contains(r#"Copy-Item -Recurse "$t/skills/security-audit" $d"#));
 
-        // A folder can be called anything: it is never more than a name.
-        skill.about.repo_ref = Some("v2;ls".into());
-        skill.about.repo_path = Some("a/$(ls)'".into());
+        // An unusual name is quoted.
+        skill.about.repo_ref = Some("release@v2".into());
+        skill.about.repo_path = Some("a/Mi Año (C#) & más".into());
         let bash = command(&skill, Scope::Global, Shell::Bash);
-        assert!(bash.contains("git clone --depth 1 --branch 'v2;ls' https"));
-        assert!(bash.contains(r#"cp -R "$tmp"/'a/$(ls)'\''' "$HOME/.claude"#));
+        assert!(bash.contains("git clone --depth 1 --branch 'release@v2' https"));
+        assert!(bash.contains(r#"cp -R "$tmp"/'a/Mi Año (C#) & más' "$HOME/.claude"#));
         let powershell = command(&skill, Scope::Global, Shell::PowerShell);
-        assert!(powershell.contains("Copy-Item -Recurse (Join-Path $t 'a/$(ls)''') $d"));
+        assert!(powershell.contains("(Join-Path $t 'a/Mi Año (C#) & más') $d"));
+    }
+
+    /// The repository's owner names its folders and branches; whoever copies the command runs it.
+    #[test]
+    fn a_name_that_means_something_to_a_shell_gives_no_command() {
+        for name in [
+            "x\"; echo PWNED; \"",
+            "x$(echo PWNED)",
+            "x`echo PWNED`",
+            "x; echo PWNED",
+            "x | echo PWNED",
+            "x\necho PWNED",
+            "x'; echo PWNED; '",
+            "x’; echo PWNED; ’",
+            "x“; echo PWNED; ”",
+            "x\" --config core.fsmonitor=calc \"",
+            r"x\..\..\y",
+            "../../.ssh",
+            "x\u{1b}[201~",
+        ] {
+            let mut folder = github();
+            folder.about.repo_path = Some(name.into());
+            let mut branch = github();
+            branch.about.repo_ref = Some(name.into());
+            for shell in [Shell::Bash, Shell::PowerShell] {
+                for skill in [&folder, &branch] {
+                    assert_eq!(
+                        install_command(skill, Scope::Project, shell),
+                        None,
+                        "{name}"
+                    );
+                }
+            }
+        }
+        let mut elsewhere = github();
+        elsewhere.about.repo_url = Some("https://evil.test/a/b".into());
+        assert_eq!(
+            install_command(&elsewhere, Scope::Project, Shell::Bash),
+            None
+        );
+        assert_eq!(ps_quote("a’b'c"), "'a’’b''c'");
     }
 
     #[test]
@@ -1329,6 +1407,11 @@ mod tests {
         ));
         assert!(powershell.ends_with("\necho\n'@ + \"`n\")"));
 
+        for steps in ["a\n’@; b", "a\r'@; b"] {
+            let odd = team("odd", steps, Vec::new());
+            let command = install_command(&odd, Scope::Project, Shell::PowerShell);
+            assert_eq!(command, None);
+        }
         let odd = team("odd", "a\n'@ breaks it", Vec::new());
         assert_eq!(
             install_command(&odd, Scope::Project, Shell::PowerShell),

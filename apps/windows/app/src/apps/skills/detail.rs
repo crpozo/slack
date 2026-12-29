@@ -583,7 +583,7 @@ impl Skills {
                 .bg(tint(theme::WARNING, 0.1))
                 .text_size(px(12.))
                 .child(format!(
-                    "Este skill no se puede escribir en línea con PowerShell. Descárgalo y \
+                    "Este skill no se puede instalar con un comando seguro. Descárgalo y \
                      descomprímelo en {folder}."
                 )),
         };
