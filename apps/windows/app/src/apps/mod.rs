@@ -7,6 +7,7 @@ pub mod insights;
 pub mod music;
 pub mod news;
 pub mod notes;
+pub mod sales;
 pub mod skills;
 pub mod tasks;
 pub mod team;
@@ -183,6 +184,10 @@ impl Desk {
             }
             "notes" => {
                 let page = cx.new(|cx| notes::Notes::new(host, &parts, window, cx));
+                Some(Self::new(path, page, window, cx, tell))
+            }
+            "sales" => {
+                let page = cx.new(|cx| sales::Sales::new(host, &parts, "", window, cx));
                 Some(Self::new(path, page, window, cx, tell))
             }
             "skills" => {

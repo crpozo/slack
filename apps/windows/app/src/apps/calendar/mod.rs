@@ -36,8 +36,9 @@ use form::{EventForm, Known, Start};
 use grid::Selecting;
 use vacations::Allowance;
 
-pub use local::describe;
+pub use local::{describe, moment, time_of};
 pub use schedule::ScheduleMeeting;
+pub use time_field::{TimeField, TimePicked};
 
 /// From this width of the window on, the vacations have their place beside the calendar.
 const WIDE: f32 = 1024.;

@@ -100,6 +100,9 @@ async fn main() -> anyhow::Result<()> {
             |_| "ok".into(),
         );
     }
+    say("sales", api.sales().await, |it| {
+        it.records.len().to_string()
+    });
     say("the Vault's PIN", api.vault_pin_status().await, |_| {
         "ok".into()
     });

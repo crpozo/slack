@@ -179,7 +179,7 @@ pub fn money(amount: f64) -> String {
     let whole = (all / 100).to_string();
     let mut grouped = String::new();
     for (ix, digit) in whole.chars().enumerate() {
-        if ix > 0 && (whole.len() - ix) % 3 == 0 {
+        if ix > 0 && (whole.len() - ix).is_multiple_of(3) {
             grouped.push('.');
         }
         grouped.push(digit);

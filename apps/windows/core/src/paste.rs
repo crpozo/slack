@@ -65,9 +65,9 @@ impl Element {
             .style
             .split(';')
             .filter_map(|rule| rule.split_once(':'));
-        let found = rules.filter(|(key, _)| key.trim().eq_ignore_ascii_case(name));
+        let mut found = rules.filter(|(key, _)| key.trim().eq_ignore_ascii_case(name));
         found
-            .last()
+            .next_back()
             .map(|(_, value)| value.trim().to_ascii_lowercase())
             .unwrap_or_default()
     }

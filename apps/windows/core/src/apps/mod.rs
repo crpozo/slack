@@ -8,6 +8,7 @@ pub mod music;
 pub mod news;
 pub mod notes;
 pub mod recurrence;
+pub mod sales;
 pub mod skills;
 pub mod tasks;
 pub mod team;

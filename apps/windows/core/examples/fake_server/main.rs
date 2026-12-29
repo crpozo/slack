@@ -25,6 +25,7 @@ mod insights;
 mod music;
 mod news;
 mod notes;
+mod sales;
 mod skills;
 mod tasks;
 mod team;
