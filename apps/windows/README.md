@@ -73,7 +73,8 @@ cargo run -p slack-core --example fake_server     # then type: msg hola, burst 2
 $env:MINDFULTECH_SLACK_LOCAL = "http://localhost:4310"; cargo run
 ```
 
-With `$env:FAKE_FILES = "<a folder>"`, the stand-in shares its files in #general. Each app's invented data
+With `$env:FAKE_FILES = "<a folder>"`, the stand-in shares its files in #general; with
+`$env:FAKE_MEMBER = 1` in both, whoever is signed in is not an admin. Each app's invented data
 is a file of `core/examples/fake_server`. Careful with AI Skills: installing one writes in the real
 `~/.claude/skills`, unless `$env:USERPROFILE` points elsewhere.
 

@@ -180,14 +180,17 @@ impl Session {
         Self::new(Some(cognito), tokens)
     }
 
-    /// Someone invented, for the local server only (`config.local`).
+    /// Someone invented, for the local server only (`config.local`): an admin, or with
+    /// `FAKE_MEMBER` someone who is not.
     pub fn local(config: &AppConfig) -> Self {
         assert!(config.local, "the invented session is for the local server");
         let now = unix_now();
+        let member = std::env::var_os("FAKE_MEMBER").is_some();
+        let groups: &[&str] = if member { &[] } else { &[ADMIN_GROUP] };
         let claims = json!({
             "sub": LOCAL_USER_ID,
             "email": "persona0@example.test",
-            "cognito:groups": [ADMIN_GROUP],
+            "cognito:groups": groups,
             "iat": now,
             "exp": now + LOCAL_TOKEN_SECS,
         });

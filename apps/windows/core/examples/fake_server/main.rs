@@ -1397,7 +1397,12 @@ fn user_list() -> Value {
                 "userId": user_id(person),
                 "email": email(person),
                 "displayName": name,
-                "role": if person < 3 { "admin" } else { "member" },
+                "role": match person {
+                    // With FAKE_MEMBER, what someone who is no admin sees.
+                    ME if std::env::var_os("FAKE_MEMBER").is_some() => "member",
+                    0..3 => "admin",
+                    _ => "member",
+                },
                 "updatedAt": 0,
             })
         })
