@@ -46,10 +46,11 @@ import {
   whatsappWabaIdParameterName,
   openaiKeyParameterName,
   removalPolicyFor,
+  telegramParameterName,
   vapidParameterName,
   type Stage,
 } from "./stage";
-import { grantReadParameter, grantReadSecret, grantReadVapid } from "./vapid";
+import { grantReadNotify, grantReadParameter, grantReadSecret, grantReadVapid } from "./vapid";
 
 const HANDLERS_DIR = fileURLToPath(new URL("../../backend/src/handlers/", import.meta.url));
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
@@ -440,6 +441,7 @@ export class TasksApi extends Construct {
       // Web Push to members away from the app (new tasks, column moves).
       PUSH_SUBSCRIPTIONS_TABLE: data.pushSubscriptions.tableName,
       VAPID_PARAMETER: vapidParameterName(stage),
+      TELEGRAM_PARAMETER: telegramParameterName(stage),
       // Action items from AI notes (Phase 29): the notes card and its conversation.
       MESSAGES_TABLE: data.messages.tableName,
       CHANNELS_TABLE: data.channels.tableName,
@@ -593,6 +595,7 @@ export class TasksApi extends Construct {
         CHANNEL_MEDIA_TABLE: data.channelMedia.tableName,
         PUSH_SUBSCRIPTIONS_TABLE: data.pushSubscriptions.tableName,
         VAPID_PARAMETER: vapidParameterName(stage),
+        TELEGRAM_PARAMETER: telegramParameterName(stage),
         WHATSAPP_WORKER_FUNCTION: whatsappWorkerFunctionName(stage),
         WHATSAPP_LINKED_PHONES_PARAMETER,
         WHATSAPP_NUDGE_TEMPLATE_PARAMETER,
@@ -642,6 +645,7 @@ export class TasksApi extends Construct {
       USER_POOL_ID: auth.userPool.userPoolId,
       PUSH_SUBSCRIPTIONS_TABLE: data.pushSubscriptions.tableName,
       VAPID_PARAMETER: vapidParameterName(stage),
+      TELEGRAM_PARAMETER: telegramParameterName(stage),
     });
 
     // AI call notes: the endpoint answers at once (202) and hands the
@@ -946,7 +950,7 @@ export class TasksApi extends Construct {
     );
     // Push: each member's devices (Query), dropping expired ones (DeleteItem).
     data.pushSubscriptions.grant(this.handler, "dynamodb:Query", "dynamodb:DeleteItem");
-    grantReadVapid(this.handler, stage);
+    grantReadNotify(this.handler, stage);
     grantReadParameter(this.handler, githubActionsTokenParameterName(stage));
     // Real-time pushes: list live connections, post to members', drop stale ones (410).
     data.connections.grant(this.handler, "dynamodb:Scan", "dynamodb:DeleteItem");
@@ -1004,7 +1008,7 @@ export class TasksApi extends Construct {
       }),
     );
     data.pushSubscriptions.grant(this.calendarHandler, "dynamodb:Query", "dynamodb:DeleteItem");
-    grantReadVapid(this.calendarHandler, stage);
+    grantReadNotify(this.calendarHandler, stage);
     data.connections.grant(this.calendarHandler, "dynamodb:Scan", "dynamodb:DeleteItem");
     wsApi.webSocketApi.grantManageConnections(this.calendarHandler);
 
@@ -1146,7 +1150,7 @@ export class TasksApi extends Construct {
     data.channelMedia.grant(this.whatsappWorker, "dynamodb:PutItem");
     data.users.grant(this.whatsappWorker, "dynamodb:GetItem");
     data.pushSubscriptions.grant(this.whatsappWorker, "dynamodb:Query", "dynamodb:DeleteItem");
-    grantReadVapid(this.whatsappWorker, stage);
+    grantReadNotify(this.whatsappWorker, stage);
     // A file sent from WhatsApp: stored under the attachments prefix, and its
     // download address signed for the people it is shown to. No list, no delete.
     this.whatsappWorker.addToRolePolicy(

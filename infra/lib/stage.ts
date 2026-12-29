@@ -15,6 +15,13 @@ export function removalPolicyFor(stage: Stage): RemovalPolicy {
 export const vapidParameterName = (stage: Stage) => `/slack/${stage}/vapid`;
 
 /**
+ * SecureString with this stage's Telegram bot token and who linked their chat,
+ * written by `pnpm --filter infra telegram <stage>`. Missing: no notifications
+ * on Telegram.
+ */
+export const telegramParameterName = (stage: Stage) => `/slack/${stage}/telegram`;
+
+/**
  * Phase 43: SecureString with this stage's OpenAI API key (Whisper), put there
  * by hand once (see the README); only the `call-transcribe` Lambda reads it.
  */

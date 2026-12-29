@@ -68,6 +68,7 @@ describe("company calendar", () => {
       "MESSAGES_TABLE",
       "PUSH_SUBSCRIPTIONS_TABLE",
       "STAGE",
+      "TELEGRAM_PARAMETER",
       "USERS_TABLE",
       "USER_POOL_ID",
       "VACATION_BALANCES_TABLE",

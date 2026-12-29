@@ -19,6 +19,7 @@ import {
   WHATSAPP_LINKED_PHONES_PARAMETER,
   whatsappWorkerFunctionName,
   removalPolicyFor,
+  telegramParameterName,
   vapidParameterName,
   whatsappEnabledParameterName,
   whatsappMembersParameterName,
@@ -26,7 +27,7 @@ import {
   whatsappWabaIdParameterName,
   type Stage,
 } from "./stage";
-import { grantReadParameter, grantReadVapid } from "./vapid";
+import { grantReadNotify, grantReadParameter } from "./vapid";
 
 const HANDLERS_DIR = fileURLToPath(new URL("../../backend/src/handlers/", import.meta.url));
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
@@ -129,10 +130,11 @@ export class Api extends Construct {
       connect: fn("connect"),
       disconnect: fn("disconnect"),
       default: fn("default"),
-      // Web Push to offline recipients: subscriptions table + the VAPID parameter.
+      // Web Push to offline recipients: subscriptions table + the VAPID parameter; their Telegram.
       message: fn("message", {
         PUSH_SUBSCRIPTIONS_TABLE: data.pushSubscriptions.tableName,
         VAPID_PARAMETER: vapidParameterName(stage),
+        TELEGRAM_PARAMETER: telegramParameterName(stage),
         // Phase 83: an answer in a WhatsApp conversation goes out through Meta.
         WHATSAPP_TABLE: data.whatsapp.tableName,
         WHATSAPP_PHONE_NUMBER_ID_PARAMETER: whatsappPhoneNumberIdParameterName(stage),
@@ -251,7 +253,7 @@ export class Api extends Construct {
     // recipient's devices (Query) and dropping expired ones (DeleteItem).
     users.grant(handlers.message, "dynamodb:GetItem", "dynamodb:Scan");
     data.pushSubscriptions.grant(handlers.message, "dynamodb:Query", "dynamodb:DeleteItem");
-    grantReadVapid(handlers.message, stage);
+    grantReadNotify(handlers.message, stage);
     // Phase 83: which number to send from and whether the bridge is on (four
     // parameters), the system user's token (one SecureString) and the sent message's row.
     for (const name of [

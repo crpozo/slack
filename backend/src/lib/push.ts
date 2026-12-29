@@ -8,6 +8,7 @@ import {
 import webpush, { WebPushError } from "web-push";
 import { ddb, tables } from "./ddb";
 import { errorFields, log } from "./logger";
+import { sendTelegram } from "./telegram";
 import { vapidConfig } from "./vapid";
 
 /**
@@ -64,13 +65,27 @@ async function subscriptionsOf(userId: string): Promise<PushSubscriptionItem[]> 
 }
 
 /**
- * Sends `payload` to every device of `userIds`. Never throws: the message was
- * already delivered over WebSocket, a notification is a bonus. Subscriptions
- * the push service reports gone (404/410) are deleted.
- * @returns how many notifications the push services accepted.
+ * Notifies `userIds`: `payload` to every device of theirs, and the same to
+ * their Telegram if they linked it. Never throws: the message was already
+ * delivered over WebSocket, a notification is a bonus.
+ * @param fullText what Telegram shows instead of `payload.body`, a push's short preview.
+ * @returns how many notifications the push services accepted (Telegram's aren't counted).
  */
-export async function sendPush(userIds: string[], payload: PushPayload): Promise<number> {
+export async function sendPush(
+  userIds: string[],
+  payload: PushPayload,
+  fullText = payload.body,
+): Promise<number> {
   if (userIds.length === 0) return 0;
+  const [sent] = await Promise.all([
+    sendWebPush(userIds, payload),
+    sendTelegram(userIds, { title: payload.title, body: fullText, path: payload.url }),
+  ]);
+  return sent;
+}
+
+/** To every device; subscriptions the push service reports gone (404/410) are deleted. */
+async function sendWebPush(userIds: string[], payload: PushPayload): Promise<number> {
   try {
     const vapid = await vapidConfig();
     if (!vapid) return 0;
