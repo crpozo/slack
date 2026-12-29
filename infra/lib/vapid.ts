@@ -1,7 +1,7 @@
 import { ArnFormat, Stack } from "aws-cdk-lib";
 import { PolicyStatement } from "aws-cdk-lib/aws-iam";
 import type { IFunction } from "aws-cdk-lib/aws-lambda";
-import { vapidParameterName, type Stage } from "./stage";
+import { telegramParameterName, vapidParameterName, type Stage } from "./stage";
 
 /**
  * Lets `fn` read (and decrypt) the parameter `name`, and nothing else in
@@ -23,6 +23,12 @@ export function grantReadParameter(fn: IFunction, name: string): void {
 /** This stage's VAPID parameter. */
 export function grantReadVapid(fn: IFunction, stage: Stage): void {
   grantReadParameter(fn, vapidParameterName(stage));
+}
+
+/** What a function that notifies people reads: the VAPID keys and the Telegram bot. */
+export function grantReadNotify(fn: IFunction, stage: Stage): void {
+  grantReadVapid(fn, stage);
+  grantReadParameter(fn, telegramParameterName(stage));
 }
 
 /**

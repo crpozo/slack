@@ -420,6 +420,27 @@ report that with every heartbeat (`ping` with `active`, stored as `activeAt` on 
 and as soon as focus changes; "in front" means active within the last 4 minutes. An app that is
 merely open in the background (the desktop app, a sleeping iPhone) still gets the push.
 
+#### On Telegram too
+
+Whoever links their Telegram also gets those notifications there, from a private bot, under the
+same rule (not while they are in front of the app). Each says who and where, carries the message's
+text and has a button that opens the conversation; a secret or a Vault card is announced without
+its content. The bot only writes: what you answer it is read by nobody.
+
+1. In Telegram, talk to [@BotFather](https://t.me/BotFather), send `/newbot` and copy the token.
+2. Link your chat. The first time it asks for the token (typed there, not shown), then it prints a
+   link: open it and press _Start_.
+
+```bash
+pnpm --filter infra telegram prod --email you@example.com            # link
+pnpm --filter infra telegram prod --email you@example.com --remove   # unlink
+```
+
+The token and the links are one encrypted parameter, `/slack/<stage>/telegram`, read at runtime
+(cached for five minutes): this can run before or after a deploy, and without it Telegram is
+simply off. `--token` asks for the token again, after changing it in @BotFather. Messages pass
+through Telegram's servers, and chats with bots are not end-to-end encrypted.
+
 To change the notification sound, replace `apps/web/src/assets/sounds/notify.wav` (keep the
 name). It's bundled by Vite with a content hash in its URL, so every browser and the desktop app
 pick up the new file on the next deploy. Phones play their own alert tone for pushes, not this

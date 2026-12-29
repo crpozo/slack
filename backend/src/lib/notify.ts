@@ -20,7 +20,7 @@ import { ddb, tables } from "./ddb";
 import { errorFields, log } from "./logger";
 import { sendPush } from "./push";
 import { defaultDisplayName, toUserProfile } from "./users";
-import { startRemoteNotify } from "./whatsappRemote";
+import { remoteNotice, startRemoteNotify } from "./whatsappRemote";
 
 /** Everyone in the directory (a handful of rows), only read when a message mentions someone. */
 async function scanUsers() {
@@ -141,7 +141,9 @@ export async function notifyOffline(
     const payload = messagePushPayload(channel, message, senderName);
     // The same people, on their WhatsApp if they linked one (BLUEPRINT 6); not waited for Meta.
     await startRemoteNotify(channel, message, offline, senderName);
-    const sent = await sendPush(offline, payload);
+    // Telegram has room for the whole text; a secret or a Vault card still never shows its content.
+    const { body: fullText } = remoteNotice(channel, message, senderName);
+    const sent = await sendPush(offline, payload, fullText);
     log.info("offline recipients notified", { ...fields, sent });
   } catch (err) {
     log.error("offline notification failed", { channelId: channel.channelId, ...errorFields(err) });

@@ -112,6 +112,7 @@ describe("the WhatsApp bridge (Phase 83)", () => {
         "/mindfultech/meta/system-user-token",
         ...PARAMETERS,
         // An answer from WhatsApp is pushed to the others like any message.
+        "/slack/dev/telegram",
         "/slack/dev/vapid",
       ].sort(),
     );
@@ -134,6 +135,7 @@ describe("the WhatsApp bridge (Phase 83)", () => {
         "/mindfultech/meta/linked-phones",
         "/mindfultech/meta/system-user-token",
         ...PARAMETERS,
+        "/slack/dev/telegram",
         "/slack/dev/vapid",
       ].sort(),
     );

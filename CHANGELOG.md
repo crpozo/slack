@@ -21,6 +21,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
   and with headphones connected the phone decides as before. Works where the browser lets a page
   choose the route (Chrome on Android); Safari on iPhone doesn't, so nothing changes there.
 
+- **Your notifications, on Telegram too:** if you link your Telegram (one command, see the README),
+  what you would get as a push notification also arrives there from a private bot, at once and with
+  no 24-hour limit: messages, tasks and calendar. Each says who and where, carries the message's
+  text and has an **Abrir** button to the conversation. A secret or a Vault card is announced
+  without its content. The bot only writes: answers are given in the app.
 - **Your notifications, on WhatsApp too:** if your phone is linked (an admin sets it), what you
   would get as a push notification also arrives in your WhatsApp, from the company's number, while
   you aren't in front of the app: every message of a DM, every message of a private channel you
