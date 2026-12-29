@@ -325,7 +325,16 @@ type Installable = Pick<Skill, "slug" | "sourceType" | "repoUrl" | "repoPath" | 
   Partial<Pick<Skill, "skillMd" | "files">>;
 
 const shQuote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
-const psQuote = (s: string) => `'${s.replaceAll("'", "''")}'`;
+/** To PowerShell the curly quotes are quotes too: they also end a string. */
+const psQuote = (s: string) => `'${s.replace(/['‘’‚‛]/g, "$&$&")}'`;
+
+/**
+ * A branch or a folder of a repository that can go in a command. Its owner
+ * chose the name and whoever copies the command runs it: nothing that ends a
+ * string or an argument in bash, PowerShell or git, and no way out of the clone.
+ */
+const isSafeGitName = (name: string) =>
+  /^[\p{L}\p{M}\p{N} ._/@+#&(),-]*$/u.test(name) && !name.split("/").includes("..");
 
 /** A heredoc delimiter that isn't a line of `content`. */
 function delimiter(content: string): string {
@@ -335,10 +344,15 @@ function delimiter(content: string): string {
   return tag;
 }
 
-function githubCommand(skill: Installable, scope: SkillScope, shell: SkillShell): string {
-  const url = skill.repoUrl!;
-  const branch = skill.repoRef ? ` --branch ${skill.repoRef}` : "";
-  const sub = skill.repoPath ? `/${skill.repoPath}` : "";
+function githubCommand(skill: Installable, scope: SkillScope, shell: SkillShell): string | null {
+  const repo = parseGithubSkillUrl(skill.repoUrl!);
+  const { repoRef = "", repoPath = "" } = skill;
+  if (!repo || !isSafeGitName(repoRef) || !isSafeGitName(repoPath)) return null;
+  const url = githubRepoUrl(repo);
+  // Quoted only when they need it: what people read stays short.
+  const quote = (name: string) =>
+    /^[\w./-]*$/.test(name) ? name : shell === "bash" ? shQuote(name) : psQuote(name);
+  const branch = repoRef ? ` --branch ${quote(repoRef)}` : "";
   if (shell === "bash") {
     const dest =
       scope === "project" ? `.claude/skills/${skill.slug}` : `$HOME/.claude/skills/${skill.slug}`;
@@ -347,7 +361,7 @@ function githubCommand(skill: Installable, scope: SkillScope, shell: SkillShell)
       `git clone --depth 1${branch} ${url} "$tmp"`,
       `mkdir -p "$(dirname "${dest}")"`,
       `rm -rf "${dest}"`,
-      `cp -R "$tmp${sub}" "${dest}"`,
+      `cp -R "$tmp"${repoPath && `/${quote(repoPath)}`} "${dest}"`,
       `rm -rf "$tmp" "${dest}/.git"`,
     ].join(" && ");
   }
@@ -361,7 +375,7 @@ function githubCommand(skill: Installable, scope: SkillScope, shell: SkillShell)
     `$d = ${dest}`,
     `Remove-Item -Recurse -Force $d -ErrorAction SilentlyContinue`,
     `New-Item -ItemType Directory -Force (Split-Path $d) | Out-Null`,
-    `Copy-Item -Recurse "$t${sub}" $d`,
+    `Copy-Item -Recurse ${repoPath ? `(Join-Path $t ${psQuote(repoPath)})` : "$t"} $d`,
     `Remove-Item -Recurse -Force $t, (Join-Path $d '.git') -ErrorAction SilentlyContinue`,
   ].join("; ");
 }
@@ -384,8 +398,9 @@ function teamCommand(skill: Installable, scope: SkillScope, shell: SkillShell): 
     }
     return lines.join("\n");
   }
-  // PowerShell here-strings end at a line starting with '@: such a file can't be inlined.
-  if (files.some((f) => f.content.split("\n").some((l) => l.startsWith("'@")))) return null;
+  // PowerShell here-strings end at a line starting with '@ (any of its quotes, and
+  // a lone CR starts a line too): such a file can't be inlined.
+  if (files.some((f) => /(^|[\r\n])['‘’‚‛]@/.test(f.content))) return null;
   const dest =
     scope === "project"
       ? `Join-Path (Get-Location) '.claude/skills/${skill.slug}'`
@@ -414,7 +429,8 @@ function teamCommand(skill: Installable, scope: SkillScope, shell: SkillShell): 
  * `~/.claude/skills/<slug>` (global), for bash/zsh (macOS, Linux, Git Bash)
  * or PowerShell (Windows). GitHub skills are cloned; team skills are written
  * out file by file. `null` when the skill can't be written this way (its
- * contents aren't loaded, or PowerShell can't inline a file): download it.
+ * contents aren't loaded, PowerShell can't inline a file, or the repository's
+ * names could mean something to a shell): download it.
  */
 export function installCommand(
   skill: Installable,
