@@ -5,19 +5,23 @@
 
 use std::path::Path;
 
+use gpui::{Bounds, Pixels, point, px, size};
 use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::{HWND, RECT};
-use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
+use windows::Win32::Graphics::Gdi::{
+    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MonitorFromRect,
+};
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
 };
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetSystemMetricsForDpi, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowPlacement, GetWindowRect, IsIconic, SW_HIDE, SW_RESTORE, SW_SHOW,
-    SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
-    SetForegroundWindow, SetWindowPos, ShowWindow, ShowWindowAsync, WINDOWPLACEMENT,
-    WPF_RESTORETOMAXIMIZED,
+    GetForegroundWindow, GetWindowPlacement, GetWindowRect, IsIconic, SM_CXPADDEDBORDER,
+    SM_CXSIZEFRAME, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED,
+    SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos,
+    ShowWindow, ShowWindowAsync, WINDOWPLACEMENT, WPF_RESTORETOMAXIMIZED,
 };
 use windows::core::HSTRING;
 
@@ -61,6 +65,31 @@ pub struct Placement {
     pub width: i32,
     pub height: i32,
     pub maximized: bool,
+}
+
+impl Placement {
+    /// As GPUI counts them: by the scale of the screen it is on, and only what is seen. Windows
+    /// adds a border around it that is not, but for its last pixel.
+    pub fn logical(&self) -> Bounds<Pixels> {
+        let frame = RECT {
+            left: self.x,
+            top: self.y,
+            right: self.x.saturating_add(self.width),
+            bottom: self.y.saturating_add(self.height),
+        };
+        let (mut dpi, mut same) = (96, 96);
+        let _ = unsafe {
+            let monitor = MonitorFromRect(&frame, MONITOR_DEFAULTTONEAREST);
+            GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut same)
+        };
+        let border = |part| unsafe { GetSystemMetricsForDpi(part, dpi) };
+        let unseen = border(SM_CXSIZEFRAME) + border(SM_CXPADDEDBORDER) - 1;
+        let to = |pixels: i32| px(pixels as f32 * 96. / dpi as f32);
+        Bounds::new(
+            point(to(self.x + unseen), to(self.y)),
+            size(to(self.width - 2 * unseen), to(self.height - unseen)),
+        )
+    }
 }
 
 /// Also right for a window that is hidden or minimized.
@@ -112,8 +141,8 @@ pub fn restore(path: &Path) -> Option<Placement> {
     (!monitor.is_invalid()).then_some(placement)
 }
 
-/// Moves the window there, also before it is first shown. Not maximized: only GPUI can do
-/// that to a window still hidden, with `Window::zoom_window`.
+/// Moves the window there, also before it is first shown. Not for one that opens maximized:
+/// this may arrive after it is shown, and would leave it with the size it has when it isn't.
 pub fn apply(hwnd: isize, to: Placement) {
     on_a_thread("place", move || {
         let window = HWND(hwnd as _);

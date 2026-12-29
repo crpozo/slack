@@ -264,7 +264,10 @@ impl Shell {
                 while let Some(event) = events.next().await {
                     let handled = this.update_in(cx, |this, window, cx| match event {
                         TrayEvent::Open => this.show(window, cx),
-                        TrayEvent::Quit => this.quit(false, cx),
+                        TrayEvent::Quit => {
+                            this.keep_place(window);
+                            this.quit(false, cx);
+                        }
                     });
                     if handled.is_err() {
                         break;
@@ -347,12 +350,17 @@ impl Shell {
 
     // --- The window ----------------------------------------------------------------------
 
+    /// Where it opens the next time.
+    fn keep_place(&self, window: &Window) {
+        if let (Some(handle), Ok(dir)) = (handle_of(window), data_dir()) {
+            placement::save(handle, &dir.join("window.json"));
+        }
+    }
+
     /// Closing the window leaves the app in the tray, to go on notifying.
     fn closing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let handle = handle_of(window);
-        if let (Some(handle), Ok(dir)) = (handle, data_dir()) {
-            placement::save(handle, &dir.join("window.json"));
-        }
+        self.keep_place(window);
         let (Some(handle), Some(_), false) = (handle, &self.tray, self.quitting) else {
             self.quit(false, cx);
             return true;
@@ -1457,7 +1465,10 @@ impl Shell {
                     .cursor_pointer()
                     .text_color(color(theme::STRONG))
                     .child("Restart now")
-                    .on_click(cx.listener(|this, _, _, cx| this.quit(true, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.keep_place(window);
+                        this.quit(true, cx);
+                    })),
             )
         });
         let in_call = open.calls.as_ref().and_then(|calls| {

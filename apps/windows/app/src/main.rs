@@ -61,9 +61,19 @@ fn main() -> anyhow::Result<()> {
                     }
                 }
             });
-            let bounds = Bounds::centered(None, size(px(1180.), px(780.)), cx);
+            let place = match (demo, data_dir()) {
+                (false, Ok(dir)) => placement::restore(&dir.join("window.json")),
+                _ => None,
+            };
+            let usual = Bounds::centered(None, size(px(1180.), px(780.)), cx);
+            // As it was left; the first time, maximized.
+            let bounds = match place {
+                Some(place) if place.maximized => WindowBounds::Maximized(place.logical()),
+                None if !demo => WindowBounds::Maximized(usual),
+                _ => WindowBounds::Windowed(usual),
+            };
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_bounds: Some(bounds),
                 titlebar: Some(TitlebarOptions {
                     title: Some(SharedString::from("MindfulTech Slack")),
                     ..Default::default()
@@ -73,14 +83,10 @@ fn main() -> anyhow::Result<()> {
                 ..Default::default()
             };
             let opened = cx.open_window(options, move |window, cx| {
-                let place = data_dir()
-                    .ok()
-                    .and_then(|dir| placement::restore(&dir.join("window.json")));
-                if let (Some(place), Some(handle), false) = (place, ui::handle_of(window), demo) {
+                if let (Some(place), Some(handle)) = (place, ui::handle_of(window))
+                    && !place.maximized
+                {
                     placement::apply(handle, place);
-                    if place.maximized {
-                        window.zoom_window();
-                    }
                 }
                 let shell = cx.new(|cx| {
                     if demo {
