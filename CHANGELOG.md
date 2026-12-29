@@ -51,6 +51,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 
 ### Fixed
 
+- **Channel notifications reach the iPhone again:** Apple refused every push of a private channel
+  (and of any other conversation or event whose id has a length it doesn't accept), so only
+  direct messages arrived. Now they all do.
 - **Keys in a secret stay whole:** an SSH public key ("ssh-ed25519 AAAA… name@host") was shown
   as three "passwords" (its type, the key, its comment), each with its own copy button. It's
   now one part, **SSH key**, copied in one click. A public key alone is no longer sent as a
