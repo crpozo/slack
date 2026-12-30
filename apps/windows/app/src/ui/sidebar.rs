@@ -59,7 +59,7 @@ impl Render for Carried {
             .border_color(color(theme::ACCENT))
             .bg(color(theme::RAISED))
             .shadow_lg()
-            .font_family("Segoe UI")
+            .font_family(super::FONT)
             .text_size(px(14.))
             .text_color(color(theme::TEXT))
             .child(self.0.clone())
@@ -906,7 +906,7 @@ impl SidebarView {
                             .rounded(px(4.))
                             .border_1()
                             .border_color(color(theme::BORDER))
-                            .font_family("Consolas")
+                            .font_family(super::MONO)
                             .text_size(px(10.))
                             .line_height(px(16.))
                             .child("Ctrl K"),

@@ -294,7 +294,7 @@ fn source(ix: usize, at: usize, source: &Citation) -> AnyElement {
                 .rounded_full()
                 .bg(tint(theme::PRIMARY, 0.15))
                 .text_color(color(theme::ACCENT))
-                .font_family("Consolas")
+                .font_family(crate::ui::MONO)
                 .text_size(px(10.))
                 .child(source.n.to_string()),
         )

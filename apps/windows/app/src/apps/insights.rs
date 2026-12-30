@@ -443,7 +443,7 @@ fn analyzed(analysis: &Analysis) -> Div {
         .border_color(tint(theme::PRIMARY, 0.3))
         .child(
             div()
-                .font_family("Consolas")
+                .font_family(crate::ui::MONO)
                 .text_size(px(11.))
                 .text_color(color(theme::ACCENT))
                 .child("ANÁLISIS DE LA IA"),
@@ -550,7 +550,9 @@ fn bars(title: &'static str, values: Vec<(String, i64)>, note: Option<String>) -
     let most = most.unwrap_or(0).max(1) as f32;
     let end = |of: Option<&(String, i64)>| {
         let label = of.map(|(label, _)| label.clone()).unwrap_or_default();
-        kit::small(label).font_family("Consolas").text_size(px(10.))
+        kit::small(label)
+            .font_family(crate::ui::MONO)
+            .text_size(px(10.))
     };
     let ends = div()
         .pt_1()

@@ -851,9 +851,8 @@ async fn apart<T: Send + 'static>(
 /// Puts the skill in `~/.claude/skills/<slug>`, where Claude Code finds it in every project, in
 /// the place of the one there was. Answers with its folder.
 pub async fn install(skill: Arc<Skill>) -> Result<PathBuf, ApiError> {
-    let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
-    let Some(home) = home.filter(|home| home.is_absolute()) else {
-        return Err(here("Windows doesn't say where your folder is."));
+    let Some(home) = std::env::home_dir().filter(|home| home.is_absolute()) else {
+        return Err(here("Your folder isn't anywhere."));
     };
     let skills = home.join(".claude").join("skills");
     let written = apart(move || write_skill(&skills, &skill)).await?;

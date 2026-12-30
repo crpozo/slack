@@ -58,6 +58,8 @@ pub struct Lightbox {
     pan: (f32, f32),
     /// As last drawn, in logical pixels: the room, and the picture at 1x in it.
     room: (f32, f32),
+    /// Where the app begins in its window.
+    corner: Point<Pixels>,
     fitted: (f32, f32),
     drag: Option<Drag>,
     _subscriptions: [Subscription; 2],
@@ -95,6 +97,7 @@ impl Lightbox {
             zoom: 1.,
             pan: (0., 0.),
             room: (1., 1.),
+            corner: Point::default(),
             fitted: (0., 0.),
             drag: None,
             _subscriptions,
@@ -143,8 +146,8 @@ impl Lightbox {
     /// Where a point of the window is, from the middle of the picture's room.
     fn from_middle(&self, at: Point<Pixels>) -> (f32, f32) {
         (
-            f32::from(at.x) - self.room.0 / 2.,
-            f32::from(at.y) - BAR - self.room.1 / 2.,
+            f32::from(at.x - self.corner.x) - self.room.0 / 2.,
+            f32::from(at.y - self.corner.y) - BAR - self.room.1 / 2.,
         )
     }
 
@@ -288,7 +291,9 @@ impl Render for Lightbox {
             return screen;
         };
 
-        let window_size = window.viewport_size();
+        let page = super::frame::page(window);
+        self.corner = page.origin;
+        let window_size = page.size;
         self.room = (
             f32::from(window_size.width).max(1.),
             (f32::from(window_size.height) - BAR).max(1.),

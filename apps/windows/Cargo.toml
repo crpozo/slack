@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["core", "app"]
+members = ["core", "app", "web"]
+# `web` is only for Linux, and needs WebKitGTK to be built: `cargo build --workspace`.
+default-members = ["core", "app"]
 
 [workspace.package]
 version = "0.4.0"

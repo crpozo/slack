@@ -20,10 +20,7 @@ use crate::assets::{Icon, icon};
 use crate::theme::{self, Token, color, tint};
 use crate::ui::images::Images;
 use crate::ui::message::copyable;
-use crate::ui::{kit, open_link, tip};
-
-/// The headlines' letter. The web's comes from the internet; this one is Windows'.
-const SERIF: &str = "Georgia";
+use crate::ui::{SERIF, kit, open_link, tip};
 
 // --- What they are made of ---------------------------------------------------------------
 
@@ -47,7 +44,7 @@ fn in_serif(content: impl IntoElement, side: f32) -> Div {
 /// Small capitals, as a typewriter's: where something comes from, and when.
 pub fn meta(text: &str) -> Div {
     div()
-        .font_family("Consolas")
+        .font_family(crate::ui::MONO)
         .text_size(px(11.))
         .line_height(px(16.))
         .text_color(color(theme::MUTED))

@@ -13,7 +13,7 @@ use crate::theme::{self, color, tint};
 use crate::ui::{kit, open_link, tip};
 
 /// The one of code: a command, a path, a `SKILL.md`.
-pub const MONO: &str = "Consolas";
+pub use crate::ui::MONO;
 
 fn badge() -> Div {
     div()

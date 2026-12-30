@@ -307,6 +307,8 @@ struct Request {
     target: String,
     content_type: String,
     length: u64,
+    /// Where to start a file from, for a video or a voice message that is moved.
+    from: Option<usize>,
     /// What of the body has already been read.
     body: Vec<u8>,
 }
@@ -330,12 +332,18 @@ async fn read_request(mut stream: TcpStream) -> anyhow::Result<Request> {
         target: first.next().unwrap_or_default().to_owned(),
         content_type: String::new(),
         length: 0,
+        from: None,
         body,
     };
     for (name, value) in lines.filter_map(|line| line.split_once(':')) {
         match name.to_ascii_lowercase().as_str() {
             "content-type" => request.content_type = value.trim().to_owned(),
             "content-length" => request.length = value.trim().parse()?,
+            "range" => {
+                let from = value.trim().strip_prefix("bytes=");
+                let from = from.and_then(|range| range.split('-').next()?.parse().ok());
+                request.from = from;
+            }
             _ => {}
         }
     }
@@ -365,9 +373,26 @@ async fn http(stream: TcpStream, port: u16, world: &Shared) -> anyhow::Result<()
         ("GET", ["files", key @ ..]) => {
             let file = lock(world).files.get(&key.join("/")).cloned();
             match file {
-                Some(file) => {
-                    respond(request.stream, "200 OK", &file.content_type, &file.bytes).await
-                }
+                Some(file) => match request.from.filter(|&from| from < file.bytes.len()) {
+                    Some(from) => {
+                        // Up to the end, whatever was asked: the player hangs up when it has enough.
+                        let all = file.bytes.len();
+                        let range = format!("content-range: bytes {from}-{}/{all}\r\n", all - 1);
+                        let status = "206 Partial Content\r\naccept-ranges: bytes\r\n".to_owned();
+                        let status = status + range.trim_end();
+                        respond(
+                            request.stream,
+                            &status,
+                            &file.content_type,
+                            &file.bytes[from..],
+                        )
+                        .await
+                    }
+                    None => {
+                        let status = "200 OK\r\naccept-ranges: bytes";
+                        respond(request.stream, status, &file.content_type, &file.bytes).await
+                    }
+                },
                 None => not_found(request.stream).await,
             }
         }

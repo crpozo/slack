@@ -333,7 +333,7 @@ impl SecretForm {
                     kit::boxed()
                         .flex_1()
                         .min_w_0()
-                        .font_family("Consolas")
+                        .font_family(crate::ui::MONO)
                         .child(Input::new(&self.password)),
                 )
                 .child(kit::tool("eye", eye, says).on_click(

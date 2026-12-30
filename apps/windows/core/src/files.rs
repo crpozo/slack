@@ -1,6 +1,7 @@
 //! Files, straight to and from storage with signed URLs. Those URLs are secrets: no
 //! error or log here carries one, nor reqwest's text, which does.
 
+#[cfg(windows)]
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Cursor, Read, Seek, Write as _};
@@ -434,7 +435,7 @@ pub async fn fetch(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
 /// To the Downloads folder, as `name (2).ext` if there is a `name.ext` already.
 pub async fn save(url: &str, name: &str) -> Result<PathBuf, String> {
     let mut response = get(url).await?;
-    let folder = downloads().ok_or("Windows doesn't say where the Downloads folder is.")?;
+    let folder = downloads().ok_or("The Downloads folder isn't anywhere.")?;
     let (path, mut file) = create(&folder, &safe_name(name)).map_err(|_| SAVE_FAILED)?;
     mark_as_downloaded(&path);
     let written = async {
@@ -507,6 +508,7 @@ fn create(folder: &Path, name: &str) -> io::Result<(PathBuf, File)> {
 
 /// With it, Windows warns before running what came from another person, and Office opens
 /// it protected.
+#[cfg(windows)]
 fn mark_as_downloaded(path: &Path) {
     let mut mark = OsString::from(path);
     mark.push(":Zone.Identifier");
@@ -515,6 +517,10 @@ fn mark_as_downloaded(path: &Path) {
         log::warn!("a downloaded file couldn't be marked as such");
     }
 }
+
+/// Elsewhere nothing that is downloaded can run until its owner says so.
+#[cfg(not(windows))]
+fn mark_as_downloaded(_: &Path) {}
 
 /// The extension keeps its dot; none if it isn't like one.
 fn split_extension(name: &str) -> (&str, &str) {
@@ -570,7 +576,7 @@ fn is_reserved(stem: &str) -> bool {
 }
 
 #[cfg(windows)]
-fn downloads() -> Option<PathBuf> {
+pub fn downloads() -> Option<PathBuf> {
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStringExt as _;
     use std::ptr::null_mut;
@@ -591,9 +597,32 @@ fn downloads() -> Option<PathBuf> {
     }
 }
 
+/// Where `user-dirs.dirs` says, which has it in the person's language, or `~/Downloads`.
 #[cfg(not(windows))]
-fn downloads() -> Option<PathBuf> {
-    None
+pub fn downloads() -> Option<PathBuf> {
+    let home = std::env::home_dir()?;
+    let config = match std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from) {
+        Some(dir) if dir.is_absolute() => dir,
+        _ => home.join(".config"),
+    };
+    let dirs = std::fs::read_to_string(config.join("user-dirs.dirs")).unwrap_or_default();
+    let folder = downloads_in(&dirs, &home).unwrap_or_else(|| home.join("Downloads"));
+    std::fs::create_dir_all(&folder).ok()?;
+    Some(folder)
+}
+
+/// `XDG_DOWNLOAD_DIR="$HOME/Descargas"`: a path from the home folder or a whole one.
+#[cfg(not(windows))]
+fn downloads_in(dirs: &str, home: &Path) -> Option<PathBuf> {
+    let line = dirs
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("XDG_DOWNLOAD_DIR="))?;
+    let value = line.trim().strip_prefix('"')?.strip_suffix('"')?;
+    let value = value.replace("\\", "");
+    match value.strip_prefix("$HOME") {
+        Some(rest) => Some(home.join(rest.trim_start_matches('/'))),
+        None => Some(PathBuf::from(value)).filter(|path| path.is_absolute()),
+    }
 }
 
 #[cfg(test)]
@@ -618,6 +647,21 @@ mod tests {
         }
         assert!(safe_name(&format!("{}.pdf", "ñ".repeat(400))).ends_with("ñ.pdf"));
         assert!(safe_name(&"a".repeat(400)).len() <= 150);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn the_downloads_folder_is_where_the_person_has_it() {
+        let found = |dirs: &str| downloads_in(dirs, Path::new("/home/ana"));
+        let spanish = "# hecho por xdg-user-dirs\nXDG_DOWNLOAD_DIR=\"$HOME/Descargas\"\n";
+        assert_eq!(found(spanish), Some("/home/ana/Descargas".into()));
+        assert_eq!(
+            found("XDG_DOWNLOAD_DIR=\"/mnt/datos\""),
+            Some("/mnt/datos".into())
+        );
+        for nowhere in ["", "XDG_DOWNLOAD_DIR=\"datos\"", "XDG_MUSIC_DIR=\"/a\""] {
+            assert_eq!(found(nowhere), None, "{nowhere:?}");
+        }
     }
 
     #[test]

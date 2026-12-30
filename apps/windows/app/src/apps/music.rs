@@ -31,7 +31,7 @@ use crate::settings::Settings;
 use crate::theme::{self, color, tint};
 use crate::ui::kit::{self, muted, small, strong};
 use crate::ui::spot::Spot;
-use crate::ui::{Cover, handle_of};
+use crate::ui::{Cover, frame, handle_of};
 use crate::webapps::{WebApps, WebEvent, Which};
 
 /// How wide the player is, and how tall the picture.
@@ -71,6 +71,8 @@ struct Drag {
 pub struct Music {
     host: Host,
     web: Option<Entity<WebApps>>,
+    /// The player goes over a hole left here, and not in a window of its own.
+    inside: bool,
     rooms: Vec<Room>,
     loaded: bool,
     error: Option<String>,
@@ -123,6 +125,7 @@ impl Music {
         Self {
             host,
             web,
+            inside: true,
             rooms: Vec::new(),
             loaded: false,
             error: None,
@@ -527,7 +530,8 @@ impl Music {
             .h(px(PICTURE))
             .bg(gpui::rgb(0x000000))
             .text_color(gpui::rgba(0xffffffb0));
-        if room.track().is_some() {
+        let track = room.track();
+        if track.is_some() && self.inside {
             return frame.child(self.spot.hole()).into_any_element();
         }
         frame
@@ -538,6 +542,7 @@ impl Music {
             .text_center()
             .text_size(px(12.))
             .child(match leads {
+                _ if track.is_some() => "El video está en su propia ventana.",
                 true => "Agrega un enlace de YouTube en la sala para empezar.",
                 false => "El DJ aún no ha puesto música.",
             })
@@ -731,7 +736,7 @@ impl Music {
 
     /// Where its corner is: where it was left, inside the window; or at its bottom right.
     fn corner(&self, window: &Window) -> Point<Pixels> {
-        let all = window.viewport_size();
+        let all = frame::page(window).size;
         let tall = if self.folded { 60. } else { 420. };
         let far = (
             (f32::from(all.width) - WIDTH - 8.).max(8.),
@@ -759,7 +764,9 @@ impl Render for Music {
             return all;
         };
         // The player's window is a child of this one: made once this one is known.
-        if let (Some(web), Some(parent)) = (&self.web, handle_of(window)) {
+        let parent = handle_of(window);
+        self.inside = parent.is_some();
+        if let Some(web) = &self.web {
             web.update(cx, |web, cx| web.start_music(parent, cx));
         }
         let leads = self.leads(&room, cx);

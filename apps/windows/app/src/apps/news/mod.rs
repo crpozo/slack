@@ -573,7 +573,7 @@ impl News {
         .border_t_1()
         .border_color(color(theme::BORDER))
         .text_center()
-        .font_family("Consolas")
+        .font_family(crate::ui::MONO)
         .text_size(px(11.))
         .line_height(px(18.));
         let content = framed()
@@ -703,7 +703,7 @@ fn being_written(since: i64) -> Div {
                 .child(
                     kit::small(format!("{} s", elapsed / 1000))
                         .flex_none()
-                        .font_family("Consolas"),
+                        .font_family(crate::ui::MONO),
                 ),
         )
         .child(kit::progress((part / 100.) as f32, theme::PRIMARY).h(px(4.)))

@@ -111,7 +111,7 @@ fn cognito_of(config: &AppConfig) -> Result<Cognito, AuthError> {
 
 impl Session {
     /// Signs in with Cognito (USER_SRP_AUTH: the password never leaves this computer)
-    /// and keeps the refresh token, encrypted by Windows for this user (DPAPI).
+    /// and keeps the refresh token, encrypted for this user (`disk.rs`).
     pub async fn sign_in(
         config: &AppConfig,
         email: &str,
@@ -317,11 +317,38 @@ impl fmt::Debug for Session {
     }
 }
 
+/// Before [`Session::restore`] and everything else that is kept: on Linux, the key comes from
+/// the person's keyring.
+pub async fn unlock() {
+    #[cfg(target_os = "linux")]
+    disk::unlock().await;
+}
+
 /// `%LOCALAPPDATA%\MindfulTech Slack Native`, created on demand.
+#[cfg(windows)]
 pub fn data_dir() -> io::Result<PathBuf> {
     let local = std::env::var_os("LOCALAPPDATA").ok_or(io::ErrorKind::NotFound)?;
     let dir = PathBuf::from(local).join("MindfulTech Slack Native");
     std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+/// `~/.local/share/mindfultech-slack`, created on demand. Only its owner goes in.
+#[cfg(unix)]
+pub fn data_dir() -> io::Result<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt as _;
+
+    let share = match std::env::var_os("XDG_DATA_HOME").map(PathBuf::from) {
+        Some(dir) if dir.is_absolute() => dir,
+        _ => std::env::home_dir()
+            .ok_or(io::ErrorKind::NotFound)?
+            .join(".local/share"),
+    };
+    let dir = share.join("mindfultech-slack");
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)?;
     Ok(dir)
 }
 

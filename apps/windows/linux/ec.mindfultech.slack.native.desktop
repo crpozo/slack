@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=MindfulTech Slack
+Comment=Channels, direct messages and calls
+Comment[es]=Canales, mensajes directos y llamadas
+Exec=mindfultech-slack
+Icon=mindfultech-slack
+Terminal=false
+Categories=Network;InstantMessaging;Chat;
+Keywords=chat;messages;calls;mensajes;llamadas;
+StartupNotify=true
+StartupWMClass=ec.mindfultech.slack.native

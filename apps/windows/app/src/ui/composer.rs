@@ -733,19 +733,63 @@ impl ComposerView {
         .detach();
     }
 
-    /// A picture or files on the clipboard are attached; text is the box's own business.
+    #[cfg(windows)]
     fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        // Formatted text keeps its bold and its lists, as the Markdown a message shows.
         let formatted = (!self.secret).then(clipboard::html).flatten();
-        if let Some(html) = formatted.filter(|html| is_formatted(html)) {
-            let text = to_markdown(&html);
-            if !text.is_empty() {
-                self.input
-                    .update(cx, |input, cx| input.insert(text, window, cx));
-                self.changed(cx);
-                return true;
-            }
+        self.paste_formatted(formatted, window, cx) || self.paste_files(cx)
+    }
+
+    /// What was copied is read apart: the window doesn't wait for it.
+    #[cfg(target_os = "linux")]
+    fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.secret {
+            return self.paste_files(cx);
         }
+        let copied = cx
+            .background_executor()
+            .spawn(async { clipboard::copied() });
+        cx.spawn_in(window, async move |this, cx| {
+            let copied = copied.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if !copied.files.is_empty() {
+                    let files = copied.files.into_iter().map(Source::Path);
+                    return this.attach(files.collect(), cx);
+                }
+                if this.paste_formatted(copied.html, window, cx) || this.paste_files(cx) {
+                    return;
+                }
+                let text = cx.read_from_clipboard().and_then(|item| item.text());
+                if let Some(text) = text.filter(|text| !text.is_empty()) {
+                    this.input
+                        .update(cx, |input, cx| input.insert(text, window, cx));
+                    this.changed(cx);
+                }
+            });
+        })
+        .detach();
+        true
+    }
+
+    /// Formatted text keeps its bold and its lists, as the Markdown a message shows.
+    fn paste_formatted(
+        &mut self,
+        html: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let html = html.filter(|html| is_formatted(html));
+        let text = html.map_or_else(String::new, |html| to_markdown(&html));
+        if text.is_empty() {
+            return false;
+        }
+        self.input
+            .update(cx, |input, cx| input.insert(text, window, cx));
+        self.changed(cx);
+        true
+    }
+
+    /// A picture or files on the clipboard are attached; text is the box's own business.
+    fn paste_files(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(item) = cx.read_from_clipboard() else {
             return false;
         };
@@ -813,7 +857,11 @@ impl ComposerView {
             }
             Err(err) => {
                 log::warn!("couldn't record: {err:#}");
-                let text = "Couldn't use the microphone. Check it in Windows' privacy settings.";
+                let text = if cfg!(windows) {
+                    "Couldn't use the microphone. Check it in Windows' privacy settings."
+                } else {
+                    "Couldn't use the microphone. Check it in Settings > Sound."
+                };
                 self.chat
                     .update(cx, |_, cx| cx.emit(ChatEvent::Toast(text.into())));
             }

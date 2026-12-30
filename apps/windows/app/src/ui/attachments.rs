@@ -12,20 +12,13 @@ use slack_core::model::{Attachment, Message};
 
 use super::images::{Images, Picture};
 use super::reader::MAX_BYTES;
-use crate::theme::{self, color};
+use crate::assets::{self, Icon};
+use crate::theme::{self, Token, color};
 
 const MAX_WIDTH: f32 = 360.;
 const MAX_HEIGHT: f32 = 300.;
 /// The room for a picture whose size the message doesn't say.
 const UNKNOWN: (f32, f32) = (240., 160.);
-
-/// Windows' own icons, by their place in the font.
-pub const ICONS: &str = "Segoe MDL2 Assets";
-const PLAY: &str = "\u{e768}";
-const PAUSE: &str = "\u{e769}";
-const VIDEO: &str = "\u{e714}";
-const SOUND: &str = "\u{e767}";
-const DOCUMENT: &str = "\u{e8a5}";
 
 pub type OnFile = Rc<dyn Fn(&Attachment, &mut Window, &mut App)>;
 
@@ -176,7 +169,7 @@ fn picture(
         .into_any_element()
 }
 
-/// Its first frame with a button over it. Without one (a codec Windows doesn't have), a card.
+/// Its first frame with a button over it. Without one (a codec this computer doesn't have), a card.
 fn video(
     ix: usize,
     file: &Attachment,
@@ -219,7 +212,7 @@ fn video(
         .items_center()
         .justify_center()
         .bg(gpui::rgba(0x000000b0))
-        .child(crate::assets::icon(crate::assets::Icon::Play, 20.).text_color(gpui::rgb(0xffffff)));
+        .child(assets::icon(Icon::Play, 20.).text_color(gpui::rgb(0xffffff)));
     div()
         .w(px(width))
         .max_w_full()
@@ -266,22 +259,22 @@ fn video(
         .into_any_element()
 }
 
-fn icon(glyph: &'static str) -> gpui::Div {
+/// In the middle of the room it is given.
+fn icon(glyph: Icon, tone: Token) -> gpui::Div {
     div()
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .font_family(ICONS)
-        .child(glyph)
+        .child(assets::icon(glyph, 18.).text_color(color(tone)))
 }
 
 /// Without `actions`, only what it is.
 fn card(ix: usize, file: &Attachment, actions: Option<&Actions>) -> AnyElement {
     let glyph = match file.content_type.split('/').next() {
-        Some("video") => VIDEO,
-        Some("audio") => SOUND,
-        _ => DOCUMENT,
+        Some("video") => Icon::Video,
+        Some("audio") => Icon::Volume,
+        _ => Icon::File,
     };
     let link = |name: &'static str, action: &OnFile| {
         let (action, target) = (action.clone(), file.clone());
@@ -307,11 +300,10 @@ fn card(ix: usize, file: &Attachment, actions: Option<&Actions>) -> AnyElement {
         .border_1()
         .border_color(color(theme::BORDER))
         .child(
-            icon(glyph)
+            icon(glyph, theme::ACCENT)
                 .size(px(36.))
                 .rounded_md()
-                .bg(color(theme::RAISED))
-                .text_color(color(theme::ACCENT)),
+                .bg(color(theme::RAISED)),
         )
         .child(
             div()
@@ -379,14 +371,16 @@ fn audio(ix: usize, file: &Attachment, actions: &Actions) -> AnyElement {
         .border_1()
         .border_color(color(theme::BORDER))
         .child(
-            icon(if playing { PAUSE } else { PLAY })
-                .id("play")
-                .size(px(36.))
-                .rounded_full()
-                .cursor_pointer()
-                .bg(color(theme::PRIMARY))
-                .text_color(color(theme::ON_ACCENT))
-                .on_click(move |_, window, cx| toggle(&toggled, window, cx)),
+            icon(
+                if playing { Icon::Pause } else { Icon::Play },
+                theme::ON_ACCENT,
+            )
+            .id("play")
+            .size(px(36.))
+            .rounded_full()
+            .cursor_pointer()
+            .bg(color(theme::PRIMARY))
+            .on_click(move |_, window, cx| toggle(&toggled, window, cx)),
         )
         .child(
             div()

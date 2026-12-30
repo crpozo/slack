@@ -60,7 +60,7 @@ impl Render for Carried {
             .p_3()
             .shadow_lg()
             .opacity(0.9)
-            .font_family("Segoe UI")
+            .font_family(crate::ui::FONT)
             .text_size(px(14.))
             .text_color(color(theme::TEXT))
             .child(div().line_clamp(3).child(self.0.clone()))

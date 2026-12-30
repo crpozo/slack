@@ -3,7 +3,7 @@ name = "mindfultech-slack-windows"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
-description = "MindfulTech Slack, native for Windows"
+description = "MindfulTech Slack, native for Windows and Linux"
 
 [dependencies]
 slack-core = { path = "../core" }
@@ -18,12 +18,12 @@ gpui-base = "=1.2.0"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
 time = { version = "0.3", features = ["local-offset", "formatting", "macros"] }
 zeroize = "1"
-# `public-utils`: what an update source of our own has to name.
-velopack = { version = "1.2", features = ["public-utils"] }
 smallvec = "1"
 raw-window-handle = "0.6"
 
 [target.'cfg(windows)'.dependencies]
+# `public-utils`: what an update source of our own has to name.
+velopack = { version = "1.2", features = ["public-utils"] }
 webview2-com = "0.39"
 windows = { version = "0.62", features = [
     "Foundation",
@@ -56,6 +56,21 @@ windows = { version = "0.62", features = [
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["wayland", "x11"] }
+gstreamer = "0.25"
+ksni = { version = "0.4", default-features = false, features = ["blocking", "zruntime"] }
+libc = "0.2"
+libpulse-binding = "2.29"
+libpulse-simple-binding = "2.29"
+sha2 = "0.10"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+x11rb = "0.13"
+# As the rest of the tree has it: with `tokio` on, GPUI's own calls would have no reactor.
+zbus = "6"
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"

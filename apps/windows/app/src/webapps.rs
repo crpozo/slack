@@ -2,7 +2,8 @@
 //! message, a PDF, the player of a music room, and the camera while its settings are open.
 //!
 //! Each is a page of the web app's own address with nothing of it, only this app's script: none
-//! has the session.
+//! has the session. Wayland lets no program put its window inside another's: there is no `parent`
+//! on Linux, and each has a window of its own.
 
 use std::path::PathBuf;
 
@@ -11,10 +12,14 @@ use futures::channel::mpsc;
 use gpui::{Context, EventEmitter, Task};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use slack_core::webview::origin_of;
 
-use crate::platform::webcall::{CallEvent, CallWindow, LARGE, NORMAL, Page, Place, origin_of};
+use crate::platform::Place;
+use crate::platform::webcall::{CallEvent, CallWindow, LARGE, NORMAL, Page};
 
 const YOUTUBE: &str = "https://www.youtube-nocookie.com";
+/// Of the player of a music room in a window of its own.
+const PLAYER: (i32, i32) = (480, 300);
 
 /// A small answer of the site: a place of its own origin to be in while the session arrives.
 const DOOR: &str = "/config.json";
@@ -263,6 +268,8 @@ pub enum WebEvent {
     /// A video began or ended inside the app.
     Playing,
     Devices(Devices),
+    /// The camera's window was closed.
+    DevicesGone,
     /// What the player of a music room says.
     Music(Value),
     /// It closed by itself.
@@ -279,6 +286,8 @@ struct Playing {
 
 struct Open {
     window: CallWindow,
+    /// Inside the app's window, over what it draws.
+    inside: bool,
     /// Where it was last put inside the app.
     place: Option<Place>,
     /// The page is there: it can be told things.
@@ -391,13 +400,13 @@ impl WebApps {
     }
 
     /// A PDF of a message, by its signed address, in the browser's own reader.
-    pub fn read(&mut self, title: &str, url: &str, parent: isize, cx: &mut Context<Self>) {
-        let page = self.view_page(title, url, true, LARGE, Some(parent));
+    pub fn read(&mut self, title: &str, url: &str, parent: Option<isize>, cx: &mut Context<Self>) {
+        let page = self.view_page(title, url, true, LARGE, parent);
         self.show(Which::Document, page, cx);
     }
 
     /// The camera and the lists of devices, for the settings.
-    pub fn open_devices(&mut self, parent: isize, cx: &mut Context<Self>) {
+    pub fn open_devices(&mut self, parent: Option<isize>, cx: &mut Context<Self>) {
         let page = Page {
             url: format!("{}{DOOR}", self.site),
             title: "Camera".into(),
@@ -406,24 +415,24 @@ impl WebApps {
             // With the calls, which read there what is chosen here.
             private: false,
             frames: None,
-            parent: Some(parent),
+            parent,
         };
         self.show(Which::Devices, page, cx);
     }
 
     /// The player of a music room, inside the app; nothing if it is already there.
-    pub fn start_music(&mut self, parent: isize, cx: &mut Context<Self>) {
+    pub fn start_music(&mut self, parent: Option<isize>, cx: &mut Context<Self>) {
         if self.music.is_some() {
             return;
         }
         let page = Page {
             url: format!("{}{DOOR}", self.site),
             title: "Música".into(),
-            size: NORMAL,
+            size: PLAYER,
             script: Some(MUSIC_SCRIPT.into()),
             private: true,
             frames: Some(YOUTUBE.into()),
-            parent: Some(parent),
+            parent,
         };
         self.show(Which::Music, page, cx);
     }
@@ -454,7 +463,8 @@ impl WebApps {
 
     /// What was open over the app is gone, and its windows with it.
     pub fn close_inner(&mut self) {
-        self.document = None;
+        // One in a window of its own goes on, but for the camera: it is of the settings.
+        self.document.take_if(|open| open.inside);
         self.devices = None;
     }
 
@@ -483,6 +493,7 @@ impl WebApps {
 
     fn show(&mut self, which: Which, page: Page, cx: &mut Context<Self>) {
         let (sender, mut events) = mpsc::unbounded();
+        let inside = page.parent.is_some();
         let window = match CallWindow::open(page, self.data.clone(), sender) {
             Ok(window) => window,
             Err(err) => {
@@ -501,6 +512,7 @@ impl WebApps {
         });
         *self.slot(which) = Some(Open {
             window,
+            inside,
             place: None,
             here: false,
             _events,
@@ -536,8 +548,10 @@ impl WebApps {
         if which == Which::Video && self.playing.take().is_some() {
             cx.emit(WebEvent::Playing);
         }
-        if which == Which::Music {
-            cx.emit(WebEvent::MusicGone);
+        match which {
+            Which::Music => cx.emit(WebEvent::MusicGone),
+            Which::Devices => cx.emit(WebEvent::DevicesGone),
+            _ => {}
         }
     }
 
@@ -545,6 +559,7 @@ impl WebApps {
         self.video = None;
         self.music = None;
         self.close_inner();
+        self.document = None;
         self.stop(cx);
     }
 }

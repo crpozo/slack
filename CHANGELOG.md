@@ -29,6 +29,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
   has its RSS feeds turned off, so its posts are read from its public WordPress API instead. As the
   other outlets, it gets at most 3 places, without its business and politics stories.
 
+- **The native app, on Ubuntu too** (0.4.0): the same app of `apps/windows`, with all it does, as a
+  `.deb` for Ubuntu 24.04 and later. No processor used while nothing happens; notifications you can
+  answer a call from, and the icon in the top bar. Calls open in the Chrome or Chromium of the
+  computer; a video, a PDF and the player of Music, in a window of their own. Closing the window
+  frees it, and the app goes on notifying. It keeps its things encrypted with a key in the GNOME
+  keyring. The Vault opens with its PIN: there is no Windows Hello.
+
 - **Calls on a phone start on the earpiece, with a speaker button:** a voice call made or taken
   from a phone no longer blasts out of the loudspeaker. It sounds on the earpiece, like a phone
   call, and the call's controls have a **speaker** button to move it to the loudspeaker and back
@@ -66,6 +73,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 
 ### Fixed
 
+- **A call the native app can't open is declined:** if its window failed after you accepted, the
+  other person was left waiting until the call gave up.
 - **Channel notifications reach the iPhone again:** Apple refused every push of a private channel
   (and of any other conversation or event whose id has a length it doesn't accept), so only
   direct messages arrived. Now they all do.

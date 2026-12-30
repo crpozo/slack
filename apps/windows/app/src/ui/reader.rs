@@ -56,8 +56,8 @@ impl Reader {
             if kind == Kind::Pdf {
                 let url = address.await;
                 let _ = this.update(cx, |this, cx| {
-                    this.text = match (url, &this.web, parent) {
-                        (Ok(url), Some(web), Some(parent)) => {
+                    this.text = match (url, &this.web) {
+                        (Ok(url), Some(web)) => {
                             web.update(cx, |web, cx| web.read(&title, &url, parent, cx));
                             Text::Pdf
                         }
@@ -133,7 +133,7 @@ impl Render for Reader {
             }
         });
         // What the title and the button leave of the window.
-        let room = f32::from(window.viewport_size().height) - 190.;
+        let room = f32::from(super::frame::page(window).size.height) - 190.;
         let modal = modal::render(
             Modal {
                 title: self.name.clone(),

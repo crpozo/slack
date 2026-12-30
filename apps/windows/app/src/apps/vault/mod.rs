@@ -5,8 +5,10 @@
 //! What is open is kept in [`lock`], for fifteen minutes and for all of the app; the list and
 //! any password revealed go with the page, or as soon as it closes.
 
+#[cfg_attr(target_os = "linux", path = "clipboard_linux.rs")]
 mod clipboard;
 mod form;
+#[cfg_attr(target_os = "linux", path = "hello_linux.rs")]
 mod hello;
 mod lock;
 mod password;
@@ -492,7 +494,7 @@ impl Vault {
                 Some(username) => div()
                     .min_w_0()
                     .truncate()
-                    .font_family("Consolas")
+                    .font_family(crate::ui::MONO)
                     .text_size(px(13.))
                     .child(username.clone()),
                 None => none(),

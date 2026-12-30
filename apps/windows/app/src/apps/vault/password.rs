@@ -202,7 +202,7 @@ impl Render for Password {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let text = div()
             .min_w_0()
-            .font_family("Consolas")
+            .font_family(crate::ui::MONO)
             .text_color(color(theme::MUTED));
         let text = match &self.shown {
             Some(shown) => text
@@ -337,7 +337,7 @@ impl SecretCard {
             .min_w_0()
             .max_w(px(220.))
             .truncate()
-            .font_family("Consolas")
+            .font_family(crate::ui::MONO)
             .text_size(px(13.));
         let (text, eye, says) = match self.user_shown {
             true => (text.child(username.to_owned()), Icon::EyeOff, "Hide"),

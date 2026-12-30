@@ -290,7 +290,7 @@ fn speed(player: WeakEntity<NewsAudio>, cx: &App) -> Stateful<Div> {
 fn mono(text: impl Into<gpui::SharedString>) -> Div {
     kit::muted(text)
         .flex_none()
-        .font_family("Consolas")
+        .font_family(crate::ui::MONO)
         .text_size(px(11.))
 }
 

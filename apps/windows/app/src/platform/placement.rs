@@ -5,7 +5,8 @@
 
 use std::path::Path;
 
-use gpui::{Bounds, Pixels, point, px, size};
+use gpui::{Bounds, Pixels, Window, WindowBounds, point, px, size};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
@@ -25,8 +26,21 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::HSTRING;
 
+use super::Activation;
+
+/// The window's handle, for what only Windows can be asked and for the windows inside it.
+pub fn handle_of(window: &Window) -> Option<isize> {
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+        _ => None,
+    }
+}
+
 /// The keyboard, back from a window inside this one. Not from another program's.
-pub fn focus(hwnd: isize) {
+pub fn focus(window: &Window) {
+    let Some(hwnd) = handle_of(window) else {
+        return;
+    };
     let window = HWND(hwnd as _);
     unsafe {
         if GetFocus() != window && GetForegroundWindow() == window {
@@ -35,12 +49,18 @@ pub fn focus(hwnd: isize) {
     }
 }
 
-pub fn hide(hwnd: isize) {
+pub fn hide(window: &Window) {
+    let Some(hwnd) = handle_of(window) else {
+        return;
+    };
     let _ = unsafe { ShowWindowAsync(HWND(hwnd as _), SW_HIDE) };
 }
 
 /// Restores it if it was minimized, and brings it to the front.
-pub fn show(hwnd: isize) {
+pub fn show(window: &Window, _: Activation) {
+    let Some(hwnd) = handle_of(window) else {
+        return;
+    };
     // From another thread, `ShowWindow` waits for the window's own to be free, and it
     // must be visible before it can go to the front.
     on_a_thread("show", move || {
@@ -93,7 +113,10 @@ impl Placement {
 }
 
 /// Also right for a window that is hidden or minimized.
-pub fn save(hwnd: isize, path: &Path) {
+pub fn save(window: &Window, path: &Path) {
+    let Some(hwnd) = handle_of(window) else {
+        return;
+    };
     let mut found = WINDOWPLACEMENT {
         length: size_of::<WINDOWPLACEMENT>() as u32,
         ..Default::default()
@@ -141,9 +164,25 @@ pub fn restore(path: &Path) -> Option<Placement> {
     (!monitor.is_invalid()).then_some(placement)
 }
 
+impl Placement {
+    /// What it opens with. One that isn't maximized is opened anywhere and then moved: GPUI's
+    /// positions depend on each screen's scale.
+    pub fn bounds(&self) -> Option<WindowBounds> {
+        let maximized = self.maximized;
+        maximized.then(|| WindowBounds::Maximized(self.logical()))
+    }
+
+    /// The window still hasn't been shown.
+    pub fn apply(self, window: &Window) {
+        if let Some(hwnd) = handle_of(window).filter(|_| !self.maximized) {
+            move_to(hwnd, self);
+        }
+    }
+}
+
 /// Moves the window there, also before it is first shown. Not for one that opens maximized:
 /// this may arrive after it is shown, and would leave it with the size it has when it isn't.
-pub fn apply(hwnd: isize, to: Placement) {
+fn move_to(hwnd: isize, to: Placement) {
     on_a_thread("place", move || {
         let window = HWND(hwnd as _);
         let flags = SWP_NOZORDER | SWP_NOACTIVATE;

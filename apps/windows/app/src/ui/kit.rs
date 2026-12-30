@@ -20,6 +20,7 @@ use slack_core::dates;
 use slack_core::store::Person;
 use time::Date;
 
+use super::frame;
 use super::modal::{self, Modal};
 use super::{Cover, avatar, tip};
 use crate::assets::{Icon, icon};
@@ -466,12 +467,12 @@ pub fn slider(
 
 /// Over the whole window, whoever draws it: for pop-ups (`dialog`, or a sheet's view).
 pub fn over(content: impl IntoElement, window: &Window) -> AnyElement {
-    let all = window.viewport_size();
+    let page = frame::page(window);
     deferred(
-        anchored().position(point(px(0.), px(0.))).child(
+        anchored().position(page.origin).child(
             div()
-                .w(all.width)
-                .h(all.height)
+                .w(page.size.width)
+                .h(page.size.height)
                 .occlude()
                 .child(content)
                 .child(Cover::as_drawn()),

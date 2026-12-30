@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use gpui::{App, Bounds, IntoElement, Pixels, Styled as _, canvas, px};
 
-use crate::platform::webcall::Place;
+use crate::platform::Place;
 
 #[derive(Clone, Default)]
 pub struct Spot {

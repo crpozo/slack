@@ -76,6 +76,8 @@ pub struct Preferences {
     bar: Rc<Cell<Bounds<Pixels>>>,
     listened: Option<Instant>,
     camera: Spot,
+    /// The camera goes in the settings themselves.
+    inside: bool,
     scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -125,13 +127,16 @@ impl Preferences {
         ];
         if let Some(web) = &web {
             _subscriptions.push(cx.subscribe(web, |this, _, event, cx| {
-                if let WebEvent::Devices(devices) = event {
-                    this.devices = Some(devices.clone());
-                    cx.notify();
-                }
+                this.devices = match event {
+                    WebEvent::Devices(devices) => Some(devices.clone()),
+                    WebEvent::DevicesGone => None,
+                    _ => return,
+                };
+                cx.notify();
             }));
         }
-        if let (Some(web), Some(parent)) = (&web, super::handle_of(window)) {
+        let parent = super::handle_of(window);
+        if let (Some(web), Some(_)) = (&web, parent) {
             web.update(cx, |web, cx| web.open_devices(parent, cx));
         }
         Self {
@@ -148,6 +153,7 @@ impl Preferences {
             bar: Rc::default(),
             listened: None,
             camera: Spot::default(),
+            inside: parent.is_some(),
             scroll: ScrollHandle::new(),
             _subscriptions,
         }
@@ -396,7 +402,7 @@ impl Preferences {
                 switch(
                     "notifications",
                     "Notifications",
-                    "Windows tells you about direct messages, private channels and @mentions \
+                    "Your computer tells you about direct messages, private channels and @mentions \
                      while you're away.",
                     settings.notifications,
                     None,
@@ -533,15 +539,50 @@ impl Preferences {
         )
     }
 
+    /// Where the camera would be, if it can't be inside: it opens when it is asked for, with
+    /// the lists of what there is.
+    fn outside(&self, open: bool, cx: &Context<Self>) -> AnyElement {
+        let says = div()
+            .size_full()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .items_center()
+            .justify_center()
+            .text_center()
+            .text_size(px(12.))
+            .text_color(gpui::rgba(0xffffffb0));
+        if open {
+            return says
+                .child("The camera is in its own window. Close it when you're done.")
+                .into_any_element();
+        }
+        let look = button("look-at-the-camera", "Choose camera and microphone").on_click(
+            cx.listener(|this, _, _, cx| {
+                if let Some(web) = &this.web {
+                    web.update(cx, |web, cx| web.open_devices(None, cx));
+                }
+            }),
+        );
+        says.child(look)
+            .child("They open in a window, with what your camera sees.")
+            .into_any_element()
+    }
+
     fn devices(&self, cx: &Context<Self>) -> AnyElement {
         let known = self.devices.clone().unwrap_or_default();
         let hardware = known.hardware;
         let ready = self.devices.is_some();
-        let camera = div()
-            .w(px(360.))
-            .h(px(202.))
-            .bg(gpui::rgb(0x0e0d12))
-            .child(self.camera.hole());
+        let camera =
+            div()
+                .w(px(360.))
+                .h(px(202.))
+                .bg(gpui::rgb(0x0e0d12))
+                .child(match self.inside {
+                    true => self.camera.hole().into_any_element(),
+                    false => self.outside(ready, cx),
+                });
         section("Audio & Video")
             .child(self.device(
                 Choosing::Microphone,

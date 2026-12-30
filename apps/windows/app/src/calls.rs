@@ -390,10 +390,22 @@ impl Calls {
             }
             CallEvent::Gone => self.close(cx),
             CallEvent::Failed(text) => {
+                self.give_up(cx);
                 self.close(cx);
                 cx.emit(CallsEvent::Toast(text));
             }
         }
+    }
+
+    /// A call that was accepted, with no page to take it: the other person isn't left waiting.
+    fn give_up(&self, cx: &mut Context<Self>) {
+        let begin = self.call.as_ref().and_then(|call| call.begin.as_ref());
+        let Some(offer) = begin.and_then(|begin| begin["events"].get(0)) else {
+            return;
+        };
+        let text = |key: &str| offer[key].as_str().unwrap_or_default().to_owned();
+        let (call_id, channel_id, from) = (text("callId"), text("channelId"), text("from"));
+        self.refuse(&call_id, &channel_id, &from, "declined", cx);
     }
 
     fn on_page(&mut self, message: Value, cx: &mut Context<Self>) {

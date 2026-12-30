@@ -1,8 +1,6 @@
 //! The hours as the client of a project sees them: only to look at, with what each one is
 //! billed. The web's `ClientHours`, and what an admin sets of it (`ClientSettings`).
 
-use std::path::PathBuf;
-
 use gpui::{
     AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, div, px,
@@ -322,8 +320,7 @@ impl TimeLog {
         let name = format!("horas-{}-{period}.csv", channel.unwrap_or_default());
         // What Windows doesn't take in a file's name.
         let name = name.replace(['<', '>', ':', '"', '/', '\\', '|', '?', '*'], "-");
-        let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
-        let folder = home.unwrap_or_default().join("Downloads");
+        let folder = slack_core::files::downloads().unwrap_or_default();
         let chosen = cx.prompt_for_new_path(&folder, Some(&name));
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(path))) = chosen.await else {

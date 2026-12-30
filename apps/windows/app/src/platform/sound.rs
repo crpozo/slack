@@ -1,7 +1,6 @@
 //! Notification sounds, played by Windows from this process's own memory. It plays one at
 //! a time.
 
-use std::f32::consts::TAU;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError};
@@ -10,6 +9,8 @@ use windows::Win32::Media::Audio::{
     PlaySoundW, SND_ASYNC, SND_FLAGS, SND_LOOP, SND_MEMORY, SND_NODEFAULT,
 };
 use windows::core::PCWSTR;
+
+use super::ring;
 
 /// The web app's.
 static MESSAGE: &[u8] = include_bytes!("../../../../web/src/assets/sounds/notify.wav");
@@ -87,48 +88,25 @@ fn samples_of(wav: &[u8]) -> Option<Range<usize>> {
     }
 }
 
-/// The web's two notes, once, and silence up to 3 seconds: 16 bits, one channel.
+/// The ring as Windows plays it, with the header of a WAV.
 fn ring_wav() -> Vec<u8> {
-    const RATE: u32 = 22_050;
-    const SAMPLES: u32 = RATE * 3;
-    /// When it starts, in seconds, and its pitch.
-    const NOTES: [(f32, f32); 2] = [(0., 880.), (0.45, 660.)];
-    let size = SAMPLES * 2;
-
-    let mut wav: Vec<u8> = Vec::with_capacity(44 + size as usize);
+    let samples = ring::samples();
+    let size = samples.len() as u32;
+    let mut wav: Vec<u8> = Vec::with_capacity(44 + samples.len());
     wav.extend(b"RIFF");
     wav.extend((36 + size).to_le_bytes());
     wav.extend(b"WAVEfmt ");
     wav.extend(16_u32.to_le_bytes());
     wav.extend(1_u16.to_le_bytes()); // PCM
     wav.extend(1_u16.to_le_bytes()); // channels
-    wav.extend(RATE.to_le_bytes());
-    wav.extend((RATE * 2).to_le_bytes()); // bytes per second
+    wav.extend(ring::RATE.to_le_bytes());
+    wav.extend((ring::RATE * 2).to_le_bytes()); // bytes per second
     wav.extend(2_u16.to_le_bytes()); // bytes per sample
     wav.extend(16_u16.to_le_bytes()); // bits per sample
     wav.extend(b"data");
     wav.extend(size.to_le_bytes());
-    for i in 0..SAMPLES {
-        let at = i as f32 / RATE as f32;
-        let level: f32 = NOTES
-            .iter()
-            .map(|&(from, pitch)| note(at - from, pitch))
-            .sum();
-        wav.extend(((level * f32::from(i16::MAX)) as i16).to_le_bytes());
-    }
+    wav.extend(samples);
     wav
-}
-
-/// Rises and dies away from and to nothing: a sudden edge would click.
-fn note(at: f32, pitch: f32) -> f32 {
-    const VOLUME: f32 = 0.15;
-    const LASTS: f32 = 0.7;
-    if !(0. ..LASTS).contains(&at) {
-        return 0.;
-    }
-    let rise = (at / 0.02).min(1.);
-    let fall = (1. - at / LASTS).powi(3);
-    VOLUME * rise * fall * (TAU * pitch * at).sin()
 }
 
 #[cfg(test)]
