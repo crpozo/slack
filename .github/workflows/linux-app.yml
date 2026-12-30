@@ -1,0 +1,81 @@
+name: Linux app
+
+# Builds the native app (apps/windows) for Ubuntu on GitHub's runner and publishes its package
+# to the release `linux-app`, always the same one: the installed app looks for new versions
+# there (apps/windows/app/src/updates_linux.rs).
+#
+# Run it by pushing a tag `linux-v<version>`, the version in apps/windows/Cargo.toml.
+# It never touches the site or the server.
+
+on:
+  push:
+    tags: ["linux-v*"]
+
+concurrency:
+  group: linux-app
+  cancel-in-progress: false
+
+permissions:
+  contents: write # the release and its files
+
+env:
+  RELEASE: linux-app
+
+jobs:
+  build:
+    # The oldest Ubuntu it runs on: what is built there also works on the later ones.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: apps/windows
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Check the version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: grep -qxF "version = \"${TAG#linux-v}\"" Cargo.toml
+
+      - name: Install what it is built with
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libpulse-dev libssl-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig1-dev dpkg-dev
+
+      - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
+        with:
+          toolchain: stable
+
+      - uses: swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: apps/windows -> target
+
+      - run: cargo test --workspace --locked
+
+      - run: cargo build --release --workspace --locked
+
+      - name: Package
+        run: linux/package.sh releases
+
+      # On a clean computer: every library it needs is in the packages it asks for.
+      - name: Try to install it
+        run: |
+          for ubuntu in 24.04 26.04; do
+            docker run --rm -v "$PWD/releases:/releases:ro" "ubuntu:$ubuntu" bash -euc '
+              apt-get update -qq
+              DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends /releases/*.deb > /dev/null
+              ! ldd /usr/lib/mindfultech-slack/* | grep "not found"'
+          done
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$RELEASE" > /dev/null 2>&1 ||
+            gh release create "$RELEASE" --latest=false --title "MindfulTech Slack for Ubuntu" \
+              --notes-file linux/release.md
+          # The package first: the file that names it, last.
+          gh release upload "$RELEASE" --clobber releases/*.deb
+          gh release upload "$RELEASE" --clobber releases/latest.json

@@ -1,5 +1,5 @@
-//! The app's own updates, over the same connection as the rest: Windows' TLS and its
-//! certificates.
+//! The app's own updates, over the same connection as the rest: the system's TLS
+//! and its certificates.
 
 use std::io::Write as _;
 use std::path::Path;

@@ -750,7 +750,7 @@ impl SidebarView {
                             .rounded(px(4.))
                             .border_1()
                             .border_color(color(theme::BORDER))
-                            .font_family("Consolas")
+                            .font_family(super::MONO)
                             .text_size(px(10.))
                             .line_height(px(16.))
                             .child("Ctrl K"),

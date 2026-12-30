@@ -7,9 +7,19 @@ use std::sync::Mutex;
 
 struct ToFile(Mutex<File>);
 
+/// Whose lines are written whatever they say. Some libraries put in theirs what goes through
+/// them: of the others, only what goes wrong.
+const OURS: [&str; 2] = ["mindfultech_slack", "slack_core"];
+
 impl log::Log for ToFile {
     fn enabled(&self, metadata: &log::Metadata) -> bool {
-        metadata.level() <= log::Level::Info
+        let ours = OURS.iter().any(|name| metadata.target().starts_with(name));
+        metadata.level()
+            <= if ours {
+                log::Level::Info
+            } else {
+                log::Level::Warn
+            }
     }
 
     fn log(&self, record: &log::Record) {

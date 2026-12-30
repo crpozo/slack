@@ -39,7 +39,7 @@ pub fn load(user_id: &str) -> Option<Snapshot> {
     load_from(&file_of(user_id).ok()?)
 }
 
-/// Written whole and swapped in, so a crash never leaves half a file. Encrypted with DPAPI.
+/// Written whole and swapped in, so a crash never leaves half a file. Encrypted.
 pub fn save(user_id: &str, snapshot: &Snapshot) -> io::Result<()> {
     if user_id == LOCAL_USER_ID {
         return Ok(());
@@ -73,8 +73,8 @@ fn save_to(file: &Path, snapshot: &Snapshot) -> io::Result<()> {
     disk::write(file, &serde_json::to_vec(snapshot)?)
 }
 
-// Only Windows has DPAPI, and without it nothing is written.
-#[cfg(all(test, windows))]
+// Elsewhere there is nothing to encrypt it with, and nothing is written.
+#[cfg(all(test, any(windows, target_os = "linux")))]
 mod tests {
     use serde_json::json;
 
@@ -82,6 +82,8 @@ mod tests {
 
     #[test]
     fn a_snapshot_comes_back_as_it_was() {
+        #[cfg(target_os = "linux")]
+        disk::unlock_for_tests();
         let dir = std::env::temp_dir().join(format!("slack-core-cache-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("cache-u1.bin");

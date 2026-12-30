@@ -28,6 +28,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
+use super::{TrayEvent, paint_dot};
+
 const NAME: &str = "MindfulTech Slack";
 const CLASS: PCWSTR = w!("ec.mindfultech.slack.native.tray");
 /// From the icon: what the mouse or the keyboard did on it.
@@ -38,12 +40,6 @@ const SET_UNREAD: u32 = WM_APP + 2;
 const NIN_KEYSELECT: u32 = NIN_SELECT + 1;
 const MENU_OPEN: usize = 1;
 const MENU_QUIT: usize = 2;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TrayEvent {
-    Open,
-    Quit,
-}
 
 pub struct Tray {
     window: isize,
@@ -199,7 +195,7 @@ impl Icon {
     fn on_message(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
         match message {
             ICON_EVENT => match lparam.0 as u32 & 0xffff {
-                NIN_SELECT | NIN_KEYSELECT => self.send(TrayEvent::Open),
+                NIN_SELECT | NIN_KEYSELECT => self.send(TrayEvent::Open(None)),
                 WM_CONTEXTMENU => {
                     // Signed: a screen on the left of the main one has negative positions.
                     let x = wparam.0 as u16 as i16;
@@ -278,7 +274,7 @@ impl Icon {
             picked.0 as usize
         };
         match picked {
-            MENU_OPEN => self.send(TrayEvent::Open),
+            MENU_OPEN => self.send(TrayEvent::Open(None)),
             MENU_QUIT => self.send(TrayEvent::Quit),
             _ => {}
         }
@@ -319,7 +315,7 @@ fn with_dot(icon: HICON, size: i32) -> anyhow::Result<HICON> {
         rows
     };
     anyhow::ensure!(rows == size, "the icon can't be read");
-    paint_dot(&mut pixels, size as usize);
+    paint_dot(&mut pixels, size as usize, [60., 60., 235.]);
     // All zeros: the alpha of each pixel decides. Its rows take whole 16-bit words.
     let mask = vec![0_u8; ((size + 15) / 16 * 2 * size) as usize];
     unsafe {
@@ -334,26 +330,5 @@ fn with_dot(icon: HICON, size: i32) -> anyhow::Result<HICON> {
         let _ = DeleteObject(mask.into());
         let _ = DeleteObject(color.into());
         Ok(icon?)
-    }
-}
-
-fn paint_dot(pixels: &mut [[u8; 4]], size: usize) {
-    const RED: [f32; 3] = [60., 60., 235.];
-    let radius = size as f32 * 0.28;
-    let center = size as f32 - radius;
-    for (i, pixel) in pixels.iter_mut().enumerate() {
-        let x = (i % size) as f32 + 0.5 - center;
-        let y = (i / size) as f32 + 0.5 - center;
-        // How much of the pixel the dot covers: its edge is smooth.
-        let dot = (radius + 0.5 - x.hypot(y)).clamp(0., 1.);
-        if dot == 0. {
-            continue;
-        }
-        let below = f32::from(pixel[3]) / 255. * (1. - dot);
-        let alpha = dot + below;
-        for (channel, red) in pixel.iter_mut().zip(RED) {
-            *channel = ((red * dot + f32::from(*channel) * below) / alpha).round() as u8;
-        }
-        pixel[3] = (alpha * 255.).round() as u8;
     }
 }

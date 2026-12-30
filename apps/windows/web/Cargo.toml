@@ -1,0 +1,14 @@
+[package]
+name = "mindfultech-slack-web"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "A window with a page of the web, for MindfulTech Slack on Linux"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+slack-core = { path = "../core" }
+futures.workspace = true
+serde_json.workspace = true
+glib = "0.22"
+gtk = "0.19"
+webkit2gtk = { version = "3.1", features = ["v2_40"] }

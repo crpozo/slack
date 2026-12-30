@@ -10,7 +10,7 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
 use windows::core::{PCWSTR, w};
 
-use super::tray::TrayEvent;
+use super::TrayEvent;
 
 /// Whoever creates it is the first copy; the others only set it. `Local`: of this session.
 const SHOW: PCWSTR = w!(r"Local\ec.mindfultech.slack.native.show");
@@ -65,7 +65,7 @@ impl Instance {
             .spawn(move || {
                 let show = HANDLE(show as _);
                 while unsafe { WaitForSingleObject(show, INFINITE) } == WAIT_OBJECT_0 {
-                    if sender.unbounded_send(TrayEvent::Open).is_err() {
+                    if sender.unbounded_send(TrayEvent::Open(None)).is_err() {
                         break;
                     }
                 }

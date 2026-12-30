@@ -525,7 +525,11 @@ impl ComposerView {
             }
             Err(err) => {
                 log::warn!("couldn't record: {err:#}");
-                let text = "Couldn't use the microphone. Check it in Windows' privacy settings.";
+                let text = if cfg!(windows) {
+                    "Couldn't use the microphone. Check it in Windows' privacy settings."
+                } else {
+                    "Couldn't use the microphone. Check it in Settings > Sound."
+                };
                 self.chat
                     .update(cx, |_, cx| cx.emit(ChatEvent::Toast(text.into())));
             }

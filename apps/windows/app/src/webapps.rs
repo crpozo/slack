@@ -15,8 +15,9 @@ use serde_json::{Value, json};
 use slack_core::Background;
 use slack_core::links::Video;
 use slack_core::session::Session;
+use slack_core::webview::origin_of;
 
-use crate::platform::webcall::{CallEvent, CallWindow, LARGE, NORMAL, Page, origin_of};
+use crate::platform::webcall::{CallEvent, CallWindow, LARGE, NORMAL, Page};
 use crate::theme;
 
 const YOUTUBE: &str = "https://www.youtube-nocookie.com";

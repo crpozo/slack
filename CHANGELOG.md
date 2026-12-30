@@ -14,6 +14,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
   people of a channel, creating and editing channels, transcripts, link previews and cards. Boards,
   the calendar, the Vault and the other apps open in a window of the app, with no browser to go to.
 
+- **The native app, on Ubuntu too** (0.3.0): the same app of `apps/windows` as a `.deb` for Ubuntu
+  24.04 and later, about 11 MB, with no processor used while nothing happens. Conversations, voice
+  messages, notifications you can answer a call from, the icon in the top bar, boards and the
+  calendar in a window of their own, and calls in the Chrome or Chromium of the computer. Closing
+  the window frees it, and the app goes on notifying. It keeps its things encrypted with a key in
+  the GNOME keyring.
+
 - **Calls on a phone start on the earpiece, with a speaker button:** a voice call made or taken
   from a phone no longer blasts out of the loudspeaker. It sounds on the earpiece, like a phone
   call, and the call's controls have a **speaker** button to move it to the loudspeaker and back
@@ -51,6 +58,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 
 ### Fixed
 
+- **A call the native app can't open is declined:** if its window failed after you accepted, the
+  other person was left waiting until the call gave up.
 - **Channel notifications reach the iPhone again:** Apple refused every push of a private channel
   (and of any other conversation or event whose id has a length it doesn't accept), so only
   direct messages arrived. Now they all do.

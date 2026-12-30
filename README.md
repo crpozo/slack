@@ -12,6 +12,7 @@ The full plan, the architecture and the MVP scope are in [BLUEPRINT.md](./BLUEPR
 ```
 apps/web          React + Vite + Tailwind SPA (MindfulTech design system)
 apps/desktop      Tauri 2 desktop app (Windows, macOS) that loads the production site
+apps/windows      Native desktop app in Rust (Windows, Ubuntu), with no browser inside
 packages/shared   WebSocket protocol contract (zod) + id helpers
 backend           Lambda handlers (Node 22) + Vitest tests
 infra             AWS CDK v2: SlackDev and SlackProd stacks

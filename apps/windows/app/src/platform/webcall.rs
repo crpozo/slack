@@ -9,6 +9,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use anyhow::Context as _;
 use futures::channel::mpsc::UnboundedSender;
+use slack_core::webview::origin_of;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_COLOR, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC, COREWEBVIEW2_PERMISSION_KIND,
     COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY, COREWEBVIEW2_PERMISSION_KIND_CAMERA,
@@ -684,14 +685,6 @@ fn flag(read: impl FnOnce(*mut BOOL) -> Result<()>) -> Result<bool> {
     Ok(value.as_bool())
 }
 
-/// `https://name:port` of an address as browsers write it. Compared whole, so that nothing
-/// that only looks like the app's passes.
-pub fn origin_of(url: &str) -> Option<&str> {
-    let host = url.find("://")? + 3;
-    let end = url[host..].find(['/', '\\', '?', '#']);
-    Some(&url[..end.map_or(url.len(), |end| host + end)])
-}
-
 /// Only web pages. On a thread: Windows may take a while, and lets other messages in.
 fn open_in_browser(url: String) {
     if !url.starts_with("https://") && !url.starts_with("http://") {
@@ -796,33 +789,4 @@ fn work_area(monitor: HMONITOR) -> RECT {
 fn scaled((width, height): (i32, i32), dpi: u32) -> (i32, i32) {
     let scale = |it: i32| it * dpi as i32 / 96;
     (scale(width), scale(height))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::origin_of;
-
-    #[test]
-    fn only_the_whole_origin_counts() {
-        let app = Some("https://app.example");
-        assert_eq!(origin_of("https://app.example/call/native?x=1"), app);
-        assert_eq!(origin_of("https://app.example"), app);
-        assert_eq!(
-            origin_of("http://localhost:4310/call"),
-            Some("http://localhost:4310")
-        );
-        for other in [
-            "http://app.example/",
-            "https://app.example:8443/",
-            "https://app.example.evil.example/",
-            "https://app.example@evil.example/",
-            "https://evil.example/https://app.example/",
-            "https://evil.example\\https://app.example/",
-            "blob:https://app.example/1",
-            "about:blank",
-            "",
-        ] {
-            assert_ne!(origin_of(other), app, "{other}");
-        }
-    }
 }

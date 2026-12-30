@@ -1,4 +1,4 @@
-//! Everything of MindfulTech Slack for Windows that is not the interface:
+//! Everything of MindfulTech Slack for Windows and Linux that is not the interface:
 //! the protocol, the connection, the session and what's kept on the device.
 //!
 //! One background thread does all the work ([`Background`]); the interface
@@ -18,5 +18,6 @@ pub mod notify;
 pub mod presign;
 pub mod session;
 pub mod store;
+pub mod webview;
 
 pub use background::Background;

@@ -10,6 +10,8 @@ use crate::theme::{self, color};
 macro_rules! icons {
     ($($icon:ident = $file:literal),* $(,)?) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        // Those of the title bar, which there is Windows' own.
+        #[cfg_attr(windows, allow(dead_code))]
         pub enum Icon {
             $($icon),*
         }
@@ -65,6 +67,7 @@ icons! {
     Megaphone = "megaphone",
     Message = "message",
     Mic = "mic",
+    Minus = "minus",
     Moon = "moon",
     More = "more",
     Music = "music",
@@ -72,6 +75,7 @@ icons! {
     PanelClose = "panel-close",
     PanelOpen = "panel-open",
     Paperclip = "paperclip",
+    Pause = "pause",
     PenTool = "pen-tool",
     Pencil = "pencil",
     Phone = "phone",
@@ -89,6 +93,7 @@ icons! {
     SmilePlus = "smile-plus",
     Smile = "smile",
     Sparkles = "sparkles",
+    Square = "square",
     Sun = "sun",
     Tools = "tools",
     Trash = "trash",
@@ -96,6 +101,7 @@ icons! {
     UserPlus = "user-plus",
     Users = "users",
     Video = "video",
+    Volume = "volume",
     Whatsapp = "whatsapp",
 }
 
