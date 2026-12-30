@@ -118,7 +118,10 @@ impl Vault {
 
     fn open(&mut self, now: i64) -> Value {
         self.failures = 0;
-        self.open_until = now + OPEN;
+        // Fewer, to see it close without waiting.
+        let seconds = std::env::var("FAKE_VAULT").ok();
+        let seconds = seconds.and_then(|it| it.parse::<i64>().ok());
+        self.open_until = now + seconds.map_or(OPEN, |it| it * 1000);
         json!({ "token": format!("inventado-{now}"), "expiresAt": self.open_until })
     }
 

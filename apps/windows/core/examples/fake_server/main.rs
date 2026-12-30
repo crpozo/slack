@@ -440,6 +440,10 @@ async fn app(mut request: Request, path: Vec<String>, world: &Shared) -> anyhow:
     let url = Url::parse(&format!("http://localhost{}", request.target))?;
     let body = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
     let path: Vec<&str> = path.iter().map(String::as_str).collect();
+    if path.contains(&"import-github") {
+        // GitHub takes its time: there is some to leave the page meanwhile.
+        tokio::time::sleep(Duration::from_millis(600)).await;
+    }
     let call = apps::Call {
         method: &request.method,
         path: &path,
