@@ -473,22 +473,33 @@ export function readWordpressPosts(
   return readItems(items, sourceName, options);
 }
 
-/** What's kept of a source's items: the rules of `readFeed`, whatever the format. */
-function readItems(
-  items: FeedItem[],
+/**
+ * An item's story, or `null` when the list has no place for it: it can't be
+ * read (one odd item doesn't cost the feed), it isn't about AI in a `general`
+ * feed, or it's an outlet's business or politics.
+ */
+function wantedStory(
+  { node, read }: FeedItem,
   sourceName: string,
-  { general = false, press = false, now = Date.now() }: ReadOptions,
-): FeedRead {
+  { general, press }: ReadOptions,
+): FeedStory | null {
+  let story: FeedStory | null;
+  try {
+    story = read(node, sourceName);
+  } catch {
+    return null;
+  }
+  if (!story || (general && !isAboutAi(story))) return null;
+  return press && isBusinessOrPolitics(story) ? null : story;
+}
+
+/** What's kept of a source's items: the rules of `readFeed`, whatever the format. */
+function readItems(items: FeedItem[], sourceName: string, options: ReadOptions): FeedRead {
+  const { now = Date.now() } = options;
   const result: FeedRead = { articles: [], stale: 0, undated: 0 };
-  for (const { node, read } of items) {
-    let story: FeedStory | null;
-    try {
-      story = read(node, sourceName);
-    } catch {
-      continue; // one odd item doesn't cost the feed
-    }
-    if (!story || (general && !isAboutAi(story))) continue;
-    if (press && isBusinessOrPolitics(story)) continue;
+  for (const item of items) {
+    const story = wantedStory(item, sourceName, options);
+    if (!story) continue;
     const { title, link, snippet, pubDate, imageUrl } = story;
     if (!isRecent(pubDate, now)) {
       if (pubDate && Date.parse(pubDate) < now) result.stale++;
