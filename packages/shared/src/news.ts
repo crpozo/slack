@@ -12,6 +12,11 @@ export interface NewsFeedUrl {
   url: string;
   /** A feed about all of tech, not just AI: only its AI stories are kept. */
   general?: boolean;
+  /**
+   * Not RSS or Atom: the posts of a WordPress site that has its feeds turned
+   * off, as its public API lists them (`/wp-json/wp/v2/posts`, JSON).
+   */
+  wordpress?: boolean;
 }
 
 export interface NewsFeed {
@@ -97,6 +102,18 @@ export const NEWS_FEEDS: readonly NewsFeed[] = [
     urls: [
       { url: "https://arstechnica.com/ai/feed/" },
       { url: "https://feeds.arstechnica.com/arstechnica/index", general: true },
+    ],
+  },
+  // The site is called "AI News", like this view: named after its address instead.
+  // Its feeds (`/feed/`) redirect to the home page, so its posts are read.
+  {
+    name: "Artificial Intelligence News",
+    press: true,
+    urls: [
+      {
+        url: "https://www.artificialintelligence-news.com/wp-json/wp/v2/posts?per_page=20&_fields=date_gmt,link,title,excerpt,yoast_head_json.og_image",
+        wordpress: true,
+      },
     ],
   },
   // First-hand: what the labs themselves announce.
