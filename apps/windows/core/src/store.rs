@@ -11,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::api::normalize_for_search;
 use crate::credentials::is_credential;
 use crate::model::*;
-use crate::notify::mentions_me;
+use crate::notify::{Bell, mentions_me};
 use crate::session::cache::{MESSAGES_PER_CHANNEL, SNAPSHOT_VERSION, Snapshot};
 pub use sidebar::{ConversationRow, Glyph, Mark, RowOptions, Section, SidebarRow};
 
@@ -94,7 +94,7 @@ pub struct Thread<'a> {
     pub loading: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Person {
     pub user_id: String,
     pub name: String,
@@ -138,6 +138,7 @@ pub struct Store {
     /// Channel and person, and when they last said they were writing.
     typing: HashMap<(String, String), i64>,
     drafts: HashMap<String, String>,
+    pub bell: Bell,
 }
 
 impl Store {
@@ -158,6 +159,7 @@ impl Store {
             threads: HashMap::new(),
             typing: HashMap::new(),
             drafts: HashMap::new(),
+            bell: Bell::default(),
         }
     }
 
@@ -167,6 +169,15 @@ impl Store {
 
     pub fn active(&self) -> Option<&str> {
         self.active.as_deref()
+    }
+
+    pub fn channels(&self) -> impl Iterator<Item = &Channel> {
+        self.channels.values()
+    }
+
+    /// Everyone, from outside too.
+    pub fn users(&self) -> impl Iterator<Item = &UserProfile> {
+        self.users.values()
     }
 
     pub fn channel(&self, channel_id: &str) -> Option<&Channel> {
@@ -279,6 +290,25 @@ impl Store {
 
     // The server has the last word on these four; they only decide what is offered.
 
+    /// This person's newest message here, to change it with ↑.
+    pub fn my_last(&self) -> Option<&Message> {
+        let mut messages = self.messages().iter().rev();
+        messages.find(|m| m.user_id == self.me.user_id && !m.text.is_empty() && self.can_edit(m))
+    }
+
+    /// Whether a password sent here can be kept in the Vault: it is only the team's.
+    pub fn has_vault(&self, channel_id: &str) -> bool {
+        let guest = |id: &str| self.users.get(id).is_some_and(|u| u.role == Role::Guest);
+        let outside = match dm_members(channel_id) {
+            Some((one, other)) => guest(one) || guest(other),
+            None => match self.channels.get(channel_id) {
+                Some(channel) => channel.members.iter().any(|id| guest(id)),
+                None => true,
+            },
+        };
+        self.me.role != Role::Guest && !outside
+    }
+
     pub fn can_edit(&self, message: &Message) -> bool {
         self.can_react(message)
             && message.user_id == self.me.user_id
@@ -324,6 +354,38 @@ impl Store {
             .collect();
         people.sort_by_cached_key(|p| (normalize_for_search(&p.name), p.user_id.clone()));
         people
+    }
+
+    /// People from outside who already come in through some channel or board.
+    pub fn outsiders(&self) -> Vec<Person> {
+        let guests = self.users.values().filter(|u| u.role == Role::Guest);
+        let mut people: Vec<Person> = guests
+            .map(|u| Person {
+                user_id: u.user_id.clone(),
+                name: self.name_of(&u.user_id),
+                email: u.email.clone(),
+                online: false,
+            })
+            .collect();
+        people.sort_by_cached_key(|p| (normalize_for_search(&p.name), p.user_id.clone()));
+        people
+    }
+
+    /// The names of who reads a private channel from outside the team. For the team to know:
+    /// nobody when it is a guest who asks.
+    pub fn outsiders_in(&self, channel_id: &str) -> Vec<String> {
+        let channel = self.channels.get(channel_id);
+        let private = channel.filter(|c| c.kind == ChannelType::Private);
+        if self.me.role == Role::Guest {
+            return Vec::new();
+        }
+        let members = private.map(|c| c.members.as_slice()).unwrap_or_default();
+        let guest = |id: &&String| self.users.get(*id).is_some_and(|u| u.role == Role::Guest);
+        members
+            .iter()
+            .filter(guest)
+            .map(|id| self.name_of(id))
+            .collect()
     }
 
     /// The conversation with someone, or how to ask the server for it: its answer is
@@ -394,12 +456,22 @@ impl Store {
             Some(user) if !user.display_name.is_empty() => user.display_name.clone(),
             Some(user) => local_part(&user.email).to_owned(),
             None if user_id == self.me.user_id => local_part(&self.me.email).to_owned(),
+            None if user_id.starts_with(WHATSAPP_AUTHOR) => whatsapp_number(user_id),
             None => "unknown".to_owned(),
         }
     }
 
     /// The author's name: someone no longer in the directory still has their email.
     pub fn author_of(&self, message: &Message) -> String {
+        let theirs = message.whatsapp.as_ref();
+        if let Some(them) = theirs.filter(|it| it.direction.as_deref() == Some("in"))
+            && them
+                .name
+                .as_deref()
+                .is_some_and(|name| !name.trim().is_empty())
+        {
+            return them.called();
+        }
         if self.users.contains_key(&message.user_id) || message.user_email.is_empty() {
             self.name_of(&message.user_id)
         } else {
@@ -1084,6 +1156,7 @@ impl Store {
             let seen = last.is_some_and(|m| m.user_id == self.me.user_id && m.sk <= sk);
             return self.in_conversation(&channel_id, seen);
         }
+        self.bell.read_channel(&channel_id);
         // Read on another device: what is left is what came after, as far as we know.
         let left = self.conversations.get(&channel_id).map_or(0, |c| {
             let after =
@@ -1134,6 +1207,7 @@ impl Store {
                 .filter(|(_, text)| !is_credential(text))
                 .map(|(id, text)| (id.clone(), text.clone()))
                 .collect(),
+            bell: self.bell.clone(),
         }
     }
 
@@ -1145,6 +1219,7 @@ impl Store {
         self.pinned = snapshot.pinned;
         self.channel_order = snapshot.channel_order;
         self.drafts = snapshot.drafts;
+        self.bell = snapshot.bell;
         for (channel_id, messages) in snapshot.messages {
             self.conversations.entry(channel_id).or_default().messages = messages;
         }

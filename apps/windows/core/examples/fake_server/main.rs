@@ -11,11 +11,25 @@
 //!   reply <text>     someone answers in the first thread there is (#general's)
 //!   mention <text>   someone mentions you in a public channel that isn't open
 //!   dm <text>        someone writes you a direct message, in one that isn't open
+//!   event <json>     that event, to everyone: a new task, an invitation…
 //!   drop             cuts every socket, without a close frame
 //!   down <seconds>   the same, and refuses new ones for that long
 //!   quit
 //!
 //! What it prints never includes a message or the token.
+
+mod apps;
+mod assistant;
+mod calendar;
+mod insights;
+mod music;
+mod news;
+mod notes;
+mod sales;
+mod skills;
+mod tasks;
+mod team;
+mod vault;
 
 use std::collections::HashMap;
 use std::io::{BufRead, Cursor};
@@ -162,6 +176,7 @@ struct World {
     down_until: Option<Instant>,
     sockets: usize,
     push: broadcast::Sender<Push>,
+    apps: Vec<Box<dyn apps::App>>,
 }
 
 type Shared = Arc<Mutex<World>>;
@@ -245,6 +260,10 @@ fn obey(line: &str, world: &Shared) -> bool {
                 }
             });
         }
+        "event" => match serde_json::from_str(rest) {
+            Ok(event) => lock(world).push_event(event),
+            Err(_) => println!("that isn't an event"),
+        },
         "drop" => {
             println!("drop");
             lock(world).push(Push::Cut);
@@ -359,7 +378,15 @@ async fn http(stream: TcpStream, port: u16, world: &Shared) -> anyhow::Result<()
             let found = lock(world).search(&query);
             respond_json(request.stream, &found).await
         }
-        ("GET", ["api", "channels", channel_id, what]) => {
+        (
+            "GET",
+            [
+                "api",
+                "channels",
+                channel_id,
+                what @ ("pins" | "files" | "links"),
+            ],
+        ) => {
             let found = lock(world).shared(channel_id, what);
             respond_json(request.stream, &found).await
         }
@@ -379,6 +406,13 @@ async fn http(stream: TcpStream, port: u16, world: &Shared) -> anyhow::Result<()
             }
             respond_json(request.stream, &json!({ "transcript": text })).await
         }
+        ("POST", ["api", "channels", channel_id, "invites"]) => {
+            let said = lock(world).invite_from_outside(channel_id);
+            match said {
+                Some(said) => respond_json(request.stream, &said).await,
+                None => not_found(request.stream).await,
+            }
+        }
         ("DELETE", ["api", "messages", channel_id, sk]) => {
             let deleted = lock(world).delete(channel_id, sk);
             if deleted {
@@ -387,7 +421,53 @@ async fn http(stream: TcpStream, port: u16, world: &Shared) -> anyhow::Result<()
                 not_found(request.stream).await
             }
         }
+        (_, ["api", ..]) => {
+            let path = parts[1..].iter().map(|part| (*part).to_owned()).collect();
+            app(request, path, world).await
+        }
         _ => not_found(request.stream).await,
+    }
+}
+
+/// What the apps answer, and what they tell everyone.
+async fn app(mut request: Request, path: Vec<String>, world: &Shared) -> anyhow::Result<()> {
+    let rest = request.length.saturating_sub(request.body.len() as u64);
+    let mut stream = request.stream;
+    (&mut stream)
+        .take(rest)
+        .read_to_end(&mut request.body)
+        .await?;
+    let url = Url::parse(&format!("http://localhost{}", request.target))?;
+    let body = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+    let path: Vec<&str> = path.iter().map(String::as_str).collect();
+    if path.contains(&"import-github") {
+        // GitHub takes its time: there is some to leave the page meanwhile.
+        tokio::time::sleep(Duration::from_millis(600)).await;
+    }
+    let call = apps::Call {
+        method: &request.method,
+        path: &path,
+        query: &url.query_pairs().into_owned().collect(),
+        body: &body,
+        now: now(),
+    };
+    let reply = {
+        let mut world = lock(world);
+        let reply = world.apps.iter_mut().find_map(|app| app.answer(&call));
+        for event in reply.iter().flat_map(|reply| &reply.events) {
+            world.push_event(event.clone());
+        }
+        reply
+    };
+    match reply {
+        Some(reply) => {
+            let status = format!("{} Said", reply.status);
+            respond(stream, &status, JSON, reply.body.to_string().as_bytes()).await
+        }
+        None => {
+            println!("nobody answers {} /{}", call.method, path.join("/"));
+            not_found(stream).await
+        }
     }
 }
 
@@ -647,7 +727,8 @@ impl Channel {
                 row["topic"] = "Todo lo del proyecto, aquí".into();
             }
             if self.kind == "private" && row["members"].is_null() {
-                row["members"] = (0..PEOPLE.len()).map(user_id).collect();
+                // All but the last person, who is from outside.
+                row["members"] = (0..PEOPLE.len() - 1).map(user_id).collect();
             }
         }
         row
@@ -655,6 +736,22 @@ impl Channel {
 }
 
 impl World {
+    /// Whoever is invited turns out to be the last person of the list.
+    fn invite_from_outside(&mut self, channel_id: &str) -> Option<Value> {
+        let guest = user_id(PEOPLE.len() - 1);
+        let channel = self.channel(channel_id)?;
+        let mut members = channel.row()["members"].clone();
+        if let Some(members) = members.as_array_mut() {
+            members.retain(|id| *id != guest);
+            members.push(guest.clone().into());
+        }
+        channel.listed["members"] = members;
+        let row = channel.row();
+        self.push_event(json!({ "type": "channel.updated", "channel": row }));
+        Some(json!({ "channel": row,
+            "invited": { "userId": guest, "role": "guest", "created": true } }))
+    }
+
     fn new(port: u16) -> Self {
         let started = now();
         let channels = CHANNELS.iter().enumerate().map(|(c, name)| Channel {
@@ -672,11 +769,16 @@ impl World {
             replies: Vec::new(),
             reads: json!({}),
             listed: match c {
-                1..=3 => json!({ "priority": c, "isProject": c == 2 }),
+                2 => json!({ "priority": c, "isProject": true,
+                    "linkedBoardId": tasks::board_id(1) }),
+                1 | 3 => json!({ "priority": c }),
                 7 | 10 | 11 | 13 | 16 => {
                     json!({ "projectStatus": "standby", "isProject": c % 2 == 1 })
                 }
                 12 => json!({ "projectStatus": "completed" }),
+                5 | 8 => json!({ "whatsapp": {
+                    "waId": "593990000001", "phoneNumberId": "1", "name": "Rocío Vélez",
+                    "lastInboundAt": started - if c == 5 { 2 } else { 30 } * 60 * MINUTE } }),
                 23 => json!({ "archived": true }),
                 _ => json!({}),
             },
@@ -718,6 +820,7 @@ impl World {
             down_until: None,
             sockets: 0,
             push: broadcast::channel(1024).0,
+            apps: apps::all(started),
         }
     }
 
@@ -805,6 +908,9 @@ impl World {
                         channel.listed[field] = value.clone();
                     }
                 }
+                if let Some(board) = board_asked(&frame) {
+                    channel.listed["linkedBoardId"] = board;
+                }
                 if let Some(name) = frame["name"].as_str() {
                     channel.name = name.to_owned();
                 }
@@ -821,6 +927,9 @@ impl World {
                 channel.peer = None;
                 channel.listed = json!({ "createdBy": user_id(ME), "members": [user_id(ME)],
                     "isProject": frame["isProject"] == true });
+                if let Some(board) = board_asked(&frame) {
+                    channel.listed["linkedBoardId"] = board;
+                }
                 let row = channel.row();
                 self.channels.push(channel);
                 vec![json!({ "type": "channel.created", "channel": row,
@@ -844,6 +953,10 @@ impl World {
                 vec![json!({ "type": "channel.deleted", "channelId": channel_id })]
             }
             ("user", "list") => vec![user_list(), self.user_prefs()],
+            ("user", "update") => vec![json!({ "type": "user.updated", "user": {
+                "userId": user_id(ME), "email": "persona0@example.test",
+                "displayName": frame["displayName"], "role": "admin", "updatedAt": now(),
+            } })],
             ("history", _) => {
                 if frame["thread"].is_null() {
                     self.open = channel_id.into();
@@ -1309,6 +1422,18 @@ fn first_unread(c: usize) -> usize {
     }
 }
 
+/// The board that a channel is given, or none if it stops being a project. A new one is the
+/// second there is.
+fn board_asked(frame: &Value) -> Option<Value> {
+    if frame["isProject"] == false {
+        return Some(Value::Null);
+    }
+    match frame["board"]["mode"].as_str()? {
+        "link" => Some(frame["board"]["boardId"].clone()),
+        _ => Some(tasks::board_id(1).into()),
+    }
+}
+
 fn user_list() -> Value {
     let users: Vec<Value> = PEOPLE
         .iter()
@@ -1318,7 +1443,13 @@ fn user_list() -> Value {
                 "userId": user_id(person),
                 "email": email(person),
                 "displayName": name,
-                "role": if person < 3 { "admin" } else { "member" },
+                "role": match person {
+                    // With FAKE_MEMBER, what someone who is no admin sees.
+                    ME if std::env::var_os("FAKE_MEMBER").is_some() => "member",
+                    0..3 => "admin",
+                    _ if person == PEOPLE.len() - 1 => "guest",
+                    _ => "member",
+                },
                 "updatedAt": 0,
             })
         })
@@ -1464,11 +1595,19 @@ fn fill_general(general: &mut Channel, files: &mut HashMap<String, File>) {
                 "pdf" => "application/pdf",
                 "md" => "text/markdown",
                 "csv" => "text/csv",
+                // As a browser records it: the file doesn't say how long it is.
+                "webm" => "audio/webm",
                 _ => "application/octet-stream",
             };
             Some(add(&name, kind, std::fs::read(entry.path()).ok()?))
         });
-        let shown: Vec<Value> = shown.collect();
+        let mut shown: Vec<Value> = shown.collect();
+        for file in shown
+            .iter_mut()
+            .filter(|it| it["contentType"] == "audio/webm")
+        {
+            file["durationMs"] = 14_000.into();
+        }
         general.messages[OLD - 1 - 1]["text"] = "De todo un poco:".into();
         general.messages[OLD - 1 - 1]["attachments"] = shown.into();
     }

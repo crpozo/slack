@@ -297,6 +297,7 @@ impl Calls {
             script: None,
             private: false,
             frames: None,
+            parent: None,
         };
         let window = CallWindow::open(page, self.data.clone(), sender);
         let window = match window {

@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use crate::apps::recurrence::Rule;
 use reqwest::Url;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -88,9 +89,12 @@ pub struct Channel {
     pub priority: u8,
     #[serde(default, deserialize_with = "status_of")]
     pub project_status: ProjectStatus,
-    /// A WhatsApp conversation, for whoever draws its icon.
-    #[serde(default, deserialize_with = "is_there")]
-    pub whatsapp: bool,
+    /// The board of a project.
+    #[serde(default)]
+    pub linked_board_id: Option<String>,
+    /// Of a WhatsApp conversation: who is on the other side.
+    #[serde(default, deserialize_with = "if_read")]
+    pub whatsapp: Option<WhatsApp>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,12 +112,60 @@ fn status_of<'de, D: Deserializer<'de>>(from: D) -> Result<ProjectStatus, D::Err
     Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
-fn is_there<'de, D: Deserializer<'de>>(from: D) -> Result<bool, D::Error> {
-    let value = serde_json::Value::deserialize(from)?;
-    Ok(!matches!(
-        value,
-        serde_json::Value::Null | serde_json::Value::Bool(false)
-    ))
+/// Something that can't be read is as good as nothing.
+fn if_read<'de, D: Deserializer<'de>, T: DeserializeOwned>(from: D) -> Result<Option<T>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(from)?).ok())
+}
+
+/// The bridge with WhatsApp: packages/shared/src/whatsapp.ts.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WhatsApp {
+    /// Their number: digits, with the country's.
+    pub wa_id: String,
+    /// The name of their profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Of a conversation: when they wrote last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_inbound_at: Option<i64>,
+    /// Of a message: `in` if they wrote it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<String>,
+}
+
+/// Whoever writes from WhatsApp has no account: their number says who they are.
+pub const WHATSAPP_AUTHOR: &str = "whatsapp:";
+/// For this long after they write, WhatsApp lets us answer whatever we want.
+const WHATSAPP_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
+
+impl WhatsApp {
+    pub fn number(&self) -> String {
+        whatsapp_number(&self.wa_id)
+    }
+
+    pub fn called(&self) -> String {
+        let name = self.name.as_deref().map(str::trim).unwrap_or_default();
+        match name.is_empty() {
+            true => self.number(),
+            false => name.to_owned(),
+        }
+    }
+
+    /// Until when it can be answered; `None`: they never wrote.
+    pub fn open_until(&self) -> Option<i64> {
+        self.last_inbound_at.map(|at| at + WHATSAPP_WINDOW_MS)
+    }
+
+    pub fn is_open(&self, now_ms: i64) -> bool {
+        self.open_until().is_some_and(|end| now_ms < end)
+    }
+}
+
+/// `+593991234567`
+pub fn whatsapp_number(id: &str) -> String {
+    let digits: String = id.chars().filter(char::is_ascii_digit).collect();
+    format!("+{digits}")
 }
 
 /// What can be changed of a channel from the sidebar; what isn't here stays.
@@ -129,9 +181,11 @@ pub struct ChannelChange {
     pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
-    /// `true` comes with a new board, named after the channel.
+    /// `true` comes with its `board`; `false` unlinks it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_project: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub board: Option<ProjectBoard>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub informational: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -140,6 +194,17 @@ pub struct ChannelChange {
     pub priority: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project_status: Option<ProjectStatus>,
+}
+
+/// The board a channel gets on becoming a project: a new one with its name, or one there is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "mode", rename_all = "lowercase")]
+pub enum ProjectBoard {
+    Create,
+    #[serde(rename_all = "camelCase")]
+    Link {
+        board_id: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -256,6 +321,16 @@ pub struct Message {
     pub ai_notes: Option<AiNotes>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vault: Option<VaultCard>,
+    /// It came from WhatsApp or went there.
+    #[serde(
+        default,
+        deserialize_with = "if_read",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub whatsapp: Option<WhatsApp>,
+    /// `whatsapp`: its author wrote it from their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
     /// Set on thread replies, which never belong in the channel's own list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_sk: Option<String>,
@@ -296,37 +371,36 @@ pub struct Meeting {
     pub end_at: i64,
     #[serde(default)]
     pub participants: Vec<String>,
-    /// How it repeats is the calendar's business.
-    #[serde(default, rename = "recurrence", deserialize_with = "is_there")]
-    pub repeats: bool,
+    /// Of what lasts whole days: the first and the last, `YYYY-MM-DD`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_date: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_date: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "if_read",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub recurrence: Option<Rule>,
+    /// The dates of the series that were cancelled.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exceptions: Vec<String>,
     #[serde(default)]
     pub cancelled: bool,
 }
 
 /// The notes the AI wrote of a call.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AiNotes {
-    /// `pending`, `ready` or `failed`.
-    #[serde(default)]
-    pub status: String,
-    #[serde(default)]
-    pub summary: String,
-    #[serde(default)]
-    pub started_at: i64,
-    #[serde(default)]
-    pub ended_at: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
+pub use crate::apps::notes::CallNotes as AiNotes;
 
 /// A secret of the Vault, shared: never the password, only its name.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultCard {
+    #[serde(default)]
+    pub secret_id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub website: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
 }
@@ -666,6 +740,14 @@ pub enum ClientAction {
         sk: String,
         pinned: bool,
     },
+    /// What the others see. Answered to everyone by `ServerEvent::UserUpdated`.
+    #[serde(rename = "user", serialize_with = "rename_me")]
+    RenameMe {
+        display_name: String,
+    },
+    /// The bell was opened here: the other devices' forget their count too.
+    #[serde(rename = "user", serialize_with = "alerts_read")]
+    AlertsRead {},
     /// Pins a conversation to the top of this person's sidebar.
     #[serde(rename = "user", serialize_with = "pin_chat")]
     PinChat {
@@ -686,8 +768,8 @@ pub enum ClientAction {
     CreateChannel {
         name: String,
         private: bool,
-        /// With a board of its own.
-        project: bool,
+        /// A project, with this board.
+        project: Option<ProjectBoard>,
         request_id: String,
     },
     #[serde(rename = "channel", serialize_with = "invite")]
@@ -757,6 +839,14 @@ fn unsigned<S: Serializer>(files: &[Attachment], to: S) -> Result<S::Ok, S::Erro
 
 // Several actions of the protocol share a name and differ in their `op`.
 
+fn rename_me<S: Serializer>(display_name: &str, to: S) -> Result<S::Ok, S::Error> {
+    json!({ "op": "update", "displayName": display_name }).serialize(to)
+}
+
+fn alerts_read<S: Serializer>(to: S) -> Result<S::Ok, S::Error> {
+    json!({ "op": "alerts_read" }).serialize(to)
+}
+
 fn pin_chat<S: Serializer>(channel_id: &str, pinned: &bool, to: S) -> Result<S::Ok, S::Error> {
     json!({ "op": "pin", "channelId": channel_id, "pinned": pinned }).serialize(to)
 }
@@ -771,9 +861,6 @@ fn change_channel<S: Serializer>(
     to: S,
 ) -> Result<S::Ok, S::Error> {
     let mut body = json!(change);
-    if change.is_project == Some(true) {
-        body["board"] = json!({ "mode": "create" });
-    }
     body["op"] = json!("update");
     body["channelId"] = json!(channel_id);
     body.serialize(to)
@@ -782,16 +869,16 @@ fn change_channel<S: Serializer>(
 fn create_channel<S: Serializer>(
     name: &str,
     private: &bool,
-    project: &bool,
+    project: &Option<ProjectBoard>,
     request_id: &str,
     to: S,
 ) -> Result<S::Ok, S::Error> {
     let visibility = if *private { "private" } else { "public" };
     let mut body = json!({ "op": "create", "name": name, "visibility": visibility,
         "requestId": request_id });
-    if *project {
+    if let Some(board) = project {
         body["isProject"] = json!(true);
-        body["board"] = json!({ "mode": "create" });
+        body["board"] = json!(board);
     }
     body.serialize(to)
 }
@@ -866,6 +953,8 @@ impl ClientAction {
             Self::Edit { channel_id, sk, .. } => format!("edit:{channel_id}:{sk}"),
             Self::Typing { channel_id } => format!("typing:{channel_id}"),
             Self::Pin { channel_id, sk, .. } => format!("pin:{channel_id}:{sk}"),
+            Self::RenameMe { .. } => "rename-me".into(),
+            Self::AlertsRead {} => "alerts-read".into(),
             Self::PinChat { channel_id, .. } => format!("pin-chat:{channel_id}"),
             Self::OrderChannels { .. } => "order".into(),
             // Each thing on its own: a new status doesn't take back a new priority.
@@ -974,6 +1063,44 @@ mod tests {
                 download: None,
             }),
             json!({ "action": "presign", "op": "get", "requestId": "r1", "key": "k" })
+        );
+    }
+
+    #[test]
+    fn a_project_says_which_board_it_gets() {
+        let written = |action: &ClientAction| serde_json::to_value(action).unwrap();
+        let link = ProjectBoard::Link {
+            board_id: "b_1".into(),
+        };
+        let made = ClientAction::CreateChannel {
+            name: "Web".into(),
+            private: true,
+            project: Some(link.clone()),
+            request_id: "r".into(),
+        };
+        assert_eq!(
+            written(&made),
+            json!({ "action": "channel", "op": "create", "name": "Web", "visibility": "private",
+                "requestId": "r", "isProject": true,
+                "board": { "mode": "link", "boardId": "b_1" } })
+        );
+        let change = |is_project, board| ClientAction::ChangeChannel {
+            channel_id: "ch_1".into(),
+            change: ChannelChange {
+                is_project: Some(is_project),
+                board,
+                ..Default::default()
+            },
+        };
+        assert_eq!(
+            written(&change(true, Some(ProjectBoard::Create))),
+            json!({ "action": "channel", "op": "update", "channelId": "ch_1", "isProject": true,
+                "board": { "mode": "create" } })
+        );
+        assert_eq!(
+            written(&change(false, None)),
+            json!({ "action": "channel", "op": "update", "channelId": "ch_1",
+                "isProject": false })
         );
     }
 

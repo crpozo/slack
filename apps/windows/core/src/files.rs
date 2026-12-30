@@ -452,6 +452,20 @@ pub async fn save(url: &str, name: &str) -> Result<PathBuf, String> {
     written.map(|()| path)
 }
 
+/// What is already here, to the Downloads folder, as [`save`] does.
+pub fn keep(name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    let folder = downloads().ok_or("Windows doesn't say where the Downloads folder is.")?;
+    let (path, mut file) = create(&folder, &safe_name(name)).map_err(|_| SAVE_FAILED)?;
+    mark_as_downloaded(&path);
+    let written = file.write_all(bytes);
+    drop(file);
+    if written.is_err() {
+        // Half a file would look like a good one.
+        let _ = std::fs::remove_file(&path);
+    }
+    written.map(|()| path).map_err(|_| SAVE_FAILED.into())
+}
+
 async fn get(url: &str) -> Result<Response, String> {
     let client = CLIENT.as_ref().ok_or(DOWNLOAD_FAILED)?;
     let response = timeout(STALLED, client.get(url).send())

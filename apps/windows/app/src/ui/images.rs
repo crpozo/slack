@@ -163,6 +163,11 @@ impl Images {
         self.entries.get(key)?.picture.clone()
     }
 
+    /// The first frame there is of the video `key`.
+    pub fn frame_of(&self, key: &str) -> Option<Arc<RenderImage>> {
+        self.peek(&format!("{FRAME}{key}"))
+    }
+
     /// Drops one picture, in memory and on the graphics card.
     pub fn forget(&mut self, key: &str, cx: &mut App) {
         if let Some(picture) = self.entries.remove(key).and_then(|entry| entry.picture) {

@@ -1,7 +1,7 @@
 //! A list of messages with its header and its composer: the open conversation, or the
 //! thread beside it.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::rc::Rc;
 use std::time::Duration;
@@ -10,12 +10,11 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FollowMode, FontWeight,
     InteractiveElement as _, IntoElement, ListAlignment, ListOffset, ListState, ParentElement as _,
     Pixels, Point, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, Window, anchored, deferred, div, list, px,
+    Subscription, Task, Window, anchored, canvas, deferred, div, list, px,
 };
-use gpui_base::Scrollbar;
-use gpui_base::input::Escape;
-use slack_core::links::Video;
-use slack_core::model::{Attachment, ChannelType, Message};
+use gpui_base::{Scrollbar, TextSelection};
+use slack_core::links::{self, Video};
+use slack_core::model::{Attachment, Channel, ChannelChange, ChannelType, Message, Role, WhatsApp};
 use slack_core::store::{Mark, Store, is_grouped};
 
 use super::attachments::Actions;
@@ -23,16 +22,29 @@ use super::composer::{ComposerEvent, ComposerView};
 use super::details::Tab;
 use super::emoji::{EmojiEvent, EmojiPicker};
 use super::images::Images;
-use super::{icon_button, message, sidebar, tip, when};
+use super::kit::{self, quiet};
+use super::spot::Spot;
+use super::{Cover, icon_button, message, sidebar, tip, when};
+use crate::apps::notes::Asks;
+use crate::apps::vault::SecretCard;
+use crate::apps::{AppEvent, Host};
 use crate::assets::{Icon, icon};
 use crate::chat::{Chat, ChatEvent, now_ms};
 use crate::settings::Settings;
-use crate::theme::{self, Token, color};
+use crate::theme::{self, Token, color, tint};
+use crate::webapps::{WebApps, WebEvent, Which};
 
 /// Ask for the page before when this few rows are left above.
 const OLDER_AHEAD: usize = 12;
 /// How long a message that was jumped to stays marked.
 const MARKED: Duration = Duration::from_secs(3);
+/// Narrower than this, some of the header's buttons go to its menu.
+const NARROW: f32 = 660.;
+/// Under a video, its name and its buttons.
+const BUTTONS: f32 = 34.;
+/// How often it looks if a video is drawn, and how many times.
+const TRIES: usize = 10;
+const DRAWN: Duration = Duration::from_millis(60);
 /// Someone who stops writing without sending is forgotten after this.
 const TYPING: Duration = Duration::from_secs(6);
 
@@ -69,20 +81,41 @@ impl Side {
 }
 
 pub enum ConversationEvent {
-    /// Show this file, whatever it is.
-    View(Attachment),
+    /// Show this file, whatever it is. A video plays where the message leaves a hole for
+    /// it, by this id.
+    View {
+        file: Attachment,
+        id: String,
+    },
     /// Call the other person, or join or start the channel's call.
     Call {
         channel_id: String,
         video: bool,
     },
-    YouTube(Video),
+    YouTube {
+        id: String,
+        video: Video,
+    },
     /// A page of the web app, by its path.
     Web(String),
     /// The conversation's files, pins and people.
     Details(Tab),
     Edit(String),
+    /// A board for a channel that has none.
+    SetUp(String),
     Invite(String),
+    /// A meeting with who is in this conversation.
+    Schedule(String),
+    /// A password of the Vault, for this conversation.
+    Vault(String),
+    /// Its AI.
+    Assistant(String),
+    /// Its hours of work.
+    Hours(String),
+    /// Something of the notes of a call, which this message has.
+    Notes(Box<Message>, Asks),
+    /// Shows its board beside it, or hides it.
+    Board(String),
 }
 
 enum Row {
@@ -100,6 +133,8 @@ enum Row {
 struct Menu {
     sk: String,
     at: Point<Pixels>,
+    /// The text that was selected.
+    selection: String,
     kind: MenuKind,
 }
 
@@ -131,8 +166,20 @@ pub struct ConversationView {
     online: bool,
     /// How many people are in this channel's call.
     in_call: usize,
+    /// Plays the videos inside the app. Absent without a server.
+    player: Option<(Entity<WebApps>, Subscription)>,
+    spot: Spot,
+    /// How wide a message's text can be, and how tall the list is.
+    room: (f32, f32),
+    secrets: HashMap<String, (Entity<SecretCard>, Subscription)>,
+    /// There is something beside it: the header keeps only what matters most.
+    narrow: bool,
+    /// When the card of a meeting will say something else.
+    meeting_at: Option<i64>,
+    _meeting: Task<()>,
+    _reveal: Task<()>,
     _typing: Task<()>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl EventEmitter<ConversationEvent> for ConversationView {}
@@ -150,11 +197,24 @@ impl ConversationView {
             cx.subscribe_in(&chat, window, |this, _, event, window, cx| {
                 this.on_chat(event, window, cx)
             }),
-            cx.subscribe(&composer, |this, _, event, _| match event {
-                ComposerEvent::Sent => this.list.scroll_to_end(),
+            cx.subscribe(&composer, |this, _, event, cx| {
+                let store = &this.chat.read(cx).store;
+                let id = store.active().unwrap_or_default().to_owned();
+                match event {
+                    ComposerEvent::Sent => this.list.scroll_to_end(),
+                    ComposerEvent::Schedule => cx.emit(ConversationEvent::Schedule(id)),
+                    ComposerEvent::Vault => cx.emit(ConversationEvent::Vault(id)),
+                    ComposerEvent::Go(path) => cx.emit(ConversationEvent::Web(path.clone())),
+                }
             }),
             // A picture arrived: the space was already kept for it, so nothing moves.
             cx.observe(&images, |_, _, cx| cx.notify()),
+            // Something opened over the conversation, or closed: a video makes room for it.
+            cx.observe_global::<Cover>(|this, cx| {
+                if this.plays_here(cx) {
+                    cx.notify();
+                }
+            }),
         ];
         let list = ListState::new(0, ListAlignment::Bottom, px(400.));
         list.set_follow_mode(FollowMode::Tail);
@@ -195,6 +255,14 @@ impl ConversationView {
             typing: Vec::new(),
             online: false,
             in_call: 0,
+            player: None,
+            spot: Spot::default(),
+            room: (0., 0.),
+            secrets: HashMap::new(),
+            narrow: false,
+            meeting_at: None,
+            _meeting: Task::ready(()),
+            _reveal: Task::ready(()),
             _typing: Task::ready(()),
             _subscriptions,
         };
@@ -206,6 +274,134 @@ impl ConversationView {
         if self.in_call != people {
             self.in_call = people;
             cx.notify();
+        }
+    }
+
+    pub fn set_player(&mut self, player: Entity<WebApps>, cx: &mut Context<Self>) {
+        let events = cx.subscribe(&player, |this, _, event, cx| {
+            if matches!(event, WebEvent::Playing) {
+                this.sync(cx);
+                if this.plays_here(cx) {
+                    this.reveal_video(cx);
+                }
+            }
+        });
+        self.player = Some((player, events));
+    }
+
+    /// The video that plays inside the app, if there is one.
+    fn playing(&self, cx: &gpui::App) -> Option<String> {
+        let (player, _) = self.player.as_ref()?;
+        player.read(cx).playing().map(str::to_owned)
+    }
+
+    fn plays_here(&self, cx: &gpui::App) -> bool {
+        let side = format!("{:?}/", self.side);
+        self.playing(cx).is_some_and(|id| id.starts_with(&side))
+    }
+
+    /// A video grows when it plays: all of it on screen, once it is known where it ended up.
+    fn reveal_video(&mut self, cx: &mut Context<Self>) {
+        self.spot.forget();
+        self._reveal = cx.spawn(async move |this, cx| {
+            for _ in 0..TRIES {
+                cx.background_executor().timer(DRAWN).await;
+                match this.update(cx, |this, cx| this.bring_video(cx)) {
+                    Ok(false) => {}
+                    Ok(true) | Err(_) => break,
+                }
+            }
+        });
+    }
+
+    /// False: the video isn't drawn yet.
+    fn bring_video(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(video) = self.spot.last() else {
+            return false;
+        };
+        let list = self.list.viewport_bounds();
+        let below = video.bottom() + px(BUTTONS) - list.bottom();
+        let above = video.top() - list.top();
+        if below > px(0.) {
+            self.list.scroll_by(below);
+        } else if above < px(0.) {
+            // At its end, the list counts from there and not from what is seen first.
+            let at_end = self.list.logical_scroll_top().item_ix >= self.list.item_count();
+            let from = if at_end { list.size.height } else { px(0.) };
+            self.list.scroll_by(above - from);
+        }
+        cx.notify();
+        true
+    }
+
+    /// What the apps work with; `None` without a server.
+    fn host(&self, cx: &App) -> Option<Host> {
+        let chat = self.chat.read(cx);
+        Some(Host {
+            chat: self.chat.clone(),
+            images: self.images.clone(),
+            api: chat.api()?,
+            background: chat.background().clone(),
+        })
+    }
+
+    /// The card of a message's secret: it lives while the conversation is open.
+    fn secret_of(
+        &mut self,
+        message: &Message,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<SecretCard>> {
+        let secret = message.vault.clone()?;
+        if let Some((card, _)) = self.secrets.get(&message.message_id) {
+            return Some(card.clone());
+        }
+        let host = self.host(cx)?;
+        let mine = message.user_id == host.me(cx);
+        let card = cx.new(|cx| {
+            SecretCard::new(
+                host,
+                secret.secret_id,
+                secret.name,
+                secret.username,
+                secret.website,
+                mine,
+                cx,
+            )
+        });
+        let events = cx.subscribe(&card, |this, _, event, cx| match event {
+            AppEvent::Toast(text) => {
+                let text = text.clone();
+                this.chat
+                    .update(cx, |_, cx| cx.emit(ChatEvent::Toast(text)));
+            }
+            AppEvent::Go(path) => cx.emit(ConversationEvent::Web(path.clone())),
+            _ => {}
+        });
+        self.secrets
+            .insert(message.message_id.clone(), (card.clone(), events));
+        Some(card)
+    }
+
+    /// Closes the menu that is open. False: none was.
+    pub(super) fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = self.menu.take().is_some() | self.more.take().is_some();
+        if open {
+            cx.notify();
+        }
+        open
+    }
+
+    pub(super) fn stop(&mut self, cx: &mut Context<Self>) {
+        if self.plays_here(cx)
+            && let Some((player, _)) = &self.player
+        {
+            player.update(cx, |player, cx| player.stop(cx));
+        }
+    }
+
+    pub(super) fn pop_out(&mut self, cx: &mut Context<Self>) {
+        if let Some((player, _)) = &self.player {
+            player.update(cx, |player, cx| player.pop_out(cx));
         }
     }
 
@@ -247,7 +443,9 @@ impl ConversationView {
     }
 
     fn opened(&mut self, cx: &mut Context<Self>) {
+        self.stop(cx);
         self.revealed.clear();
+        self.secrets.clear();
         self.menu = None;
         self.marked = None;
         self.typing.clear();
@@ -323,6 +521,7 @@ impl ConversationView {
             hasher.finish()
         };
         let mut previous: Option<(&Message, time::Date)> = None;
+        let playing = self.playing(cx).unwrap_or_default();
         for (index, message) in messages.iter().enumerate() {
             let day = when::day_of(message.created_at);
             let same_day = previous.is_some_and(|(_, d)| d == day);
@@ -349,6 +548,8 @@ impl ConversationView {
             let extras = (
                 link.is_some_and(|link| chat.preview(&link).is_some()),
                 chat.is_transcribing(&message.sk),
+                !playing.is_empty()
+                    && playing.starts_with(&message::stage_prefix(self.side, &message.message_id)),
             );
             keys.push(message::key(message, &author, grouped, revealed, extras));
             ids.push(id_of(&message.message_id));
@@ -379,7 +580,37 @@ impl ConversationView {
         self.ids = ids;
         self.keys = keys;
         self.rows = rows;
+        self.wait_for_meetings(cx);
         cx.notify();
+    }
+
+    /// A card says that its meeting starts without anything else happening: one timer, to the
+    /// first of the loaded ones that has something to say.
+    fn wait_for_meetings(&mut self, cx: &mut Context<Self>) {
+        let now = now_ms();
+        let messages = self.side.messages(&self.chat.read(cx).store);
+        let next = messages
+            .iter()
+            .filter_map(|message| message::turns_at(message, now))
+            .min();
+        if next == self.meeting_at {
+            return;
+        }
+        self.meeting_at = next;
+        self._meeting = match next {
+            None => Task::ready(()),
+            Some(at) => cx.spawn(async move |this, cx| {
+                let wait = Duration::from_millis((at - now).max(0) as u64 + 250);
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.meeting_at = None;
+                    this.wait_for_meetings(cx);
+                    // The card may be taller now, with its button.
+                    this.list.remeasure();
+                    cx.notify();
+                });
+            }),
+        };
     }
 
     // --- What the message's own buttons do -------------------------------------------------
@@ -397,10 +628,17 @@ impl ConversationView {
             .update(cx, |chat, cx| chat.retry(client_id, in_thread, cx));
     }
 
-    pub(super) fn open_menu(&mut self, sk: String, at: Point<Pixels>, cx: &mut Context<Self>) {
+    pub(super) fn open_menu(
+        &mut self,
+        sk: String,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.menu = Some(Menu {
             sk,
             at,
+            selection: TextSelection::selected_text(window, cx),
             kind: MenuKind::Actions { deleting: false },
         });
         cx.notify();
@@ -427,6 +665,7 @@ impl ConversationView {
         self.menu = Some(Menu {
             sk,
             at,
+            selection: String::new(),
             kind: MenuKind::Emoji(picker, events),
         });
         cx.notify();
@@ -454,7 +693,8 @@ impl ConversationView {
         }
     }
 
-    fn file_actions(&self, cx: &Context<Self>) -> Actions {
+    fn file_actions(&self, message_id: &str, cx: &Context<Self>) -> Actions {
+        let (side, message_id) = (self.side, message_id.to_owned());
         let on = |act: fn(&mut Chat, &Attachment, &mut Context<Chat>)| {
             let chat = self.chat.clone();
             Rc::new(move |file: &Attachment, _: &mut Window, cx: &mut App| {
@@ -465,7 +705,8 @@ impl ConversationView {
         Actions {
             view: Rc::new(move |file, _, cx| {
                 let file = file.clone();
-                let _ = view.update(cx, |_, cx| cx.emit(ConversationEvent::View(file)));
+                let id = message::stage_id(side, &message_id, &file.key);
+                let _ = view.update(cx, |_, cx| cx.emit(ConversationEvent::View { file, id }));
             }),
             save: on(|chat, file, cx| chat.save_file(file, cx)),
             toggle_audio: on(Chat::toggle_audio),
@@ -489,6 +730,8 @@ impl ConversationView {
                 let Some(message) = self.side.message(store, *index).cloned() else {
                     return div().into_any_element();
                 };
+                let grouped = *grouped;
+                let secret = self.secret_of(&message, cx);
                 let preview = message::preview_link(&message).and_then(|link| {
                     let page = self.chat.read(cx).preview(&link).cloned();
                     if page.is_none() {
@@ -498,14 +741,22 @@ impl ConversationView {
                     }
                     Some((link, page?))
                 });
+                let playing = self.playing(cx);
+                let room = self.room;
                 let chat = self.chat.read(cx);
                 let store = &chat.store;
                 let view = message::View {
+                    playing,
+                    spot: self.spot.clone(),
+                    room,
                     preview,
                     transcribing: chat.is_transcribing(&message.sk),
+                    reacted: reacted(store, &message),
+                    secret,
+                    chat: self.chat.clone(),
                     author: store.author_of(&message),
                     quoted: message.reply_to.as_ref().map(|r| store.name_of(&r.user_id)),
-                    grouped: *grouped,
+                    grouped,
                     revealed: self.revealed.contains(&message.message_id),
                     marked: self
                         .marked
@@ -515,7 +766,7 @@ impl ConversationView {
                     can_react: store.can_react(&message),
                     side: self.side,
                 };
-                let actions = self.file_actions(cx);
+                let actions = self.file_actions(&message.message_id, cx);
                 message::render(&message, view, &actions, &self.images, window, cx)
             }
             None => div().into_any_element(),
@@ -578,6 +829,17 @@ impl ConversationView {
                 .child(dot)
                 .child(says)
         });
+        let outside = (!store.outsiders_in(id).is_empty()).then(|| {
+            kit::chip("External", theme::WARNING)
+                .id("external")
+                .cursor_pointer()
+                .tooltip(tip(
+                    "People from outside MindfulTech are in this channel".into()
+                ))
+                .on_click(
+                    cx.listener(|_, _, _, cx| cx.emit(ConversationEvent::Details(Tab::Members))),
+                )
+        });
         let topic = channel.topic.clone().filter(|t| !t.is_empty());
         let topic = topic.map(|topic| {
             div()
@@ -609,8 +871,28 @@ impl ConversationView {
                         })),
                 )
                 .children(presence)
-                .child(div().flex_1())
-                .child(self.segments(pins, cx))
+                .children(outside)
+                .children(self.board_button(channel, cx))
+                .child(self.measured(cx))
+                .children((!self.narrow).then(|| self.segments(pins, cx)))
+                .children((channel.kind != ChannelType::Dm && !self.narrow).then(|| {
+                    let id = id.to_owned();
+                    icon_button("hours", Icon::Clock, 17.)
+                        .size(px(34.))
+                        .tooltip(tip("Horas: registra tu trabajo del día".into()))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(ConversationEvent::Hours(id.clone()))
+                        }))
+                }))
+                .children((!self.narrow).then(|| {
+                    let id = id.to_owned();
+                    icon_button("ask-ai", Icon::Sparkles, 17.)
+                        .size(px(34.))
+                        .tooltip(tip("Pregúntale a la IA sobre este chat".into()))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(ConversationEvent::Assistant(id.clone()))
+                        }))
+                }))
                 .child(self.call_buttons(id, cx))
                 .child(
                     icon_button("more-of-it", Icon::More, 17.)
@@ -727,6 +1009,28 @@ impl ConversationView {
             .border_color(color(theme::BORDER))
             .bg(color(theme::RAISED))
             .shadow_lg()
+            .children(
+                self.narrow
+                    .then(|| {
+                        [
+                            item("files-too", Icon::Paperclip, "Files & Links", |_| {
+                                ConversationEvent::Details(Tab::Files)
+                            }),
+                            item("pins-too", Icon::Pin, "Pins", |_| {
+                                ConversationEvent::Details(Tab::Pins)
+                            }),
+                            item("hours-too", Icon::Clock, "Horas", ConversationEvent::Hours),
+                            item(
+                                "ai-too",
+                                Icon::Sparkles,
+                                "Ask the AI",
+                                ConversationEvent::Assistant,
+                            ),
+                        ]
+                    })
+                    .into_iter()
+                    .flatten(),
+            )
             .child(item("members", Icon::Users, "Members", |_| {
                 ConversationEvent::Details(Tab::Members)
             }))
@@ -746,8 +1050,13 @@ impl ConversationView {
                     ConversationEvent::Edit,
                 )
             }))
-            .child(item("hours", Icon::Clock, "Hours, board and AI", |id| {
-                ConversationEvent::Web(format!("/app/{id}"))
+            .children((options.sets_up && !options.edits).then(|| {
+                item(
+                    "set-up",
+                    Icon::Kanban,
+                    "Turn on Task Manager",
+                    ConversationEvent::SetUp,
+                )
             }))
             .child(
                 entry("in-browser", Icon::Link, "Open in browser").on_click(cx.listener(
@@ -767,6 +1076,61 @@ impl ConversationView {
             )
             .with_priority(2)
             .into_any_element(),
+        )
+    }
+
+    /// The room between the title and the buttons, which says how wide the header is.
+    fn measured(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let view = cx.weak_entity();
+        let width = canvas(
+            move |bounds, window, cx| {
+                // The list is as wide as the header.
+                let _ = view.update(cx, |this, cx| {
+                    let list = f32::from(this.list.viewport_bounds().size.width);
+                    let narrow = list > 0. && list < NARROW;
+                    if this.narrow != narrow {
+                        this.narrow = narrow;
+                        cx.notify();
+                    }
+                });
+                let _ = (bounds, window);
+            },
+            |_, _, _, _| {},
+        );
+        div().flex_1().child(width.size_full())
+    }
+
+    /// Of a project: its board, beside the conversation.
+    fn board_button(&self, channel: &Channel, cx: &Context<Self>) -> Option<AnyElement> {
+        board_of(channel, &self.chat.read(cx).store)?;
+        let id = channel.channel_id.clone();
+        let open = cx.global::<Settings>().boards_open.contains(&id);
+        let (says, fill, edge) = match open {
+            true => ("Hide the board", 0.3, 1.),
+            false => ("Show this project's board beside the chat", 0.15, 0.4),
+        };
+        Some(
+            div()
+                .id("board")
+                .flex_none()
+                .h(px(26.))
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .gap_1()
+                .rounded_full()
+                .border_1()
+                .border_color(tint(theme::PRIMARY, edge))
+                .bg(tint(theme::PRIMARY, fill))
+                .cursor_pointer()
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .tooltip(tip(says.into()))
+                .child("📊 Board")
+                .on_click(
+                    cx.listener(move |_, _, _, cx| cx.emit(ConversationEvent::Board(id.clone()))),
+                )
+                .into_any_element(),
         )
     }
 
@@ -835,9 +1199,12 @@ impl ConversationView {
         // Always there, so the list doesn't jump when somebody starts writing.
         Some(
             div()
-                .h(px(18.))
+                .h(px(26.))
                 .flex_none()
-                .px_4()
+                // Under the messages' text, and with air on both sides.
+                .pl(px(64.))
+                .pr_4()
+                .pt(px(3.))
                 .truncate()
                 .text_size(px(12.))
                 .text_color(color(theme::MUTED))
@@ -850,7 +1217,9 @@ impl ConversationView {
         let menu = self.menu.as_ref()?;
         let content = match &menu.kind {
             MenuKind::Emoji(picker, _) => picker.clone().into_any_element(),
-            MenuKind::Actions { deleting } => self.menu_actions(&menu.sk, *deleting, cx)?,
+            MenuKind::Actions { deleting } => {
+                self.menu_actions(&menu.sk, &menu.selection, *deleting, cx)?
+            }
         };
         let close = cx.listener(|this, _, _, cx| {
             this.menu = None;
@@ -868,7 +1237,13 @@ impl ConversationView {
         )
     }
 
-    fn menu_actions(&self, sk: &str, deleting: bool, cx: &Context<Self>) -> Option<AnyElement> {
+    fn menu_actions(
+        &self,
+        sk: &str,
+        selection: &str,
+        deleting: bool,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
         let store = &self.chat.read(cx).store;
         let message = store.message(sk)?;
         type Act = fn(&mut ConversationView, String, &mut Window, &mut Context<ConversationView>);
@@ -876,7 +1251,8 @@ impl ConversationView {
             let glyph = match id {
                 "reply" => Icon::Reply,
                 "thread" => Icon::Message,
-                "copy" => Icon::Copy,
+                "copy" | "copy-selection" => Icon::Copy,
+                "copy-link" => Icon::Link,
                 "pin" => Icon::Pin,
                 "unpin" => Icon::PinOff,
                 "edit" => Icon::Pencil,
@@ -906,6 +1282,16 @@ impl ConversationView {
             }))
         };
         let copies = !message.is_secret && message.deleted_at.is_none() && !message.text.is_empty();
+        let copy = |id: &'static str, label: &'static str, text: String| {
+            entry(id, label, false).on_click(cx.listener(move |this, _, _, cx| {
+                this.menu = None;
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+                cx.notify();
+            }))
+        };
+        let selected = (!selection.trim().is_empty())
+            .then(|| copy("copy-selection", "Copy selection", selection.to_owned()));
+        let link = copies.then(|| links::first_link(&message.text)).flatten();
         let pins = store.can_pin(message);
         let pinned = message.pinned_at.is_some();
         let edits = store.can_edit(message);
@@ -929,6 +1315,8 @@ impl ConversationView {
                     this.open_thread(&sk, cx)
                 })
             }))
+            .children(selected)
+            .children(link.map(|link| copy("copy-link", "Copy link", link)))
             .children(copies.then(|| {
                 item("copy", "Copy text", false, |this, sk, _, cx| {
                     let text = this
@@ -978,6 +1366,111 @@ impl ConversationView {
     }
 }
 
+/// The board of a project, for the team.
+pub fn board_of<'a>(channel: &'a Channel, store: &Store) -> Option<&'a str> {
+    let shows = channel.is_project && store.me().role != Role::Guest;
+    channel.linked_board_id.as_deref().filter(|_| shows)
+}
+
+fn reacted(store: &Store, message: &Message) -> BTreeMap<String, String> {
+    let me = &store.me().user_id;
+    let says = |(emoji, people): (&String, &Vec<String>)| {
+        let names: Vec<String> = people
+            .iter()
+            .map(|id| match id == me {
+                true => "You".to_owned(),
+                false => store.name_of(id),
+            })
+            .collect();
+        (emoji.clone(), message::who_reacted(&names, emoji))
+    };
+    message.reactions.iter().map(says).collect()
+}
+
+/// Over the box of a channel with people from outside: they read all that is written in it.
+fn read_outside(names: &[String]) -> Option<AnyElement> {
+    let (who, are) = match names {
+        [] => return None,
+        [one] => (one.clone(), "is"),
+        [one, two] => (format!("{one} and {two}"), "are"),
+        [one, two, rest @ ..] => (format!("{one}, {two} and {} more", rest.len()), "are"),
+    };
+    Some(
+        div()
+            .mx_4()
+            .mb_1()
+            .px_3()
+            .py_1()
+            .flex()
+            .gap_2()
+            .rounded_md()
+            .bg(tint(theme::WARNING, 0.1))
+            .text_size(px(12.))
+            .line_height(px(17.))
+            .child(
+                div()
+                    .flex_none()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(color(theme::WARNING))
+                    .child("External"),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .text_color(color(theme::MUTED))
+                    .child(format!(
+                        "{who} {are} outside MindfulTech and can read this channel."
+                    )),
+            )
+            .into_any_element(),
+    )
+}
+
+/// Over the box of a WhatsApp conversation: where what is written goes, or why nothing can be.
+fn on_whatsapp(them: &WhatsApp, now: i64) -> AnyElement {
+    let open = them.is_open(now);
+    let text = match (open, them.open_until()) {
+        (true, end) => format!(
+            "Your reply is sent to {} ({}) on WhatsApp, as plain text{}.",
+            them.called(),
+            them.number(),
+            end.map(|end| format!(", until {}", when::weekday_time(end)))
+                .unwrap_or_default(),
+        ),
+        (false, Some(_)) => "More than 24 hours since their last message: WhatsApp only allows an \
+                             approved template now. Templates are coming next; until then you can \
+                             reply once they write again."
+            .into(),
+        (false, None) => {
+            "They haven't written yet: WhatsApp only allows an approved template now. \
+                          Templates are coming next; until then you can reply once they write \
+                          again."
+                .into()
+        }
+    };
+    let tone = if open { theme::ONLINE } else { theme::WARNING };
+    div()
+        .mx_4()
+        .mb_1()
+        .px_3()
+        .py_1()
+        .flex()
+        .gap_2()
+        .rounded_md()
+        .bg(tint(tone, 0.1))
+        .text_size(px(12.))
+        .line_height(px(17.))
+        .child(
+            div()
+                .flex_none()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(color(tone))
+                .child("WhatsApp"),
+        )
+        .child(div().min_w_0().text_color(color(theme::MUTED)).child(text))
+        .into_any_element()
+}
+
 fn rule(label: SharedString, edge: Token, text: Token) -> AnyElement {
     let line = || div().flex_1().h(px(1.)).bg(color(edge));
     div()
@@ -997,6 +1490,12 @@ fn rule(label: SharedString, edge: Token, text: Token) -> AnyElement {
 
 impl Render for ConversationView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Without what goes beside the text: the edges, the picture and the bar.
+        let list_size = self.list.viewport_bounds().size;
+        self.room = (
+            f32::from(list_size.width) - 96.,
+            f32::from(list_size.height),
+        );
         let store = &self.chat.read(cx).store;
         let loading = match self.side {
             Side::Channel => store.is_loading(),
@@ -1009,7 +1508,16 @@ impl Render for ConversationView {
             _ => None,
         };
         let open = store.active().and_then(|id| store.channel(id));
-        let writable = open.is_some_and(|c| !c.archived);
+        let archived = open.filter(|c| c.archived).map(|c| c.channel_id.clone());
+        let whatsapp = open
+            .filter(|c| !c.archived)
+            .and_then(|c| c.whatsapp.as_ref());
+        let outside = open
+            .filter(|c| !c.archived && self.side == Side::Channel)
+            .and_then(|c| read_outside(&store.outsiders_in(&c.channel_id)));
+        // After a day without a word of theirs, WhatsApp takes no answer.
+        let shut = whatsapp.is_some_and(|them| !them.is_open(now_ms()));
+        let writable = open.is_some_and(|c| !c.archived) && !shut;
         let messages = match note {
             Some(note) => div()
                 .size_full()
@@ -1027,12 +1535,6 @@ impl Render for ConversationView {
             .size_full()
             .flex()
             .flex_col()
-            .capture_action(cx.listener(|this, _: &Escape, _, cx| {
-                if this.menu.take().is_some() {
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }))
             .children(self.header(cx))
             .child(
                 div()
@@ -1043,18 +1545,51 @@ impl Render for ConversationView {
                     .children(note.is_none().then(|| Scrollbar::vertical(&self.list))),
             )
             .children(self.below(cx))
+            .children(outside)
+            .children(whatsapp.map(|them| on_whatsapp(them, now_ms())))
             .children(match writable {
                 true => Some(self.composer.clone().into_any_element()),
-                false => open.map(|_| {
-                    div()
-                        .p_4()
-                        .text_sm()
-                        .text_color(color(theme::MUTED))
-                        .child("This channel is archived: you can read it, not write in it.")
-                        .into_any_element()
-                }),
+                false => {
+                    archived.map(|id| {
+                        div()
+                            .p_4()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap_3()
+                            .text_sm()
+                            .text_color(color(theme::MUTED))
+                            .child(icon(Icon::Archive, 15.))
+                            .child("This channel is archived. You can read it, but not post.")
+                            .children(store.row_options(&id).is_some_and(|it| it.archives).then(
+                                || {
+                                    quiet("unarchive", "Unarchive").on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            let change = ChannelChange {
+                                                archived: Some(false),
+                                                ..Default::default()
+                                            };
+                                            this.chat.update(cx, |chat, cx| {
+                                                chat.change_channel(&id, change, cx)
+                                            });
+                                        },
+                                    ))
+                                },
+                            ))
+                            .into_any_element()
+                    })
+                }
             })
             .children(self.menu(cx))
             .children(self.more(cx))
+            .children(self.plays_here(cx).then(|| {
+                let covered = self.menu.is_some() || self.more.is_some() || Cover::any(cx);
+                let player = self.player.as_ref().map(|(player, _)| player.downgrade());
+                self.spot.settle(covered, move |place, cx| {
+                    if let Some(player) = &player {
+                        let _ = player.update(cx, |player, _| player.place(Which::Video, place));
+                    }
+                })
+            }))
     }
 }

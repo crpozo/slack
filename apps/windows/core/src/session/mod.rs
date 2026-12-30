@@ -24,7 +24,7 @@ mod cognito;
 mod disk;
 mod srp;
 
-use cognito::Cognito;
+use cognito::{Challenge, Cognito, SignedIn, Step};
 
 const SESSION_FILE: &str = "session.bin";
 /// Bump when `Kept` changes: an older file is ignored, and the person signs in again.
@@ -70,6 +70,45 @@ pub struct Session {
     live: Mutex<bool>,
 }
 
+/// Where a sign-in got to.
+pub enum SignIn {
+    Done(Session),
+    /// It was with the password of an invitation: one of their own is missing.
+    NewPassword(FirstPassword),
+}
+
+pub struct FirstPassword {
+    cognito: Cognito,
+    challenge: Challenge,
+}
+
+impl FirstPassword {
+    /// `Err((why, over))`; `over`: it took too long, and it has to start again.
+    pub async fn choose(
+        self,
+        password: Zeroizing<String>,
+    ) -> Result<Session, (AuthError, Option<Self>)> {
+        match self
+            .cognito
+            .first_password(&self.challenge, &password)
+            .await
+        {
+            Ok(signed_in) => Session::begin(self.cognito, signed_in)
+                .await
+                .map_err(|err| (err, None)),
+            Err(Some(err)) => Err((err, Some(self))),
+            Err(None) => Err((
+                AuthError("That took too long. Sign in again with your temporary password.".into()),
+                None,
+            )),
+        }
+    }
+}
+
+fn cognito_of(config: &AppConfig) -> Result<Cognito, AuthError> {
+    Cognito::new(config).ok_or_else(|| AuthError("Couldn't sign in. Please try again.".into()))
+}
+
 impl Session {
     /// Signs in with Cognito (USER_SRP_AUTH: the password never leaves this computer)
     /// and keeps the refresh token, encrypted by Windows for this user (DPAPI).
@@ -77,7 +116,7 @@ impl Session {
         config: &AppConfig,
         email: &str,
         password: Zeroizing<String>,
-    ) -> Result<Self, AuthError> {
+    ) -> Result<SignIn, AuthError> {
         // Cognito usernames here are emails, matched case-insensitively.
         let email = email.trim().to_lowercase();
         if email.is_empty() {
@@ -86,14 +125,43 @@ impl Session {
         if password.is_empty() {
             return Err(AuthError("Enter your password.".into()));
         }
-        let cognito = Cognito::new(config)
-            .ok_or_else(|| AuthError("Couldn't sign in. Please try again.".into()))?;
-        let signed_in = cognito.sign_in(&email, password).await?;
+        let cognito = cognito_of(config)?;
+        match cognito.sign_in(&email, password).await? {
+            Step::In(signed_in) => Self::begin(cognito, signed_in).await.map(SignIn::Done),
+            Step::NewPassword(challenge) => {
+                Ok(SignIn::NewPassword(FirstPassword { cognito, challenge }))
+            }
+        }
+    }
+
+    async fn begin(cognito: Cognito, signed_in: SignedIn) -> Result<Self, AuthError> {
         let session = Tokens::issued(signed_in.id_token, signed_in.refresh_token)
             .and_then(|tokens| Self::new(Some(cognito), tokens))
             .ok_or_else(|| AuthError("Couldn't read your session. Please try again.".into()))?;
         session.keep(&*session.tokens.lock().await);
         Ok(session)
+    }
+
+    /// For a password that was forgotten: a code goes to the email. Where, half hidden.
+    pub async fn send_code(config: &AppConfig, email: &str) -> Result<Option<String>, AuthError> {
+        let email = email.trim().to_lowercase();
+        if email.is_empty() {
+            return Err(AuthError("Enter your email.".into()));
+        }
+        cognito_of(config)?.send_code(&email).await
+    }
+
+    /// Changes a forgotten password with that code, and signs in with it.
+    pub async fn reset_password(
+        config: &AppConfig,
+        email: &str,
+        code: &str,
+        password: Zeroizing<String>,
+    ) -> Result<SignIn, AuthError> {
+        let username = email.trim().to_lowercase();
+        let cognito = cognito_of(config)?;
+        cognito.reset(&username, code.trim(), &password).await?;
+        Self::sign_in(config, email, password).await
     }
 
     /// The session kept from last time, without touching the network. `None`: sign in.
@@ -112,14 +180,17 @@ impl Session {
         Self::new(Some(cognito), tokens)
     }
 
-    /// Someone invented, for the local server only (`config.local`).
+    /// Someone invented, for the local server only (`config.local`): an admin, or with
+    /// `FAKE_MEMBER` someone who is not.
     pub fn local(config: &AppConfig) -> Self {
         assert!(config.local, "the invented session is for the local server");
         let now = unix_now();
+        let member = std::env::var_os("FAKE_MEMBER").is_some();
+        let groups: &[&str] = if member { &[] } else { &[ADMIN_GROUP] };
         let claims = json!({
             "sub": LOCAL_USER_ID,
             "email": "persona0@example.test",
-            "cognito:groups": [ADMIN_GROUP],
+            "cognito:groups": groups,
             "iat": now,
             "exp": now + LOCAL_TOKEN_SECS,
         });
@@ -174,32 +245,20 @@ impl Session {
         Ok(tokens.id.as_str().to_owned())
     }
 
-    /// The session as the web app keeps it in its `localStorage` (Amplify's names), for a
-    /// window of the web inside this app. The window keeps nothing on the disk.
-    pub async fn lend(&self, client_id: &str) -> Result<Vec<(String, String)>, TokenError> {
-        let id = self.current_id_token().await?;
-        let (access, refresh) = match &self.cognito {
-            Some(cognito) => {
-                let refresh = self.tokens.lock().await.refresh.clone();
-                (cognito.refresh(&refresh).await?.access, refresh)
-            }
-            // Of the local server's invented person: the page only reads who it is.
-            None => (
-                Zeroizing::new(id.clone()),
-                Zeroizing::new("local".to_owned()),
-            ),
+    /// Cognito wants the current one too. Neither is kept anywhere.
+    pub async fn change_password(
+        &self,
+        current: Zeroizing<String>,
+        new: Zeroizing<String>,
+    ) -> Result<(), AuthError> {
+        const FAILED: &str = "Couldn't change your password. Please try again.";
+        let Some(cognito) = &self.cognito else {
+            return Err(AuthError("There are no passwords here.".into()));
         };
-        // Cognito's name for the person, which is not always their id.
-        let person = username_of(&access).unwrap_or_else(|| self.user.user_id.clone());
-        let base = format!("CognitoIdentityServiceProvider.{client_id}");
-        let of = |name: &str| format!("{base}.{person}.{name}");
-        Ok(vec![
-            (format!("{base}.LastAuthUser"), person.clone()),
-            (of("idToken"), id),
-            (of("accessToken"), access.to_string()),
-            (of("refreshToken"), refresh.to_string()),
-            (of("clockDrift"), "0".into()),
-        ])
+        let refresh = self.tokens.lock().await.refresh.clone();
+        let renewed = cognito.refresh(&refresh).await;
+        let access = renewed.map_err(|_| AuthError(FAILED.into()))?.access;
+        cognito.change_password(&access, &current, &new).await
     }
 
     fn live(&self) -> MutexGuard<'_, bool> {
@@ -335,15 +394,6 @@ fn role_from_groups(groups: &[String]) -> Role {
     } else {
         Role::Member
     }
-}
-
-fn username_of(access: &str) -> Option<String> {
-    #[derive(Deserialize)]
-    struct Access {
-        username: Option<String>,
-    }
-    let payload = URL_SAFE_NO_PAD.decode(access.split('.').nth(1)?).ok()?;
-    serde_json::from_slice::<Access>(&payload).ok()?.username
 }
 
 fn unsigned_token(claims: &serde_json::Value) -> Zeroizing<String> {

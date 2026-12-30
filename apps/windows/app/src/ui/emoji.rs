@@ -12,13 +12,24 @@ use gpui::{
 use gpui_base::Scrollbar;
 use gpui_base::input::{Input, InputEvent, InputState};
 
-use crate::theme::{self, color};
+use crate::settings::Settings;
+use crate::theme::{self, color, tint};
 
 actions!(emoji, [Close]);
 
 /// One click away next to a message: the web's first ones, to the letter. With or without
 /// its variation selector, an emoji would be two reactions.
 pub const QUICK: [&str; 3] = ["👍\u{fe0f}", "❤\u{fe0f}", "😂"];
+
+/// Light to dark: what makes an emoji of that tone, after its first character.
+const TONES: [char; 5] = [
+    '\u{1f3fb}',
+    '\u{1f3fc}',
+    '\u{1f3fd}',
+    '\u{1f3fe}',
+    '\u{1f3ff}',
+];
+const HAND: &str = "👋";
 
 const COLUMNS: usize = 9;
 const CELL: f32 = 36.;
@@ -45,6 +56,9 @@ enum Row {
 pub struct EmojiPicker {
     input: Entity<InputState>,
     recent: Vec<String>,
+    tone: u8,
+    /// The tones are there to choose from.
+    toning: bool,
     rows: Vec<Row>,
     scroll: UniformListScrollHandle,
     _typed: Subscription,
@@ -59,7 +73,7 @@ impl EmojiPicker {
         input.update(cx, |input, cx| input.focus(window, cx));
         let _typed = cx.subscribe(&input, |this, input, event, cx| match event {
             InputEvent::Change => {
-                this.rows = rows(&input.read(cx).value(), &this.recent);
+                this.rows = rows(&input.read(cx).value(), &this.recent, this.tone);
                 this.scroll.scroll_to_item(0, ScrollStrategy::Top);
                 cx.notify();
             }
@@ -74,13 +88,61 @@ impl EmojiPicker {
             }
             _ => {}
         });
+        let tone = cx.global::<Settings>().skin_tone;
         Self {
             input,
-            rows: rows("", &recent),
+            rows: rows("", &recent, tone),
+            tone,
+            toning: false,
             recent,
             scroll: UniformListScrollHandle::new(),
             _typed,
         }
+    }
+
+    fn set_tone(&mut self, tone: u8, cx: &mut Context<Self>) {
+        Settings::change(cx, |settings| settings.skin_tone = tone);
+        self.tone = tone;
+        self.toning = false;
+        self.rows = rows(&self.input.read(cx).value(), &self.recent, tone);
+        cx.notify();
+    }
+
+    fn tones(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        const NAMES: [&str; 6] = [
+            "Default",
+            "Light",
+            "Medium-light",
+            "Medium",
+            "Medium-dark",
+            "Dark",
+        ];
+        div()
+            .flex_none()
+            .mx_2()
+            .mb_1()
+            .flex()
+            .items_center()
+            .gap_1()
+            .children((0..=5u8).map(|tone| {
+                let swatch = div()
+                    .id(("tone", usize::from(tone)))
+                    .size(px(30.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .text_size(px(18.))
+                    .hover(|s| s.bg(color(theme::HOVER)))
+                    .tooltip(super::tip(NAMES[usize::from(tone)].into()))
+                    .child(toned(HAND, tone))
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_tone(tone, cx)));
+                match tone == self.tone {
+                    true => swatch.bg(tint(theme::PRIMARY, 0.25)),
+                    false => swatch,
+                }
+            }))
     }
 
     fn draw(
@@ -153,14 +215,42 @@ impl Render for EmojiPicker {
                 div()
                     .flex_none()
                     .m_2()
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(color(theme::BORDER))
-                    .bg(color(theme::BACKGROUND))
-                    .child(Input::new(&self.input)),
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(color(theme::BORDER))
+                            .bg(color(theme::BACKGROUND))
+                            .child(Input::new(&self.input)),
+                    )
+                    .child(
+                        div()
+                            .id("skin-tone")
+                            .flex_none()
+                            .size(px(34.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .text_size(px(18.))
+                            .hover(|s| s.bg(color(theme::HOVER)))
+                            .tooltip(super::tip("Skin tone".into()))
+                            .child(toned(HAND, self.tone))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toning = !this.toning;
+                                cx.notify();
+                            })),
+                    ),
             )
+            .children(self.toning.then(|| self.tones(cx)))
             .child(
                 div()
                     .relative()
@@ -200,7 +290,23 @@ fn fold(text: &str) -> String {
         .collect()
 }
 
-fn rows(query: &str, recent: &[String]) -> Vec<Row> {
+/// An emoji in a tone, to the letter of the web's; the same one, if it has no tones.
+fn toned(emoji: &str, tone: u8) -> SharedString {
+    let modifier = usize::from(tone)
+        .checked_sub(1)
+        .and_then(|at| TONES.get(at));
+    let mut rest = emoji.chars();
+    match (modifier, rest.next()) {
+        (Some(modifier), Some(first)) if TONED.split_whitespace().any(|it| it == emoji) => {
+            let rest = rest.as_str();
+            let rest = rest.strip_prefix('\u{fe0f}').unwrap_or(rest);
+            format!("{first}{modifier}{rest}").into()
+        }
+        _ => emoji.to_owned().into(),
+    }
+}
+
+fn rows(query: &str, recent: &[String], tone: u8) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut section = |title: &'static str, emoji: Vec<SharedString>| {
         if !emoji.is_empty() {
@@ -214,7 +320,7 @@ fn rows(query: &str, recent: &[String]) -> Vec<Row> {
         let recent = recent.iter().map(|emoji| emoji.clone().into()).collect();
         section("Recently used", recent);
         for group in groups() {
-            let emoji = group.1.map(|(emoji, _)| SharedString::new_static(emoji));
+            let emoji = group.1.map(|(emoji, _)| toned(emoji, tone));
             section(group.0, emoji.collect());
         }
     } else {
@@ -225,7 +331,7 @@ fn rows(query: &str, recent: &[String]) -> Vec<Row> {
             .filter(|(emoji, names)| {
                 words.iter().all(|word| names.contains(word)) && seen.insert(*emoji)
             })
-            .map(|(emoji, _)| SharedString::new_static(emoji));
+            .map(|(emoji, _)| toned(emoji, tone));
         section("Search results", found.collect());
     }
     rows
@@ -241,6 +347,13 @@ fn groups() -> impl Iterator<Item = (&'static str, impl Iterator<Item = Named>)>
         (title, emoji.lines().filter_map(|line| line.split_once(' ')))
     })
 }
+
+/// Those of the table with a variant for each tone, and only one per tone.
+const TONED: &str = "\
+👋 🤚 🖐️ ✋️ 🖖 👌 🤌 🤏 ✌️ 🤞 🫰 🤟 🤘 🤙 👈️ 👉️ 👆️ 👇️ ☝️ 👍️ 👎️ \
+✊️ 👊 🤛 🤜 👏 🙌 🫶 👐 🤲 🙏 ✍️ 💅 🤳 💪 👂️ 👃 👶 🧒 👦 👧 🧑 👨 👩 \
+🧓 👴 👵 🙅 🙆 💁 🙋 🙇 🤦 🤷 🧑‍🎓 🧑‍🏫 🧑‍🍳 🧑‍💻 🧑‍🎨 🧑‍🚀 👮 \
+🕵️ 👷 🎅 🦸 🚶 🏃 💃 🕺 🏊️ 🏋️ 🚴 🧘 🛌";
 
 /// From emojibase (MIT), like the web's: its exact strings, and their names and tags in
 /// English and Spanish.
@@ -822,7 +935,7 @@ mod tests {
     use super::*;
 
     fn found(query: &str) -> Vec<String> {
-        rows(query, &[])
+        rows(query, &[], 0)
             .into_iter()
             .filter_map(|row| match row {
                 Row::Emoji(emoji) => Some(emoji),
@@ -850,6 +963,23 @@ mod tests {
                     .flat_map(|(_, emoji)| emoji)
                     .any(|(emoji, _)| emoji == quick)
             );
+        }
+    }
+
+    #[test]
+    fn hands_and_people_take_a_tone() {
+        assert_eq!(toned("👋", 0), "👋");
+        assert_eq!(toned("👋", 1), "👋🏻");
+        // Its variation selector gives way to the tone.
+        assert_eq!(toned("👍\u{fe0f}", 5), "👍🏿");
+        assert_eq!(toned("🎉", 3), "🎉");
+        let all: HashSet<&str> = groups()
+            .flat_map(|(_, emoji)| emoji)
+            .map(|it| it.0)
+            .collect();
+        for emoji in TONED.split_whitespace() {
+            assert!(all.contains(emoji), "{emoji}");
+            assert!(toned(emoji, 5).encode_utf16().count() <= 16, "{emoji}");
         }
     }
 

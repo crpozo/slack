@@ -13,19 +13,29 @@ use gpui_base::input::{
 };
 use slack_core::credentials::is_credential;
 use slack_core::files::Source;
+use slack_core::links;
 use slack_core::mentions;
-use slack_core::model::{UserProfile, text_too_long};
+use slack_core::model::{Channel, Role, UserProfile, dm_members, text_too_long};
+use slack_core::paste::{is_formatted, to_markdown};
+use slack_core::writing::{
+    Command, SecretCommand, command_of, commands_for, looks_like_markdown, sales_path,
+    secret_command, vault_draft,
+};
 
 use super::conversation::Side;
 use super::emoji::{EmojiEvent, EmojiPicker};
-use super::message::size;
-use super::{icon_button, tip};
+use super::message::{markdown, size};
+use super::modal::muted;
+use super::{Cover, icon_button, tip};
 use crate::assets::{Icon, icon};
 use crate::chat::{Chat, ChatEvent, Outgoing, Upload, UploadState};
 use crate::platform::audio::Recorder;
+use crate::platform::clipboard;
 use crate::settings::Settings;
 use crate::theme::{self, color, tint};
 
+/// Half an address isn't asked for: only once the writing stops for this long.
+const LINK_PAUSE: Duration = Duration::from_millis(500);
 const MAX_FILES: usize = 10;
 /// A voice message sends itself at this length.
 const MAX_VOICE: Duration = Duration::from_secs(5 * 60);
@@ -33,6 +43,12 @@ const MAX_VOICE: Duration = Duration::from_secs(5 * 60);
 pub enum ComposerEvent {
     /// Something was sent: the end of the conversation should be on screen.
     Sent,
+    /// To put a meeting in the calendar of whoever is here.
+    Schedule,
+    /// To share a password of the Vault here.
+    Vault,
+    /// To an app, by the web's address.
+    Go(String),
 }
 
 struct Attached {
@@ -73,8 +89,20 @@ pub struct ComposerView {
     recording: Option<Recording>,
     picker: Option<(Entity<EmojiPicker>, Subscription)>,
     mentioning: Option<Mentioning>,
+    /// The `/commands` that fit what is written, and the one chosen.
+    commands: Vec<Command>,
+    command: usize,
+    /// It is Markdown: how it will look can be seen before.
+    formatted: bool,
+    previewing: bool,
     /// The `@` whose suggestions were closed with Esc.
     unwanted: Option<usize>,
+    /// The link being written, and whether the writing has paused: only then its page is asked
+    /// for, and shown.
+    link: Option<(String, bool)>,
+    /// The one whose page was closed.
+    unwanted_link: Option<String>,
+    _pause: Task<()>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -109,6 +137,8 @@ impl ComposerView {
                 match (event, side) {
                     (ChatEvent::Opened, Side::Channel)
                     | (ChatEvent::ThreadOpened, Side::Thread) => this.opened(window, cx),
+                    // The page of a link arrived.
+                    (ChatEvent::Extras, _) if this.link.is_some() => cx.notify(),
                     _ => {}
                 }
             }),
@@ -133,7 +163,14 @@ impl ComposerView {
             recording: None,
             picker: None,
             mentioning: None,
+            commands: Vec::new(),
+            command: 0,
+            formatted: false,
+            previewing: false,
             unwanted: None,
+            link: None,
+            unwanted_link: None,
+            _pause: Task::ready(()),
             _subscriptions,
         };
         this.opened(window, cx);
@@ -153,7 +190,13 @@ impl ComposerView {
                 Side::Channel => (
                     channel_id.clone(),
                     draft.unwrap_or_default().to_owned(),
-                    format!("Message {}", label.unwrap_or_default()),
+                    match channel_id.as_deref().and_then(|id| store.channel(id)) {
+                        Some(Channel {
+                            whatsapp: Some(them),
+                            ..
+                        }) => format!("Reply on WhatsApp to {}", them.called()),
+                        _ => format!("Message {}", label.unwrap_or_default()),
+                    },
                 ),
                 Side::Thread => (channel_id.clone(), String::new(), "Reply…".to_owned()),
             }
@@ -167,7 +210,15 @@ impl ComposerView {
             input.set_placeholder(placeholder, window, cx);
         });
         self.changed(cx);
-        self.focus(window, cx);
+        // Not from an app that covers the conversation, nor for a thread that closes.
+        let chat = self.chat.read(cx);
+        let seen = match self.side {
+            Side::Channel => true,
+            Side::Thread => chat.store.thread().is_some(),
+        };
+        if seen && chat.desk().is_none() {
+            self.focus(window, cx);
+        }
     }
 
     fn reset(&mut self) {
@@ -209,15 +260,58 @@ impl ComposerView {
         }
     }
 
-    fn step_mention(&mut self, down: bool, cx: &mut Context<Self>) -> bool {
-        let Some(mentioning) = &mut self.mentioning else {
-            return false;
+    fn step(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let (count, selected) = match &mut self.mentioning {
+            Some(mentioning) => (mentioning.people.len(), &mut mentioning.selected),
+            None => (self.commands.len(), &mut self.command),
         };
-        let count = mentioning.people.len();
+        if count == 0 {
+            return !down && self.edit_last(window, cx);
+        }
         let by = if down { 1 } else { count - 1 };
-        mentioning.selected = (mentioning.selected + by) % count;
+        *selected = (*selected + by) % count;
         cx.notify();
         true
+    }
+
+    /// ↑ with nothing written: the last thing one said, to change it.
+    fn edit_last(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let empty = self.input.read(cx).value().is_empty() && self.editing.is_none();
+        let store = &self.chat.read(cx).store;
+        let last = store
+            .my_last()
+            .filter(|_| empty && self.side == Side::Channel);
+        let Some(sk) = last.map(|message| message.sk.clone()) else {
+            return false;
+        };
+        self.edit(sk, window, cx);
+        true
+    }
+
+    /// Enter or Tab with a list open.
+    fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.mention(None, window, cx) || self.complete(self.command, window, cx)
+    }
+
+    /// Writes the command, for what goes after it.
+    fn complete(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(command) = self.commands.get(ix).copied() else {
+            return false;
+        };
+        let text = match command {
+            Command::Clear => String::new(),
+            command => format!("/{} ", command.name()),
+        };
+        self.write(text, window, cx);
+        self.focus(window, cx);
+        true
+    }
+
+    fn write(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.input
+            .update(cx, |input, cx| put(input, text, window, cx));
+        self.changed(cx);
+        cx.notify();
     }
 
     fn mention(&mut self, ix: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -240,8 +334,11 @@ impl ComposerView {
         true
     }
 
+    /// What opens over the box: people, or commands.
     fn suggestions(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let mentioning = self.mentioning.as_ref()?;
+        let Some(mentioning) = self.mentioning.as_ref() else {
+            return self.offered(cx);
+        };
         let rows = mentioning.people.iter().enumerate().map(|(ix, person)| {
             let row = div()
                 .id(("mention", ix))
@@ -276,25 +373,40 @@ impl ComposerView {
                 false => row.hover(|s| s.bg(color(theme::HOVER))),
             }
         });
-        Some(
-            deferred(
-                div()
-                    .absolute()
-                    .bottom_full()
-                    .left(px(16.))
-                    .w(px(380.))
-                    .p_1()
-                    .occlude()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(color(theme::BORDER))
-                    .bg(color(theme::RAISED))
-                    .shadow_lg()
-                    .children(rows),
-            )
-            .with_priority(1)
-            .into_any_element(),
-        )
+        Some(above(380.).children(rows).into_any_element())
+            .map(|list| deferred(list).with_priority(1).into_any_element())
+    }
+
+    fn offered(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let rows = self.commands.iter().enumerate().map(|(ix, command)| {
+            let row = div()
+                .id(("command", ix))
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .cursor_pointer()
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(format!("/{}", command.name())),
+                        )
+                        .child(muted(command.usage())),
+                )
+                .child(muted(command.about()).truncate().text_size(px(12.)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.complete(ix, window, cx);
+                }));
+            match ix == self.command {
+                true => row.bg(color(theme::HOVER)),
+                false => row.hover(|s| s.bg(color(theme::HOVER))),
+            }
+        });
+        let list = above(440.).children(rows);
+        (!self.commands.is_empty()).then(|| deferred(list).with_priority(1).into_any_element())
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -325,11 +437,19 @@ impl ComposerView {
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some(mentioning) = self.mentioning.take() {
             self.unwanted = Some(mentioning.start);
+        } else if !self.commands.is_empty() {
+            self.write(String::new(), window, cx);
         } else if self.picker.take().is_some() {
         } else if self.editing.take().is_some() {
-            self.input
-                .update(cx, |input, cx| input.set_value("", window, cx));
-        } else if self.reply_to.take().is_none() {
+            // Back to what was being written before.
+            let store = &self.chat.read(cx).store;
+            let draft = self.channel_id.as_deref().and_then(|id| store.draft(id));
+            let draft = draft.filter(|_| self.side == Side::Channel);
+            self.write(draft.unwrap_or_default().to_owned(), window, cx);
+        } else if self.reply_to.take().is_some() {
+        } else if self.secret {
+            self.secret = false;
+        } else {
             return false;
         }
         self.focus(window, cx);
@@ -341,11 +461,30 @@ impl ComposerView {
         self.look_for_mention(cx);
         let text = self.input.read(cx).value();
         let too_long = text_too_long(&text);
-        let looks_secret = self.editing.is_none() && is_credential(&text);
-        if (too_long, looks_secret) != (self.too_long, self.looks_secret) {
+        let new = self.editing.is_none();
+        let looks_secret = new && !text.starts_with('/') && is_credential(&text);
+        let commands = match new && !self.secret {
+            true => commands_for(&text),
+            false => Vec::new(),
+        };
+        // A password being given to the Vault is not for the preview either.
+        let given = matches!(command_of(&text), Some((Command::Secret, _)));
+        let formatted = !given && !looks_secret && !self.secret && looks_like_markdown(&text);
+        let plain = !given && !looks_secret && !self.secret;
+        self.look_for_link(plain.then(|| links::first_link(&text)).flatten(), cx);
+        if commands != self.commands {
+            self.commands = commands;
+            self.command = 0;
+            cx.notify();
+        }
+        if (too_long, looks_secret, formatted) != (self.too_long, self.looks_secret, self.formatted)
+            || (given || self.previewing)
+        {
             self.too_long = too_long;
             self.looks_secret = looks_secret;
             self.as_text &= looks_secret;
+            self.formatted = formatted;
+            self.previewing &= formatted;
             cx.notify();
         }
         if self.editing.is_some() {
@@ -358,7 +497,7 @@ impl ComposerView {
                 && chat.store.draft(channel_id).unwrap_or_default() != text.as_ref()
             {
                 // A password half written has no business on the disk.
-                let kept = match looks_secret {
+                let kept = match looks_secret || given {
                     true => String::new(),
                     false => text.to_string(),
                 };
@@ -370,20 +509,99 @@ impl ComposerView {
         });
     }
 
+    fn look_for_link(&mut self, link: Option<String>, cx: &mut Context<Self>) {
+        let link = link.filter(|link| link.starts_with("https://"));
+        if link.as_ref() == self.link.as_ref().map(|(link, _)| link) {
+            return;
+        }
+        if self.link.as_ref().is_some_and(|(_, shown)| *shown) {
+            cx.notify();
+        }
+        self.link = link.map(|link| (link, false));
+        self._pause = match self.link {
+            None => Task::ready(()),
+            Some(_) => cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(LINK_PAUSE).await;
+                let _ = this.update(cx, |this, cx| {
+                    let Some((link, settled)) = &mut this.link else {
+                        return;
+                    };
+                    *settled = true;
+                    let link = link.clone();
+                    this.chat.update(cx, |chat, cx| chat.load_preview(link, cx));
+                    cx.notify();
+                });
+            }),
+        };
+    }
+
+    /// What the link being written will show once it is sent.
+    fn link_note(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let (link, settled) = self.link.as_ref()?;
+        if !settled || self.secret || self.unwanted_link.as_ref() == Some(link) {
+            return None;
+        }
+        let page = self.chat.read(cx).preview(link);
+        let video = links::video_of(link).is_some();
+        let title = page.map(|page| page.title.clone());
+        let about = page.and_then(|page| page.description.clone());
+        let (title, about, site) = match (video, page) {
+            (true, _) => (
+                title.unwrap_or_else(|| "YouTube video".into()),
+                Some(about.unwrap_or_else(|| "Plays right here once it's sent".into())),
+                "YouTube".to_owned(),
+            ),
+            (false, Some(page)) => (page.title.clone(), about, page.site.clone()),
+            (false, None) => return None,
+        };
+        let closed = link.clone();
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .border_b_1()
+                .border_color(color(theme::BORDER))
+                .child(icon(if video { Icon::Play } else { Icon::Link }, 15.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .truncate()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(title),
+                        )
+                        .children(about.map(|text| muted(text).text_size(px(12.)).truncate()))
+                        .child(muted(site).text_size(px(12.)).truncate()),
+                )
+                .child(
+                    icon_button("hide-link", Icon::Close, 15.)
+                        .tooltip(tip("Hide the preview".into()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.unwanted_link = Some(closed.clone());
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.input.read(cx).value().to_string();
-        if text.trim() == "/secret" {
-            self.secret = true;
-            self.input
-                .update(cx, |input, cx| input.set_value("", window, cx));
-            return cx.notify();
-        }
         if let Some(sk) = self.editing.clone() {
             if !text.trim().is_empty() && !self.too_long {
                 self.chat.update(cx, |chat, cx| chat.edit(&sk, &text, cx));
                 self.cancel(window, cx);
             }
             return;
+        }
+        let command = command_of(&text).filter(|_| !self.secret);
+        if let Some((command, rest)) = command {
+            return self.obey(command, rest, window, cx);
         }
         if self.takes_secrets() && self.guards(cx).is_some() {
             return self.send(text, true, window, cx);
@@ -395,7 +613,62 @@ impl ComposerView {
         self.send(text, false, window, cx);
     }
 
+    fn obey(&mut self, command: Command, rest: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match command {
+            Command::Clear => self.write(String::new(), window, cx),
+            Command::Shrug => {
+                let text = format!("{} ¯\\_(ツ)_/¯", rest.trim());
+                self.send(text.trim().to_owned(), false, window, cx);
+            }
+            Command::Ventas => {
+                let path = sales_path(rest);
+                self.write(String::new(), window, cx);
+                cx.emit(ComposerEvent::Go(path));
+            }
+            Command::Secret => match secret_command(rest) {
+                SecretCommand::Mode => {
+                    self.secret = self.side == Side::Channel;
+                    self.write(String::new(), window, cx);
+                }
+                SecretCommand::Incomplete => self.say(
+                    "Type /secret, a title, then the password: /secret AWS-prod p4ssw0rd",
+                    cx,
+                ),
+                SecretCommand::Vault(_) if self.side == Side::Thread => {
+                    self.say("Share secrets in the channel, not in a thread", cx)
+                }
+                SecretCommand::Vault(draft) => {
+                    self.write(String::new(), window, cx);
+                    self.chat
+                        .update(cx, |chat, cx| chat.share_secret(draft, true, cx));
+                }
+            },
+        }
+    }
+
+    fn say(&self, text: &str, cx: &mut Context<Self>) {
+        let text = text.to_owned();
+        self.chat
+            .update(cx, |_, cx| cx.emit(ChatEvent::Toast(text)));
+    }
+
+    /// The team's: people from outside have neither the calendar nor the Vault.
+    fn for_the_team(&self, cx: &Context<Self>) -> bool {
+        let guest = self.chat.read(cx).store.me().role == Role::Guest;
+        self.side == Side::Channel && !guest
+    }
+
     fn send(&mut self, text: String, secret: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // A secret is gone in 24 hours: its password is kept in the Vault of who is here.
+        let kept = secret.then(|| {
+            let store = &self.chat.read(cx).store;
+            let id = self.channel_id.clone().filter(|id| store.has_vault(id))?;
+            let place = match dm_members(&id) {
+                Some(_) => "Shared in a direct message".to_owned(),
+                None => format!("Shared in #{}", store.label_of(&id)),
+            };
+            vault_draft(&text, &place)
+        });
         let message = Outgoing {
             text,
             uploads: self.files.iter().map(|f| f.upload.clone()).collect(),
@@ -405,6 +678,10 @@ impl ComposerView {
         };
         if !self.chat.update(cx, |chat, cx| chat.submit(message, cx)) {
             return;
+        }
+        if let Some(draft) = kept.flatten() {
+            self.chat
+                .update(cx, |chat, cx| chat.share_secret(draft, false, cx));
         }
         self.files.clear();
         self.reset();
@@ -457,7 +734,18 @@ impl ComposerView {
     }
 
     /// A picture or files on the clipboard are attached; text is the box's own business.
-    fn paste(&mut self, cx: &mut Context<Self>) -> bool {
+    fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // Formatted text keeps its bold and its lists, as the Markdown a message shows.
+        let formatted = (!self.secret).then(clipboard::html).flatten();
+        if let Some(html) = formatted.filter(|html| is_formatted(html)) {
+            let text = to_markdown(&html);
+            if !text.is_empty() {
+                self.input
+                    .update(cx, |input, cx| input.insert(text, window, cx));
+                self.changed(cx);
+                return true;
+            }
+        }
         let Some(item) = cx.read_from_clipboard() else {
             return false;
         };
@@ -686,6 +974,56 @@ impl ComposerView {
         )
     }
 
+    /// A README, a list or an AI's answer: it will look formatted, and how.
+    fn format_note(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if !self.formatted {
+            return None;
+        }
+        let shown = self.previewing.then(|| {
+            div()
+                .id("preview")
+                .max_h(px(260.))
+                .overflow_y_scroll()
+                .px_4()
+                .py_2()
+                .border_t_1()
+                .border_color(color(theme::BORDER))
+                .child(markdown("composer-preview", &self.input.read(cx).value()))
+        });
+        let label = match self.previewing {
+            true => "Hide preview",
+            false => "Preview",
+        };
+        Some(
+            div()
+                .border_b_1()
+                .border_color(color(theme::BORDER))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py_1()
+                        .text_size(px(12.))
+                        .text_color(color(theme::MUTED))
+                        .child(icon(Icon::Markdown, 14.))
+                        .child(div().flex_1().min_w_0().truncate().child(
+                            "Markdown detected: it will be sent formatted (headings, lists, \
+                                 tables…).",
+                        ))
+                        .child(
+                            link("see-it", label).on_click(cx.listener(|this, _, _, cx| {
+                                this.previewing = !this.previewing;
+                                cx.notify();
+                            })),
+                        ),
+                )
+                .children(shown)
+                .into_any_element(),
+        )
+    }
+
     fn chips(&self, cx: &Context<Self>) -> Option<AnyElement> {
         (!self.files.is_empty()).then(|| {
             div()
@@ -817,10 +1155,23 @@ impl ComposerView {
                 cx.notify();
             }))
         });
+        let team = self.for_the_team(cx).then(|| {
+            [
+                button(
+                    "vault",
+                    Icon::Key,
+                    "Compartir una credencial del Vault aquí",
+                )
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Vault))),
+                button("schedule", Icon::Calendar, "Schedule a meeting")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Schedule))),
+            ]
+        });
         div()
             .flex()
             .items_center()
             .children(secret)
+            .children(team.into_iter().flatten())
             .child(
                 button("attach", Icon::Paperclip, "Attach files")
                     .on_click(cx.listener(|this, _, window, cx| this.choose_files(window, cx))),
@@ -831,6 +1182,22 @@ impl ComposerView {
             )
             .into_any_element()
     }
+}
+
+/// A list over the box.
+fn above(width: f32) -> gpui::Div {
+    div()
+        .absolute()
+        .bottom_full()
+        .left(px(16.))
+        .w(px(width))
+        .p_1()
+        .occlude()
+        .rounded_lg()
+        .border_1()
+        .border_color(color(theme::BORDER))
+        .bg(color(theme::RAISED))
+        .shadow_lg()
 }
 
 fn link(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
@@ -861,8 +1228,8 @@ impl Render for ComposerView {
             .flex()
             .flex_col()
             .gap_1()
-            .capture_action(cx.listener(|this, _: &Paste, _, cx| {
-                if this.paste(cx) {
+            .capture_action(cx.listener(|this, _: &Paste, window, cx| {
+                if this.paste(window, cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -871,27 +1238,34 @@ impl Render for ComposerView {
                     cx.stop_propagation();
                 }
             }))
-            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
-                if this.step_mention(false, cx) {
+            .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
+                if this.step(false, window, cx) {
                     cx.stop_propagation();
                 }
             }))
-            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
-                if this.step_mention(true, cx) {
+            .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
+                if this.step(true, window, cx) {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &Enter, window, cx| {
-                if this.mention(None, window, cx) {
+                if this.choose(window, cx) {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
-                if this.mention(None, window, cx) {
+                if this.choose(window, cx) {
                     cx.stop_propagation();
                 }
             }))
             .children(self.suggestions(cx))
+            .child(Cover::while_drawn(
+                match self.side {
+                    Side::Channel => "composer",
+                    Side::Thread => "thread-composer",
+                },
+                self.picker.is_some() || self.mentioning.is_some() || !self.commands.is_empty(),
+            ))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.attach(
                     paths.paths().iter().cloned().map(Source::Path).collect(),
@@ -917,6 +1291,8 @@ impl Render for ComposerView {
                     .bg(tint(theme::RAISED, 0.6))
                     .children(self.banner(cx))
                     .children(self.secret_note(cx))
+                    .children(self.format_note(cx))
+                    .children(self.link_note(cx))
                     .children(self.chips(cx))
                     .child(
                         div()

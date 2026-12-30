@@ -13,6 +13,18 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 - **The native app does what was missing** (0.2.0): @mentions as you type, pins, files and links, the
   people of a channel, creating and editing channels, transcripts, link previews and cards. Boards,
   the calendar, the Vault and the other apps open in a window of the app, with no browser to go to.
+- **Videos, PDFs and settings inside the native app** (0.3.0): a video plays in its message, a PDF opens
+  over the conversation, and the settings are one window with the name, the volume, the microphone,
+  the camera with its preview, and the password.
+- **The native app is all of it** (0.4.0): boards and hours, the calendar, the Vault, AI Notes, AI News,
+  Music, Sales, AI Skills and the insights are written in it, and no longer pages of the web in a window.
+  It also tells of new tasks, invitations, vacations and music rooms, which were lost while it was open;
+  the bell keeps them. New in the chat: the /commands, formatted text pasted as Markdown, who reacted,
+  the board beside a project, its hours and its AI, and WhatsApp's 24 hours. Choosing a first password
+  and changing a forgotten one no longer need the browser. A voice message recorded in a browser shows
+  how long it is. A channel can be given a board there already is, and someone from outside invited by
+  email; channels are dragged into order; everything answers to the keyboard, and what is typed isn't
+  lost by clicking elsewhere.
 - **AI News reads Artificial Intelligence News** (artificialintelligence-news.com) too. The site
   has its RSS feeds turned off, so its posts are read from its public WordPress API instead. As the
   other outlets, it gets at most 3 places, without its business and politics stories.
