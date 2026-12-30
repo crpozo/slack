@@ -6,16 +6,19 @@ mod composer;
 mod conversation;
 mod details;
 mod emoji;
-mod frame;
-mod images;
+pub mod frame;
+pub mod images;
+pub mod kit;
 mod lightbox;
 mod login;
-mod message;
-mod modal;
+pub mod message;
+pub mod modal;
 mod palette;
+mod preferences;
 mod reader;
 mod sidebar;
-mod when;
+pub mod spot;
+pub mod when;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -33,6 +36,7 @@ use gpui::{
 };
 use gpui_base::Root;
 use slack_core::Background;
+use slack_core::apps::notes::Note;
 use slack_core::config::{self, AppConfig};
 use slack_core::model::Attachment;
 use slack_core::net::{Connection, Status, Update};
@@ -40,29 +44,39 @@ use slack_core::notify::Alert;
 use slack_core::session::{self, Session, TokenSource, cache, data_dir};
 use slack_core::store::Store;
 
+use crate::apps::assistant::Assistant;
+use crate::apps::calendar::ScheduleMeeting;
+use crate::apps::music::{Music, MusicEvent, MusicPage};
+use crate::apps::news::{News, NewsAudio, NewsEvent};
+use crate::apps::notes::{Asks, NotePanel, SendToBoard};
+use crate::apps::tasks::{BoardPane, TimeLog};
+use crate::apps::team::Team;
+use crate::apps::vault::ShareFromVault;
+use crate::apps::{AppEvent, Desk, Host, Sheet};
 use crate::assets::{Icon, icon};
 use crate::calls::{Calls, CallsEvent};
 use crate::chat::{Chat, ChatEvent};
+pub use crate::platform::placement::handle_of;
 use crate::platform::tray::Tray;
 use crate::platform::{Activation, TrayEvent, instance, notify, placement, sound};
 use crate::settings::Settings;
-use crate::theme::{self, Token, color};
+use crate::theme::{self, Token, color, tint};
 use crate::updates::{self, Ready, Updates};
 use crate::webapps::{WebApps, WebEvent};
 use attachments::{Kind, kind_of};
 use channel_form::{ChannelForm, Form, FormEvent};
-use conversation::{ConversationEvent, ConversationView, Side};
+use conversation::{ConversationEvent, ConversationView, Side, board_of};
 use details::{Details, DetailsEvent, Tab};
 use images::Images;
 use lightbox::{Lightbox, LightboxEvent};
 use login::{LoginEvent, LoginView};
 use palette::{Palette, PaletteEvent};
+use preferences::{Preferences, PreferencesEvent};
 use reader::{Reader, ReaderEvent};
 use sidebar::{SidebarEvent, SidebarView};
 
 pub const SITE: &str = config::SITE;
 const TOAST: Duration = Duration::from_secs(5);
-const THREAD_WIDTH: f32 = 400.;
 const NAME: &str = "MindfulTech Slack";
 /// What the rest of the desktop is written in. Ubuntu's comes with the package.
 #[cfg(windows)]
@@ -73,6 +87,15 @@ pub const FONT: &str = "Ubuntu Sans";
 pub const MONO: &str = "Consolas";
 #[cfg(target_os = "linux")]
 pub const MONO: &str = "Ubuntu Mono";
+/// Of the headlines. The web's comes from the internet.
+#[cfg(windows)]
+pub const SERIF: &str = "Georgia";
+#[cfg(target_os = "linux")]
+pub const SERIF: &str = "Noto Serif";
+/// What the conversation keeps, whatever goes beside it.
+const LEAST: f32 = 380.;
+/// The least of what goes beside it.
+const BESIDE: f32 = 320.;
 /// The tag of the notification of someone calling.
 const CALLING: &str = "calling";
 /// And of what the app says when it has no window.
@@ -85,6 +108,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-k", Search, None),
         KeyBinding::new("ctrl-b", ToggleSidebar, None),
     ]);
+    cx.set_global(Cover::default());
     palette::init(cx);
     lightbox::init(cx);
     emoji::init(cx);
@@ -100,6 +124,13 @@ pub fn open_link(url: &str, cx: &mut App) {
     }
 }
 
+/// Where the window opens the next time.
+fn keep_place(window: &Window) {
+    if let Ok(dir) = data_dir() {
+        placement::save(window, &dir.join("window.json"));
+    }
+}
+
 /// A window for `shell`: the first one, or another after that one was closed. `demo`: always
 /// in the same place.
 pub fn open_window(
@@ -110,10 +141,15 @@ pub fn open_window(
 ) -> Task<anyhow::Result<()>> {
     let place = data_dir().ok().filter(|_| !demo);
     let place = place.and_then(|dir| placement::restore(&dir.join("window.json")));
-    let centered = || WindowBounds::Windowed(Bounds::centered(None, size(px(1180.), px(780.)), cx));
-    let bounds = place.as_ref().and_then(|place| place.bounds());
+    let usual = Bounds::centered(None, size(px(1180.), px(780.)), cx);
+    // As it was left; the first time, maximized.
+    let bounds = match &place {
+        Some(place) => place.bounds().unwrap_or(WindowBounds::Windowed(usual)),
+        None if demo => WindowBounds::Windowed(usual),
+        None => WindowBounds::Maximized(usual),
+    };
     let options = WindowOptions {
-        window_bounds: Some(bounds.unwrap_or_else(centered)),
+        window_bounds: Some(bounds),
         titlebar: Some(TitlebarOptions {
             title: Some(SharedString::from(NAME)),
             ..Default::default()
@@ -141,9 +177,35 @@ pub fn open_window(
     cx.spawn(async move |_| opened.await.map(|_| ()))
 }
 
+struct Covering;
+
+impl Covering {
+    const NAME: &'static str = "drawn";
+
+    fn new(cx: &mut Context<Self>) -> Self {
+        cx.global_mut::<Cover>().0.push(Self::NAME);
+        cx.on_release(|_, cx| {
+            let open = &mut cx.global_mut::<Cover>().0;
+            if let Some(at) = open.iter().position(|it| *it == Self::NAME) {
+                open.remove(at);
+            }
+        })
+        .detach();
+        Self
+    }
+}
+
 struct Open {
     chat: Entity<Chat>,
     images: Entity<Images>,
+    /// The app that is open instead of the conversation.
+    desk: Option<Desk>,
+    /// The board beside a project's conversation.
+    board: Option<(Entity<BoardPane>, Subscription)>,
+    /// Once the music has been opened.
+    music: Option<(Entity<Music>, Subscription)>,
+    /// Once the news have been opened: what is read aloud goes on without their page.
+    news: Option<(Entity<NewsAudio>, Subscription)>,
     /// Absent without a server.
     calls: Option<Entity<Calls>>,
     web: Option<Entity<WebApps>>,
@@ -160,6 +222,26 @@ struct Views {
     _events: Vec<Subscription>,
 }
 
+impl Views {
+    fn set_player(&self, web: &Entity<WebApps>, cx: &mut Context<Shell>) {
+        for view in [&self.conversation, &self.thread] {
+            view.update(cx, |view, cx| view.set_player(web.clone(), cx));
+        }
+    }
+}
+
+impl Open {
+    /// `None` without a server.
+    fn host(&self, background: &Background, cx: &App) -> Option<Host> {
+        Some(Host {
+            chat: self.chat.clone(),
+            images: self.images.clone(),
+            api: self.chat.read(cx).api()?,
+            background: background.clone(),
+        })
+    }
+}
+
 enum Screen {
     /// Reading where the server is, for the first time on this computer.
     Starting,
@@ -169,12 +251,64 @@ enum Screen {
     Chat(Box<Open>),
 }
 
+/// See `Sheet::leaving`.
+type Leaving = Box<dyn Fn(&mut Window, &mut App) -> bool>;
+
 enum Overlay {
     Palette(Entity<Palette>, #[allow(dead_code)] Subscription),
     Picture(Entity<Lightbox>, #[allow(dead_code)] Subscription),
     Details(Entity<Details>, #[allow(dead_code)] Subscription),
     Form(Entity<ChannelForm>, #[allow(dead_code)] Subscription),
     Reader(Entity<Reader>, #[allow(dead_code)] Subscription),
+    Preferences(Entity<Preferences>, #[allow(dead_code)] Subscription),
+    /// Something of an app over the chat: scheduling a meeting, sharing from the Vault.
+    #[allow(dead_code)]
+    Sheet(gpui::AnyView, Subscription, Leaving),
+}
+
+/// Who has something open over the conversation. A window inside the app is over all that the
+/// app draws: a video steps aside meanwhile.
+#[derive(Default)]
+pub struct Cover(Vec<&'static str>);
+
+impl gpui::Global for Cover {}
+
+impl Cover {
+    pub fn any(cx: &App) -> bool {
+        !cx.global::<Self>().0.is_empty()
+    }
+
+    /// Covers for as long as it is drawn, whoever draws it.
+    pub fn as_drawn() -> impl IntoElement {
+        gpui::canvas(
+            |_, window, cx| {
+                // It goes when the element does.
+                let _ = window.use_keyed_state("covering", cx, |_, cx| Covering::new(cx));
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .size(px(0.))
+    }
+
+    /// Says it each time its view is drawn, which is when it changes.
+    pub fn while_drawn(who: &'static str, on: bool) -> impl IntoElement {
+        gpui::canvas(
+            |_, _, _| {},
+            move |_, (), _, cx| {
+                // Only a change wakes whoever listens.
+                if cx.global::<Self>().0.contains(&who) != on {
+                    let open = &mut cx.global_mut::<Self>().0;
+                    match on {
+                        true => open.push(who),
+                        false => open.retain(|it| *it != who),
+                    }
+                }
+            },
+        )
+        .absolute()
+        .size(px(0.))
+    }
 }
 
 pub struct Shell {
@@ -184,6 +318,8 @@ pub struct Shell {
     window: Option<AnyWindowHandle>,
     /// Another window is on its way.
     opening: Option<Task<()>>,
+    /// The app to open once there is a window.
+    goes: Option<String>,
     /// Of the window.
     _window: Vec<Subscription>,
     config: Option<AppConfig>,
@@ -192,6 +328,10 @@ pub struct Shell {
     overlay: Option<Overlay>,
     /// What it says, and the file it is about.
     toast: Option<(String, Option<PathBuf>, Task<()>)>,
+    /// The edge between the conversation and what is beside it is held.
+    resizing: bool,
+    /// The same, of the sidebar.
+    widening: bool,
     tray: Option<Tray>,
     updates: Updates,
     update: Option<Ready>,
@@ -217,7 +357,13 @@ impl Shell {
                 while let Some(event) = events.next().await {
                     let handled = this.update(cx, |this, cx| match event {
                         TrayEvent::Open(activation) => this.show(activation, cx),
-                        TrayEvent::Quit => this.quit(false, cx),
+                        TrayEvent::Quit => {
+                            if let Some(window) = this.window {
+                                // Where it is, before it goes.
+                                let _ = window.update(cx, |_, window, _| keep_place(window));
+                            }
+                            this.quit(false, cx);
+                        }
                     });
                     if handled.is_err() {
                         break;
@@ -232,23 +378,39 @@ impl Shell {
 
     /// Without a server behind it.
     pub fn offline(background: Background, cx: &mut Context<Self>) -> Self {
-        let _subscriptions = vec![cx.on_app_quit(|this, cx| {
-            if let Screen::Chat(open) = &this.screen {
-                open.chat.update(cx, |chat, _| chat.save_now());
-            }
-            std::future::ready(())
-        })];
+        let shell = cx.weak_entity();
+        let _subscriptions = vec![
+            // Before anyone else: what is open may have no field with the keyboard.
+            cx.intercept_keystrokes(move |event, window, cx| {
+                let key = &event.keystroke;
+                if key.key == "escape" && !key.modifiers.modified() {
+                    let closed = shell.update(cx, |this, cx| this.escape(window, cx));
+                    if closed.unwrap_or(false) {
+                        cx.stop_propagation();
+                    }
+                }
+            }),
+            cx.on_app_quit(|this, cx| {
+                if let Screen::Chat(open) = &this.screen {
+                    open.chat.update(cx, |chat, _| chat.save_now());
+                }
+                std::future::ready(())
+            }),
+        ];
         Self {
             background,
             online: false,
             window: None,
             opening: None,
+            goes: None,
             _window: Vec::new(),
             config: None,
             session: None,
             screen: Screen::Starting,
             overlay: None,
             toast: None,
+            resizing: false,
+            widening: false,
             tray: None,
             updates: Updates::default(),
             update: None,
@@ -308,14 +470,13 @@ impl Shell {
 
     /// Closing the window leaves the app in the tray, to go on notifying. `true`: it goes.
     fn closing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if let Ok(dir) = data_dir() {
-            placement::save(window, &dir.join("window.json"));
-        }
+        keep_place(window);
         if self.tray.is_none() || self.quitting {
             self.quit(false, cx);
             return true;
         }
-        self.overlay = None;
+        self.put_over(None, cx);
+        self.with_web(cx, |web, cx| web.stop(cx));
         if let Screen::Chat(open) = &self.screen {
             open.chat.update(cx, |chat, cx| chat.set_active(false, cx));
         }
@@ -337,6 +498,8 @@ impl Shell {
         match &mut self.screen {
             Screen::Chat(open) => {
                 open.views = None;
+                open.board = None;
+                self.goes = open.desk.take().map(|desk| desk.path);
                 open.images.update(cx, |images, cx| images.clear(cx));
             }
             Screen::Login(login) => *login = None,
@@ -479,18 +642,16 @@ impl Shell {
         {
             let (chat, background) = (open.chat.clone(), self.background.clone());
             let (site, data) = (config.site, dir.join("webview"));
-            let web = WebApps::new(
-                background.clone(),
-                session.clone(),
-                config.user_pool_client_id,
-                site.clone(),
-                data.clone(),
-            );
+            let web = WebApps::new(site.clone(), data.clone());
             let web = cx.new(|_| web);
             open._events.push(cx.subscribe(&web, |this, _, event, cx| {
-                let WebEvent::Toast(text) = event;
-                this.say(text.clone(), None, cx);
+                if let WebEvent::Toast(text) = event {
+                    this.say(text.clone(), None, cx);
+                }
             }));
+            if let Some(views) = &open.views {
+                views.set_player(&web, cx);
+            }
             open.web = Some(web);
             let calls = cx.new(|cx| Calls::new(chat, background, session, &site, data, cx));
             open._events.push(cx.subscribe(&calls, Self::on_calls));
@@ -503,6 +664,12 @@ impl Shell {
         self.in_window(cx, |this, window, cx| {
             this.show_chat(store, None, None, window, cx)
         });
+    }
+
+    /// The sign-in, of nowhere: it can't be used.
+    pub fn show_demo_login(&mut self, cx: &mut Context<Self>) {
+        self.config = Some(AppConfig::nowhere());
+        self.ask_to_sign_in(cx);
     }
 
     fn show_chat(
@@ -526,6 +693,10 @@ impl Shell {
         self.screen = Screen::Chat(Box::new(Open {
             chat,
             images,
+            desk: None,
+            board: None,
+            music: None,
+            news: None,
             calls: None,
             web: None,
             views: None,
@@ -549,21 +720,70 @@ impl Shell {
             cx.subscribe_in(&sidebar, window, |this, _, event, window, cx| match event {
                 SidebarEvent::Search => this.open_palette(window, cx),
                 SidebarEvent::Resized => cx.notify(),
-                SidebarEvent::Web(path) => this.with_web(cx, |web, cx| web.open(path, cx)),
+                SidebarEvent::App(path) => this.go(path, window, cx),
                 SidebarEvent::Form(form) => this.open_form(form.clone(), window, cx),
+                SidebarEvent::Preferences => this.open_preferences(window, cx),
             }),
         ];
         for view in [&conversation, &thread] {
             _events.push(
                 cx.subscribe_in(view, window, |this, _, event, window, cx| match event {
-                    ConversationEvent::View(file) => this.view(file, window, cx),
-                    ConversationEvent::YouTube(video) => {
-                        this.with_web(cx, |web, cx| web.play_youtube(video, cx))
+                    ConversationEvent::View { file, id } => {
+                        this.view(file, Some(id.clone()), window, cx)
                     }
-                    ConversationEvent::Web(path) => this.with_web(cx, |web, cx| web.open(path, cx)),
+                    ConversationEvent::YouTube { id, video } => {
+                        let (id, parent) = (id.clone(), handle_of(window));
+                        this.with_web(cx, |web, cx| {
+                            web.play(id, "YouTube", &video.embed(), true, parent, cx)
+                        })
+                    }
+                    ConversationEvent::Web(path) => this.go(path, window, cx),
                     ConversationEvent::Details(tab) => this.open_details(*tab, window, cx),
                     ConversationEvent::Edit(id) => {
                         this.open_form(Form::Edit(id.clone()), window, cx)
+                    }
+                    ConversationEvent::SetUp(id) => {
+                        this.open_form(Form::SetUp(id.clone()), window, cx)
+                    }
+                    ConversationEvent::Notes(message, asks) => {
+                        let Some(note) = Note::of(message) else {
+                            return;
+                        };
+                        match asks {
+                            Asks::Open => this.open_sheet(window, cx, |host, window, cx| {
+                                NotePanel::new(host, note, window, cx)
+                            }),
+                            Asks::Send => this.open_sheet(window, cx, |host, window, cx| {
+                                SendToBoard::new(host, note, None, window, cx)
+                            }),
+                            Asks::Go(path) => this.go(path, window, cx),
+                            Asks::Copy => {}
+                        }
+                    }
+                    ConversationEvent::Hours(id) => {
+                        let id = id.clone();
+                        this.open_sheet(window, cx, |host, window, cx| {
+                            TimeLog::new(host, id, window, cx)
+                        })
+                    }
+                    ConversationEvent::Board(id) => this.toggle_board(id, window, cx),
+                    ConversationEvent::Assistant(id) => {
+                        let id = id.clone();
+                        this.open_sheet(window, cx, |host, window, cx| {
+                            Assistant::new(host, id, window, cx)
+                        })
+                    }
+                    ConversationEvent::Vault(id) => {
+                        let id = id.clone();
+                        this.open_sheet(window, cx, |host, window, cx| {
+                            ShareFromVault::new(host, id, window, cx)
+                        })
+                    }
+                    ConversationEvent::Schedule(id) => {
+                        let id = id.clone();
+                        this.open_sheet(window, cx, |host, window, cx| {
+                            ScheduleMeeting::new(host, id, window, cx)
+                        })
                     }
                     ConversationEvent::Invite(id) => {
                         this.open_form(Form::Invite(id.clone()), window, cx)
@@ -580,7 +800,15 @@ impl Shell {
             thread,
             _events,
         });
+        if let (Some(views), Some(web)) = (&open.views, &open.web) {
+            views.set_player(web, cx);
+        }
         self.sync_calls(cx);
+        self.sync_board(window, cx);
+        // Where it was when the window was closed, or what was clicked meanwhile.
+        if let Some(path) = self.goes.take() {
+            self.go(&path, window, cx);
+        }
         cx.notify();
     }
 
@@ -588,10 +816,31 @@ impl Shell {
 
     fn on_chat(&mut self, _: Entity<Chat>, event: &ChatEvent, cx: &mut Context<Self>) {
         match event {
-            ChatEvent::Status | ChatEvent::ThreadOpened => cx.notify(),
-            ChatEvent::Opened => self.sync_calls(cx),
+            ChatEvent::Status => cx.notify(),
+            ChatEvent::ThreadOpened | ChatEvent::Sidebar => {
+                self.in_window(cx, |this, window, cx| this.sync_board(window, cx))
+            }
+            ChatEvent::Opened => {
+                self.sync_calls(cx);
+                self.in_window(cx, |this, window, cx| this.sync_board(window, cx));
+            }
             ChatEvent::Unread(count) => self.set_unread(*count),
             ChatEvent::Alert(alert) => self.alert(alert, cx),
+            ChatEvent::Chosen => self.leave_desk(cx),
+            ChatEvent::App(kind, event) => {
+                if let Screen::Chat(open) = &self.screen
+                    && let Some(desk) = &open.desk
+                {
+                    desk.heard(kind, event, cx);
+                }
+            }
+            ChatEvent::Back => {
+                if let Screen::Chat(open) = &self.screen
+                    && let Some(desk) = &open.desk
+                {
+                    desk.reconnected(cx);
+                }
+            }
             ChatEvent::Seen(channel_id) => {
                 if let Some(at) = self.notified.iter().position(|id| id == channel_id) {
                     self.notified.remove(at);
@@ -613,10 +862,14 @@ impl Shell {
             }
             ChatEvent::SignOut => {
                 self.with_calls(cx, Calls::close);
-                self.with_web(cx, |web, _| web.close());
                 if let Screen::Chat(open) = &self.screen {
+                    // The others see them go.
+                    if let Some((music, _)) = &open.music {
+                        music.update(cx, |music, cx| music.leave(cx));
+                    }
                     open.chat.update(cx, |chat, _| chat.close());
                 }
+                self.with_web(cx, |web, cx| web.close(cx));
                 if let Some(session) = self.session.take() {
                     // On the thread that writes the local copy, so after any write under way.
                     drop(self.background.run(async move { session.sign_out() }));
@@ -624,6 +877,301 @@ impl Shell {
                 self.ask_to_sign_in(cx);
             }
             _ => {}
+        }
+    }
+
+    // --- The apps ------------------------------------------------------------------------
+
+    /// The same as [`Shell::go`], also with no window: then, when there is one.
+    fn goes_to(&mut self, path: String, cx: &mut Context<Self>) {
+        match self.window {
+            Some(_) => self.in_window(cx, move |this, window, cx| this.go(&path, window, cx)),
+            None => self.goes = Some(path),
+        }
+    }
+
+    /// To an address of the web's: a conversation, or an app in its place.
+    fn go(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.put_over(None, cx);
+        let Screen::Chat(open) = &mut self.screen else {
+            return;
+        };
+        let place = path.strip_prefix("/app/").unwrap_or_default();
+        if open.chat.read(cx).store.channel(place).is_some() {
+            return open.chat.update(cx, |chat, cx| chat.open(place, cx));
+        }
+        if let Some(desk) = open.desk.as_mut().filter(|desk| desk.has(path)) {
+            desk.go(path, window, cx);
+        } else {
+            let Some(host) = open.host(&self.background, cx) else {
+                return;
+            };
+            let shell = cx.weak_entity();
+            let told = move |event: &AppEvent, window: &mut Window, cx: &mut App| {
+                let _ = shell.update(cx, |this, cx| this.on_app(event, window, cx));
+            };
+            let desk = if path.starts_with("/app/music") {
+                let music = self.music(host, cx);
+                let page = cx.new(|cx| MusicPage::new(music, window, cx));
+                Some(Desk::new(path, page, window, cx, told))
+            } else if path.starts_with("/app/news") {
+                let audio = self.news(host, cx);
+                let page = cx.new(|cx| News::new(audio, window, cx));
+                Some(Desk::new(path, page, window, cx, told))
+            } else {
+                Desk::open(path, host, window, cx, told)
+            };
+            let Some(desk) = desk else {
+                // An address of the web's that this app doesn't know.
+                return open_link(&format!("{SITE}{path}"), cx);
+            };
+            if let Screen::Chat(open) = &mut self.screen {
+                desk.ask(window, cx);
+                open.desk = Some(desk);
+            }
+        }
+        let Screen::Chat(open) = &self.screen else {
+            return;
+        };
+        let path = Some(path.to_owned());
+        open.chat.update(cx, |chat, cx| {
+            chat.close_thread(cx);
+            chat.set_desk(path, cx);
+        });
+        // A video of the conversation doesn't go on where nobody sees it.
+        self.with_web(cx, |web, cx| web.stop(cx));
+        cx.notify();
+    }
+
+    /// The music rooms, which go on when their page is left.
+    fn music(&mut self, host: Host, cx: &mut Context<Self>) -> Entity<Music> {
+        let Screen::Chat(open) = &mut self.screen else {
+            return cx.new(|cx| Music::new(host, None, cx));
+        };
+        if let Some((music, _)) = &open.music {
+            return music.clone();
+        }
+        let web = open.web.clone();
+        let music = cx.new(|cx| Music::new(host, web, cx));
+        let events = cx.subscribe(&music, |this, _, event, cx| match event {
+            MusicEvent::Open => this.goes_to("/app/music".into(), cx),
+            MusicEvent::Toast(text) => this.say(text.clone(), None, cx),
+        });
+        open.music = Some((music.clone(), events));
+        music
+    }
+
+    /// The news of the session, and their voice, which goes on when their page is left.
+    fn news(&mut self, host: Host, cx: &mut Context<Self>) -> Entity<NewsAudio> {
+        let Screen::Chat(open) = &mut self.screen else {
+            return cx.new(|cx| NewsAudio::new(host, cx));
+        };
+        if let Some((news, _)) = &open.news {
+            return news.clone();
+        }
+        let news = cx.new(|cx| NewsAudio::new(host, cx));
+        let events = cx.subscribe(&news, |this, _, event, cx| match event {
+            NewsEvent::Open => this.goes_to("/app/news".into(), cx),
+            NewsEvent::Analyzing(on) => {
+                if let Screen::Chat(open) = &this.screen
+                    && let Some(views) = &open.views
+                {
+                    let sidebar = views.sidebar.clone();
+                    sidebar.update(cx, |view, cx| view.set_analyzing(*on, cx));
+                }
+            }
+        });
+        open.news = Some((news.clone(), events));
+        news
+    }
+
+    /// The board of the open project, if it shows here: a thread takes its place.
+    fn sync_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Screen::Chat(open) = &self.screen else {
+            return;
+        };
+        let store = &open.chat.read(cx).store;
+        let wanted = store
+            .active()
+            .and_then(|id| store.channel(id))
+            .filter(|channel| {
+                let boards = &cx.global::<Settings>().boards_open;
+                store.thread().is_none() && boards.contains(&channel.channel_id)
+            })
+            .and_then(|channel| {
+                let board = board_of(channel, store)?;
+                Some((channel.channel_id.clone(), board.to_owned()))
+            });
+        let here = open.board.as_ref().map(|(pane, _)| {
+            let pane = pane.read(cx);
+            (pane.channel_id.clone(), pane.board_id.clone())
+        });
+        cx.notify();
+        if here == wanted {
+            return;
+        }
+        let host = open.host(&self.background, cx);
+        let board = wanted.zip(host).map(|((channel_id, board_id), host)| {
+            let pane = cx.new(|cx| BoardPane::new(host, channel_id, board_id, window, cx));
+            let events =
+                cx.subscribe_in(&pane, window, |this, pane, event, window, cx| match event {
+                    AppEvent::Close => {
+                        let id = pane.read(cx).channel_id.clone();
+                        this.toggle_board(&id, window, cx)
+                    }
+                    event => this.on_app(event, window, cx),
+                });
+            (pane, events)
+        });
+        if let Screen::Chat(open) = &mut self.screen {
+            open.board = board;
+        }
+    }
+
+    fn toggle_board(&mut self, channel_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        Settings::change(cx, |s| {
+            let open = &mut s.boards_open;
+            match open.iter().position(|id| id == channel_id) {
+                Some(at) => drop(open.remove(at)),
+                None => open.push(channel_id.to_owned()),
+            }
+        });
+        if let Screen::Chat(open) = &self.screen
+            && let Some(views) = &open.views
+        {
+            let conversation = views.conversation.clone();
+            conversation.update(cx, |_, cx| cx.notify());
+        }
+        self.sync_board(window, cx);
+    }
+
+    /// The edge of the sidebar, to drag it; twice in a row, as it came.
+    fn sidebar_edge(&self, cx: &Context<Self>) -> Option<gpui::Div> {
+        if cx.global::<Settings>().rail {
+            return None;
+        }
+        let held = self.widening.then(|| {
+            let shell = cx.weak_entity();
+            kit::follow_pointer(move |to, done, window, cx| {
+                let width = f32::from(to.x - frame::page(window).left());
+                let width = width.clamp(sidebar::LEAST, sidebar::MOST);
+                let _ = shell.update(cx, |this, cx| {
+                    cx.global_mut::<Settings>().sidebar_width = width;
+                    if done {
+                        this.widening = false;
+                        Settings::keep(cx);
+                    }
+                    cx.notify();
+                });
+            })
+        });
+        let edge = edge("sidebar-edge").right(px(-3.)).on_mouse_down(
+            gpui::MouseButton::Left,
+            cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                this.widening = event.click_count == 1;
+                if event.click_count == 2 {
+                    let usual = Settings::default().sidebar_width;
+                    Settings::change(cx, |settings| settings.sidebar_width = usual);
+                }
+                cx.notify();
+            }),
+        );
+        Some(div().absolute().inset_0().child(edge).children(held))
+    }
+
+    /// What is beside the conversation, its width dragged by its edge.
+    fn beside(&self, view: AnyElement, thread: bool, cx: &Context<Self>) -> gpui::Div {
+        let settings = cx.global::<Settings>();
+        let width = match thread {
+            true => settings.thread_width,
+            false => settings.board_width,
+        };
+        let held = self.resizing.then(|| {
+            let shell = cx.weak_entity();
+            kit::follow_pointer(move |to, done, window, cx| {
+                let page = frame::page(window);
+                let left = sidebar_width(cx.global::<Settings>());
+                let most = (f32::from(page.size.width) - left - LEAST).max(BESIDE);
+                let width = f32::from(page.right() - to.x).clamp(BESIDE, most);
+                let _ = shell.update(cx, |this, cx| {
+                    let settings = cx.global_mut::<Settings>();
+                    match thread {
+                        true => settings.thread_width = width,
+                        false => settings.board_width = width,
+                    }
+                    if done {
+                        this.resizing = false;
+                        Settings::keep(cx);
+                    }
+                    cx.notify();
+                });
+            })
+        });
+        let edge = edge("edge").left(px(-3.)).on_mouse_down(
+            gpui::MouseButton::Left,
+            cx.listener(|this, _, _, cx| {
+                this.resizing = true;
+                cx.notify();
+            }),
+        );
+        div()
+            .relative()
+            .w(px(width))
+            // A smaller window: the conversation doesn't disappear.
+            .max_w(gpui::relative(0.65))
+            .h_full()
+            .flex_none()
+            .border_l_1()
+            .border_color(color(theme::BORDER))
+            .child(view)
+            .child(edge)
+            .children(held)
+    }
+
+    /// Something of an app over whatever is there.
+    fn open_sheet<V: Sheet>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        make: impl FnOnce(Host, &mut Window, &mut Context<V>) -> V,
+    ) {
+        let Screen::Chat(open) = &self.screen else {
+            return;
+        };
+        let Some(host) = open.host(&self.background, cx) else {
+            return;
+        };
+        let view = cx.new(|cx| make(host, window, cx));
+        let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
+            this.on_app(event, window, cx)
+        });
+        let sheet = view.downgrade();
+        let leaving: Leaving = Box::new(move |window, cx| {
+            sheet
+                .update(cx, |sheet, cx| sheet.leaving(window, cx))
+                .unwrap_or(false)
+        });
+        self.put_over(Some(Overlay::Sheet(view.into(), events, leaving)), cx);
+    }
+
+    /// Back to the conversation; all of the app is freed.
+    fn leave_desk(&mut self, cx: &mut Context<Self>) {
+        let waiting = self.goes.take().is_some();
+        let Screen::Chat(open) = &mut self.screen else {
+            return;
+        };
+        if open.desk.take().is_some() || waiting {
+            open.chat.update(cx, |chat, cx| chat.set_desk(None, cx));
+            cx.notify();
+        }
+    }
+
+    fn on_app(&mut self, event: &AppEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            AppEvent::Toast(text) => self.say(text.clone(), None, cx),
+            AppEvent::Go(path) => self.go(path, window, cx),
+            AppEvent::View(file) => self.view(file, None, window, cx),
+            AppEvent::Close => self.close_overlay(window, cx),
         }
     }
 
@@ -646,7 +1194,7 @@ impl Shell {
         }
         let settings = cx.global::<Settings>().clone();
         if settings.sounds {
-            sound::message();
+            sound::message(settings.volume);
         }
         let Screen::Chat(open) = &self.screen else {
             return;
@@ -654,16 +1202,20 @@ impl Shell {
         if !settings.notifications || open.chat.read(cx).is_active() {
             return;
         }
-        // One per conversation: the newest message takes the place of the one before.
+        // One per conversation, or per app: the newest takes the place of the one before.
+        let tag = match alert.path.is_empty() {
+            true => &alert.channel_id,
+            false => &alert.path,
+        };
         let notification = SystemNotification {
-            tag: alert.channel_id.clone().into(),
+            tag: tag.clone().into(),
             title: alert.title.clone().into(),
             body: alert.body.clone().into(),
             actions: Vec::new(),
         };
         notify::show(notification, cx);
-        if !self.notified.contains(&alert.channel_id) {
-            self.notified.push(alert.channel_id.clone());
+        if !self.notified.contains(tag) {
+            self.notified.push(tag.clone());
         }
     }
 
@@ -678,6 +1230,7 @@ impl Shell {
             (CALLING, Some("accept")) => return self.with_calls(cx, Calls::accept),
             (CALLING, Some("decline")) => return self.with_calls(cx, Calls::decline),
             (CALLING | NOTICE, _) => {}
+            (path, _) if path.starts_with('/') => self.goes_to(path.to_owned(), cx),
             (channel_id, _) => {
                 self.overlay = None;
                 if let Screen::Chat(open) = &self.screen {
@@ -715,15 +1268,29 @@ impl Shell {
         }
     }
 
-    /// Shows a file of a message: here, in a window of its own, or outside.
-    fn view(&mut self, file: &Attachment, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows a file of a message: here, in a window of its own, or outside. `id`: a video can
+    /// play in its message.
+    fn view(
+        &mut self,
+        file: &Attachment,
+        id: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Screen::Chat(open) = &self.screen else {
             return;
         };
         match kind_of(file) {
             Kind::Picture => self.open_picture(file, window, cx),
-            Kind::Video | Kind::Pdf => self.play(file, cx),
-            kind @ (Kind::Markdown | Kind::Text) => self.open_reader(file, kind, window, cx),
+            // There is nowhere inside for the browser's reader.
+            Kind::Pdf if handle_of(window).is_none() => self.read_outside(file, cx),
+            Kind::Video => {
+                let parent = id.as_ref().and_then(|_| handle_of(window));
+                self.play(file, id.unwrap_or_default(), parent, cx)
+            }
+            kind @ (Kind::Pdf | Kind::Markdown | Kind::Text) => {
+                self.open_reader(file, kind, window, cx)
+            }
             Kind::Audio | Kind::Other => open.chat.update(cx, |chat, cx| chat.open_file(file, cx)),
         }
     }
@@ -741,7 +1308,8 @@ impl Shell {
         let chat = open.chat.clone();
         let address = chat.read(cx).address(file, None);
         let (name, background) = (file.name.clone(), self.background.clone());
-        let reader = cx.new(|cx| Reader::new(name, kind, address, background, cx));
+        let (web, parent) = (open.web.clone(), handle_of(window));
+        let reader = cx.new(|cx| Reader::new(name, kind, address, background, web, parent, cx));
         let file = file.clone();
         let events = cx.subscribe_in(
             &reader,
@@ -751,28 +1319,72 @@ impl Shell {
                 ReaderEvent::Save => chat.update(cx, |chat, cx| chat.save_file(&file, cx)),
             },
         );
-        self.overlay = Some(Overlay::Reader(reader, events));
-        cx.notify();
+        self.put_over(Some(Overlay::Reader(reader, events)), cx);
     }
 
-    /// A video or a PDF of a message, in a window.
-    fn play(&mut self, file: &Attachment, cx: &mut Context<Self>) {
+    /// A PDF of a message, in a window of its own.
+    fn read_outside(&mut self, file: &Attachment, cx: &mut Context<Self>) {
         let Screen::Chat(open) = &self.screen else {
             return;
         };
-        let pdf = kind_of(file) == Kind::Pdf;
         let (address, name) = (open.chat.read(cx).address(file, None), file.name.clone());
         cx.spawn(async move |this, cx| {
             let address = address.await;
             let _ = this.update(cx, |this, cx| match address {
-                Ok(url) => this.with_web(cx, |web, cx| match pdf {
-                    true => web.read(&name, &url, cx),
-                    false => web.play(&name, &url, cx),
-                }),
+                Ok(url) => this.with_web(cx, |web, cx| web.read(&name, &url, None, cx)),
                 Err(err) => this.say(err, None, cx),
             });
         })
         .detach();
+    }
+
+    /// A video of a message: inside `parent`, or in a window of its own.
+    fn play(
+        &mut self,
+        file: &Attachment,
+        id: String,
+        parent: Option<isize>,
+        cx: &mut Context<Self>,
+    ) {
+        let Screen::Chat(open) = &self.screen else {
+            return;
+        };
+        let (address, name) = (open.chat.read(cx).address(file, None), file.name.clone());
+        cx.spawn(async move |this, cx| {
+            let address = address.await;
+            let _ = this.update(cx, |this, cx| match address {
+                Ok(url) => {
+                    this.with_web(cx, |web, cx| web.play(id, &name, &url, false, parent, cx))
+                }
+                Err(err) => this.say(err, None, cx),
+            });
+        })
+        .detach();
+    }
+
+    fn open_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Screen::Chat(open) = &self.screen else {
+            return;
+        };
+        let (chat, web) = (open.chat.clone(), open.web.clone());
+        let (background, session) = (self.background.clone(), self.session.clone());
+        let view = cx.new(|cx| Preferences::new(chat, background, session, web, window, cx));
+        let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
+            this.close_overlay(window, cx);
+            if matches!(event, PreferencesEvent::Team) {
+                this.open_sheet(window, cx, Team::new);
+            }
+        });
+        self.put_over(Some(Overlay::Preferences(view, events)), cx);
+    }
+
+    /// What is over the window, and the windows inside of what was there.
+    fn put_over(&mut self, overlay: Option<Overlay>, cx: &mut Context<Self>) {
+        if self.overlay.is_some() && overlay.is_none() {
+            self.with_web(cx, |web, _| web.close_inner());
+        }
+        self.overlay = overlay;
+        cx.notify();
     }
 
     fn open_details(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
@@ -786,7 +1398,7 @@ impl Shell {
         let details = cx.new(|cx| Details::new(chat, images, channel_id, tab, cx));
         let events = cx.subscribe_in(&details, window, |this, _, event, window, cx| match event {
             DetailsEvent::Close => this.close_overlay(window, cx),
-            DetailsEvent::View(file) => this.view(file, window, cx),
+            DetailsEvent::View(file) => this.view(file, None, window, cx),
             DetailsEvent::Edit(id) => this.open_form(Form::Edit(id.clone()), window, cx),
             DetailsEvent::Invite(id) => this.open_form(Form::Invite(id.clone()), window, cx),
             DetailsEvent::Jump {
@@ -859,7 +1471,7 @@ impl Shell {
             }
             CallsEvent::Rings { title, body } if !quiet => {
                 if settings.sounds {
-                    sound::ring();
+                    sound::ring(settings.volume);
                 }
                 if !front && settings.notifications {
                     let notification = SystemNotification {
@@ -1027,8 +1639,54 @@ impl Shell {
         cx.notify();
     }
 
+    /// Closes what is open over the rest. False: nothing was, or it has its own keys.
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if kit::close_list(cx) {
+            return true;
+        }
+        match &self.overlay {
+            Some(Overlay::Sheet(_, _, leaving)) => {
+                if !leaving(window, cx) {
+                    self.close_overlay(window, cx);
+                }
+                return true;
+            }
+            Some(Overlay::Palette(..) | Overlay::Picture(..)) => return false,
+            Some(Overlay::Preferences(view, _)) => {
+                if !view.update(cx, |view, cx| view.dismiss(cx)) {
+                    self.close_overlay(window, cx);
+                }
+                return true;
+            }
+            Some(_) => {
+                self.close_overlay(window, cx);
+                return true;
+            }
+            None => {}
+        }
+        let Screen::Chat(open) = &self.screen else {
+            return false;
+        };
+        let Some(shown) = &open.views else {
+            return false;
+        };
+        let views = [shown.thread.clone(), shown.conversation.clone()];
+        shown.sidebar.update(cx, |view, cx| view.dismiss(cx))
+            || open
+                .desk
+                .as_ref()
+                .is_some_and(|desk| desk.dismiss(window, cx))
+            || open
+                .board
+                .as_ref()
+                .is_some_and(|(pane, _)| pane.update(cx, |pane, cx| pane.dismiss(cx)))
+            || views
+                .iter()
+                .any(|view| view.update(cx, |view, cx| view.dismiss(cx)))
+    }
+
     fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.overlay = None;
+        self.put_over(None, cx);
         if let Screen::Chat(open) = &self.screen
             && let Some(views) = &open.views
         {
@@ -1082,7 +1740,10 @@ impl Shell {
                     .cursor_pointer()
                     .text_color(color(theme::STRONG))
                     .child("Restart now")
-                    .on_click(cx.listener(|this, _, _, cx| this.quit(true, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        keep_place(window);
+                        this.quit(true, cx);
+                    })),
             )
         });
         let in_call = open.calls.as_ref().and_then(|calls| {
@@ -1105,27 +1766,25 @@ impl Shell {
         });
         // Cached: each side is drawn again only when it says so.
         let side = |view: gpui::AnyView| view.cached(fill());
-        let thread = chat.store.thread().is_some().then(|| {
-            div()
-                .w(px(THREAD_WIDTH))
-                .h_full()
-                .flex_none()
-                .border_l_1()
-                .border_color(color(theme::BORDER))
-                .child(side(views.thread.clone().into()))
-        });
+        let thread = chat.store.thread().is_some();
+        let board = open.board.as_ref().filter(|_| open.desk.is_none());
+        let beside = match (thread, board) {
+            (true, _) => Some(side(views.thread.clone().into())),
+            (false, Some((pane, _))) => Some(side(pane.clone().into())),
+            _ => None,
+        };
+        let beside = beside.map(|view| self.beside(view.into_any_element(), thread, cx));
         div()
             .size_full()
             .flex()
             .child(
                 div()
-                    .w(px(match cx.global::<Settings>().rail {
-                        true => sidebar::RAIL,
-                        false => sidebar::WIDTH,
-                    }))
+                    .relative()
+                    .w(px(sidebar_width(cx.global::<Settings>())))
                     .h_full()
                     .flex_none()
-                    .child(side(views.sidebar.clone().into())),
+                    .child(side(views.sidebar.clone().into()))
+                    .children(self.sidebar_edge(cx)),
             )
             .child(
                 div()
@@ -1137,14 +1796,12 @@ impl Shell {
                     .children(update)
                     .children(in_call)
                     .children(banner.map(|text| bar(text.into_any_element())))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .child(side(views.conversation.clone().into())),
-                    ),
+                    .child(div().flex_1().min_h_0().child(side(match &open.desk {
+                        Some(desk) => desk.view.clone(),
+                        None => views.conversation.clone().into(),
+                    }))),
             )
-            .children(thread)
+            .children(beside)
             .into_any_element()
     }
 }
@@ -1167,12 +1824,26 @@ impl Render for Shell {
                 None => div().into_any_element(),
             },
         };
+        let player = match &self.screen {
+            Screen::Chat(open) => open.music.as_ref().map(|(music, _)| music.clone()),
+            _ => None,
+        };
+        // What is read aloud, anywhere but on the news themselves.
+        let pill = match &self.screen {
+            Screen::Chat(open) if !open.desk.as_ref().is_some_and(|it| it.has("/app/news")) => {
+                open.news.as_ref().map(|(news, _)| news.clone())
+            }
+            _ => None,
+        };
+        let ringing = self.ringing(cx);
         let overlay = self.overlay.as_ref().map(|overlay| match overlay {
             Overlay::Palette(view, _) => view.clone().into_any_element(),
             Overlay::Picture(view, _) => view.clone().into_any_element(),
             Overlay::Details(view, _) => view.clone().into_any_element(),
             Overlay::Form(view, _) => view.clone().into_any_element(),
             Overlay::Reader(view, _) => view.clone().into_any_element(),
+            Overlay::Preferences(view, _) => view.clone().into_any_element(),
+            Overlay::Sheet(view, ..) => view.clone().into_any_element(),
         });
         let shell = cx.weak_entity();
         let page = div()
@@ -1191,8 +1862,16 @@ impl Render for Shell {
                     sidebar.update(cx, |view, cx| view.toggle_rail(cx));
                 }
             }))
+            // A click on the app after one inside a video: the keyboard comes back with it.
+            .capture_any_mouse_down(|_, window, _| placement::focus(window))
             .child(content)
-            .children(self.ringing(cx))
+            .children(player)
+            .children(pill)
+            .child(Cover::while_drawn(
+                "shell",
+                self.overlay.is_some() || ringing.is_some(),
+            ))
+            .children(ringing)
             .children(overlay.map(|view| {
                 deferred(div().absolute().inset_0().occlude().child(view)).with_priority(3)
             }))
@@ -1246,6 +1925,25 @@ impl Render for Shell {
             cx,
         ))
     }
+}
+
+fn sidebar_width(settings: &Settings) -> f32 {
+    match settings.rail {
+        true => sidebar::RAIL,
+        false => settings.sidebar_width.clamp(sidebar::LEAST, sidebar::MOST),
+    }
+}
+
+/// Between two sides, to make one wider.
+fn edge(id: &'static str) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .absolute()
+        .top_0()
+        .w(px(7.))
+        .h_full()
+        .cursor_col_resize()
+        .hover(|s| s.bg(tint(theme::PRIMARY, 0.4)))
 }
 
 /// A quiet square button with only an icon.
@@ -1313,8 +2011,7 @@ pub fn tip(text: SharedString) -> impl Fn(&mut Window, &mut App) -> gpui::AnyVie
 }
 
 pub fn button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
+    kit::reachable(div().id(id))
         .px_4()
         .py_2()
         .rounded_md()

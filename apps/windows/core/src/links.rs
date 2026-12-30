@@ -129,6 +129,10 @@ pub fn videos_in(text: &str) -> Vec<Video> {
     videos
 }
 
+pub fn first_link(text: &str) -> Option<String> {
+    links(text).into_iter().next()
+}
+
 /// The link a message shows its page of: its first one, unless it is a video.
 pub fn preview_link(text: &str) -> Option<String> {
     let mut links = links(text).into_iter();

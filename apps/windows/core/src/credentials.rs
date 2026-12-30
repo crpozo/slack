@@ -116,24 +116,30 @@ fn regex(pattern: &str) -> Regex {
     Regex::new(pattern).expect("a fixed pattern")
 }
 
-/// Whether `text` likely holds a credential, and should go out as a secret.
-pub fn is_credential(text: &str) -> bool {
+/// Whether all of `text` is a key: one random-looking string, or a private key.
+pub fn is_token(text: &str) -> bool {
     let text = text.trim();
     // A private key is a secret whatever its shape; a public key never is.
     if PRIVATE_KEY.is_match(text) {
         return true;
     }
+    if text.is_empty() || SSH_PUBLIC_KEY.is_match(text) || text.contains(char::is_whitespace) {
+        return false;
+    }
+    let bare = strip(text);
+    let jwt = text.len() <= MAX_JWT_LENGTH && JWT.is_match(bare);
+    jwt || is_high_entropy(bare) || is_high_entropy(text)
+}
+
+/// Whether `text` likely holds a credential, and should go out as a secret.
+pub fn is_credential(text: &str) -> bool {
+    let text = text.trim();
+    if is_token(text) {
+        return true;
+    }
     // A password is one line: several are notes, code, a list.
     if text.is_empty() || SSH_PUBLIC_KEY.is_match(text) || text.contains(['\r', '\n']) {
         return false;
-    }
-    // The whole message is one random-looking string.
-    if !text.contains(char::is_whitespace) {
-        let bare = strip(text);
-        let jwt = text.len() <= MAX_JWT_LENGTH && JWT.is_match(bare);
-        if jwt || is_high_entropy(bare) || is_high_entropy(text) {
-            return true;
-        }
     }
     (MIN_LENGTH..=MAX_LENGTH).contains(&length(text))
         && (URL_LOGIN.is_match(text)

@@ -12,7 +12,7 @@ use slack_core::model::Attachment;
 use super::images::{Images, Picture};
 use crate::theme::{self, color};
 
-actions!(lightbox, [Previous, Next, Close]);
+actions!(lightbox, [Previous, Next, Close, ZoomIn, ZoomOut, Fit]);
 
 const CONTEXT: &str = "Lightbox";
 const BAR: f32 = 48.;
@@ -29,6 +29,10 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("left", Previous, Some(CONTEXT)),
         KeyBinding::new("right", Next, Some(CONTEXT)),
         KeyBinding::new("escape", Close, Some(CONTEXT)),
+        KeyBinding::new("+", ZoomIn, Some(CONTEXT)),
+        KeyBinding::new("=", ZoomIn, Some(CONTEXT)),
+        KeyBinding::new("-", ZoomOut, Some(CONTEXT)),
+        KeyBinding::new("0", Fit, Some(CONTEXT)),
     ]);
 }
 
@@ -54,6 +58,8 @@ pub struct Lightbox {
     pan: (f32, f32),
     /// As last drawn, in logical pixels: the room, and the picture at 1x in it.
     room: (f32, f32),
+    /// Where the app begins in its window.
+    corner: Point<Pixels>,
     fitted: (f32, f32),
     drag: Option<Drag>,
     _subscriptions: [Subscription; 2],
@@ -91,6 +97,7 @@ impl Lightbox {
             zoom: 1.,
             pan: (0., 0.),
             room: (1., 1.),
+            corner: Point::default(),
             fitted: (0., 0.),
             drag: None,
             _subscriptions,
@@ -115,6 +122,15 @@ impl Lightbox {
         self.go(self.index.checked_add(1), cx);
     }
 
+    /// From the middle, a few of the wheel's steps at once.
+    fn zoom_by(&mut self, steps: f32, cx: &mut Context<Self>) {
+        let zoom = (self.zoom * ZOOM_STEP.powf(steps)).clamp(1., MAX_ZOOM);
+        let grown = zoom / self.zoom;
+        self.zoom = zoom;
+        self.pan_to((self.pan.0 * grown, self.pan.1 * grown));
+        cx.notify();
+    }
+
     /// Never past the picture's edge, nor off the middle when it fits.
     fn pan_to(&mut self, pan: (f32, f32)) {
         let limit = |pan: f32, side: f32, room: f32| {
@@ -130,8 +146,8 @@ impl Lightbox {
     /// Where a point of the window is, from the middle of the picture's room.
     fn from_middle(&self, at: Point<Pixels>) -> (f32, f32) {
         (
-            f32::from(at.x) - self.room.0 / 2.,
-            f32::from(at.y) - BAR - self.room.1 / 2.,
+            f32::from(at.x - self.corner.x) - self.room.0 / 2.,
+            f32::from(at.y - self.corner.y) - BAR - self.room.1 / 2.,
         )
     }
 
@@ -235,6 +251,13 @@ impl Lightbox {
                 }),
             )
             .child(
+                button("zoom-out", "−")
+                    .on_click(cx.listener(|this, _, _, cx| this.zoom_by(-3., cx))),
+            )
+            .child(
+                button("zoom-in", "+").on_click(cx.listener(|this, _, _, cx| this.zoom_by(3., cx))),
+            )
+            .child(
                 button("save", "Save").on_click(cx.listener(move |_, _, _, cx| {
                     cx.emit(LightboxEvent::Save(saved.clone()));
                 })),
@@ -260,12 +283,17 @@ impl Render for Lightbox {
             .key_context(CONTEXT)
             .on_action(cx.listener(|this, _: &Previous, _, cx| this.previous(cx)))
             .on_action(cx.listener(|this, _: &Next, _, cx| this.next(cx)))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_by(3., cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_by(-3., cx)))
+            .on_action(cx.listener(|this, _: &Fit, _, cx| this.zoom_by(f32::MIN, cx)))
             .on_action(cx.listener(|_, _: &Close, _, cx| cx.emit(LightboxEvent::Close)));
         let Some(file) = self.files.get(self.index).cloned() else {
             return screen;
         };
 
-        let window_size = window.viewport_size();
+        let page = super::frame::page(window);
+        self.corner = page.origin;
+        let window_size = page.size;
         self.room = (
             f32::from(window_size.width).max(1.),
             (f32::from(window_size.height) - BAR).max(1.),

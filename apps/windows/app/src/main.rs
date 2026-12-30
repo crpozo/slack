@@ -2,6 +2,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod apps;
 mod assets;
 mod calls;
 mod chat;
@@ -24,7 +25,8 @@ use slack_core::Background;
 fn main() -> anyhow::Result<()> {
     logger::install();
     updates::startup();
-    let demo = std::env::args().any(|arg| arg == "--demo");
+    let demo = std::env::args().any(|arg| arg.starts_with("--demo"));
+    let demo_login = std::env::args().any(|arg| arg == "--demo-login");
     // Opened twice: the first one comes to the front and this one ends.
     let only = match demo {
         true => None,
@@ -77,7 +79,10 @@ fn main() -> anyhow::Result<()> {
                 cx.update(|cx| match opened {
                     Ok(()) => {
                         if demo {
-                            shell.update(cx, |shell, cx| shell.show_demo(demo::store(), cx));
+                            shell.update(cx, |shell, cx| match demo_login {
+                                true => shell.show_demo_login(cx),
+                                false => shell.show_demo(demo::store(), cx),
+                            });
                         }
                         cx.activate(true);
                     }

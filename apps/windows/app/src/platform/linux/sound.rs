@@ -1,6 +1,7 @@
 //! Notification sounds, played from this process's own memory. PipeWire takes them as
 //! PulseAudio's.
 
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use libpulse_binding::sample::{Format, Spec};
@@ -15,20 +16,22 @@ static MESSAGE: &[u8] = include_bytes!("../../../../../web/src/assets/sounds/not
 static RINGS: AtomicU32 = AtomicU32::new(0);
 
 /// A new message. Returns at once. Silent while a call rings.
-pub fn message() {
+pub fn message(volume: f32) {
     if RINGS.load(Ordering::Relaxed).is_multiple_of(2) {
-        on_a_thread(|| {
+        on_a_thread(move || {
             let Some((spec, samples)) = pcm(MESSAGE) else {
                 return Ok(());
             };
             let stream = open(&spec)?;
-            stream.write(samples).and_then(|()| stream.drain())
+            stream
+                .write(&quieter(samples, volume))
+                .and_then(|()| stream.drain())
         });
     }
 }
 
 /// A call comes in: rings until [`stop_ringing`].
-pub fn ring() {
+pub fn ring(volume: f32) {
     let before = RINGS.load(Ordering::Relaxed);
     if !before.is_multiple_of(2) {
         return;
@@ -41,7 +44,8 @@ pub fn ring() {
             channels: 1,
             rate: ring::RATE,
         };
-        let samples = ring::samples();
+        let loud = ring::samples();
+        let samples = quieter(&loud, volume);
         let stream = open(&spec)?;
         // In small pieces, each as long as it sounds: it stops soon after it is told to.
         for piece in samples.chunks(ring::RATE as usize / 5).cycle() {
@@ -99,6 +103,18 @@ fn open(spec: &Spec) -> Result<Simple, libpulse_binding::error::PAErr> {
     )
 }
 
+/// The same sound, this loud: samples of 16 bits, which both are.
+fn quieter(samples: &[u8], volume: f32) -> Cow<'_, [u8]> {
+    if volume >= 1. {
+        return samples.into();
+    }
+    let quiet = |sample: &[u8; 2]| {
+        let level = f32::from(i16::from_le_bytes(*sample));
+        ((level * volume.max(0.)) as i16).to_le_bytes()
+    };
+    samples.as_chunks().0.iter().flat_map(quiet).collect()
+}
+
 /// The samples of a WAV and how to play them: the only one there is, of 16 bits.
 fn pcm(wav: &[u8]) -> Option<(Spec, &[u8])> {
     let mut rest = wav.get(12..)?;
@@ -134,5 +150,19 @@ mod tests {
         assert!(spec.is_valid());
         let seconds = samples.len() / spec.frame_size() / spec.rate as usize;
         assert!(!samples.is_empty() && seconds < 5);
+    }
+
+    #[test]
+    fn a_sound_gets_quieter() {
+        let loud: Vec<u8> = [1000_i16, -32768, 0]
+            .iter()
+            .flat_map(|s| s.to_le_bytes())
+            .collect();
+        let half: Vec<u8> = [500_i16, -16384, 0]
+            .iter()
+            .flat_map(|s| s.to_le_bytes())
+            .collect();
+        assert_eq!(quieter(&loud, 0.5), half);
+        assert_eq!(quieter(&loud, 1.), loud);
     }
 }

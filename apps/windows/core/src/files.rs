@@ -453,6 +453,20 @@ pub async fn save(url: &str, name: &str) -> Result<PathBuf, String> {
     written.map(|()| path)
 }
 
+/// What is already here, to the Downloads folder, as [`save`] does.
+pub fn keep(name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    let folder = downloads().ok_or("Windows doesn't say where the Downloads folder is.")?;
+    let (path, mut file) = create(&folder, &safe_name(name)).map_err(|_| SAVE_FAILED)?;
+    mark_as_downloaded(&path);
+    let written = file.write_all(bytes);
+    drop(file);
+    if written.is_err() {
+        // Half a file would look like a good one.
+        let _ = std::fs::remove_file(&path);
+    }
+    written.map(|()| path).map_err(|_| SAVE_FAILED.into())
+}
+
 async fn get(url: &str) -> Result<Response, String> {
     let client = CLIENT.as_ref().ok_or(DOWNLOAD_FAILED)?;
     let response = timeout(STALLED, client.get(url).send())
@@ -562,7 +576,7 @@ fn is_reserved(stem: &str) -> bool {
 }
 
 #[cfg(windows)]
-fn downloads() -> Option<PathBuf> {
+pub fn downloads() -> Option<PathBuf> {
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStringExt as _;
     use std::ptr::null_mut;
@@ -585,7 +599,7 @@ fn downloads() -> Option<PathBuf> {
 
 /// Where `user-dirs.dirs` says, which has it in the person's language, or `~/Downloads`.
 #[cfg(not(windows))]
-fn downloads() -> Option<PathBuf> {
+pub fn downloads() -> Option<PathBuf> {
     let home = std::env::home_dir()?;
     let config = match std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from) {
         Some(dir) if dir.is_absolute() => dir,

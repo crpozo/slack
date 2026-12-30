@@ -1,5 +1,6 @@
 //! The windows with a page of the web in WebView2: a call, one of the web's apps, or a video.
-//! Each exists only while it is used. It has a thread of its own, asleep in `GetMessage`;
+//! Some go inside the app's own window, over a hole left in what it draws ([`Place`]): a
+//! child window is always over it. Each exists only while it is used. It has a thread of its own, asleep in `GetMessage`;
 //! closing the window ends the thread, and the browser's processes with the last one.
 
 use std::cell::{Cell, RefCell};
@@ -22,7 +23,8 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2Environment10, ICoreWebView2EnvironmentOptions, ICoreWebView2Settings6,
 };
 use webview2_com::{
-    AddScriptToExecuteOnDocumentCreatedCompletedHandler, ContentLoadingEventHandler,
+    AddScriptToExecuteOnDocumentCreatedCompletedHandler,
+    ContainsFullScreenElementChangedEventHandler, ContentLoadingEventHandler,
     CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, NavigationStartingEventHandler,
     NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
@@ -33,8 +35,8 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
-    BLACK_BRUSH, GetMonitorInfoW, GetStockObject, HBRUSH, HMONITOR, MONITOR_DEFAULTTONEAREST,
-    MONITORINFO, MonitorFromWindow, UpdateWindow,
+    BLACK_BRUSH, CreateRectRgn, GetMonitorInfoW, GetStockObject, HBRUSH, HMONITOR,
+    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, SetWindowRgn, UpdateWindow,
 };
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -44,16 +46,21 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
-    GetForegroundWindow, GetMessageW, GetWindowPlacement, HICON, HWND_NOTOPMOST, HWND_TOPMOST,
-    IDC_ARROW, IMAGE_ICON, IsIconic, IsWindowVisible, IsZoomed, LR_DEFAULTSIZE, LR_SHARED,
-    LoadCursorW, LoadImageW, MINMAXINFO, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
-    SIZE_MINIMIZED, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWMINIMIZED, SW_SHOWNORMAL, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPlacement, SetWindowPos,
-    ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOWPLACEMENT, WM_APP, WM_CLOSE, WM_DESTROY,
-    WM_DPICHANGED, WM_GETMINMAXINFO, WM_MOVE, WM_SETFOCUS, WM_SIZE, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWL_STYLE, GetClientRect,
+    GetForegroundWindow, GetMessageW, GetWindowLongPtrW, GetWindowPlacement, HICON, HWND_NOTOPMOST,
+    HWND_TOP, HWND_TOPMOST, IDC_ARROW, IMAGE_ICON, IsIconic, IsWindowVisible, IsZoomed,
+    LR_DEFAULTSIZE, LR_SHARED, LoadCursorW, LoadImageW, MINMAXINFO, MSG, PostMessageW,
+    PostQuitMessage, RegisterClassW, SIZE_MINIMIZED, SW_HIDE, SW_RESTORE, SW_SHOW,
+    SW_SHOWMINIMIZED, SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetParent, SetWindowLongPtrW,
+    SetWindowPlacement, SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE,
+    WINDOWPLACEMENT, WM_APP, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_GETMINMAXINFO, WM_MOVE,
+    WM_SETFOCUS, WM_SIZE, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+    WS_EX_NOPARENTNOTIFY, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
 use windows::core::{BOOL, Error, HSTRING, Interface as _, PCWSTR, PWSTR, Result, w};
+
+use super::Place;
 
 /// Those of the app in apps/desktop (tauri.conf.json): with them, VP9 runs on the graphics
 /// card.
@@ -89,6 +96,8 @@ pub struct Page {
     pub private: bool,
     /// Another origin whose pages may be framed in this one.
     pub frames: Option<String>,
+    /// Inside this window, and nowhere until [`CallWindow::place`] says where.
+    pub parent: Option<isize>,
 }
 
 pub enum CallEvent {
@@ -107,6 +116,7 @@ enum Command {
     Small(bool),
     Focus,
     Hide,
+    Place(Option<Place>),
     Close,
 }
 
@@ -128,13 +138,13 @@ impl CallWindow {
             .context("it isn't an address")?
             .to_owned();
         let title = HSTRING::from(&page.title);
-        let size = page.size;
+        let (size, parent) = (page.size, page.parent);
         let (commands, received) = channel();
         let (ready, created) = channel();
         std::thread::Builder::new()
             .name("call".into())
             .spawn(move || {
-                run(&title, size, &data, &ready, |window| Call {
+                run(&title, size, parent, &data, &ready, |window| Call {
                     window,
                     page,
                     origin,
@@ -145,6 +155,8 @@ impl CallWindow {
                     listening: Cell::new(false),
                     waiting: RefCell::new(Vec::new()),
                     normal: Cell::new(None),
+                    place: Cell::new(None),
+                    full: Cell::new(None),
                 });
             })?;
         let window = created.recv().context("the call's thread ended")??;
@@ -169,6 +181,11 @@ impl CallWindow {
     /// The page goes on: it may still be sending the notes of the call.
     pub fn hide(&self) {
         self.send(Command::Hide);
+    }
+
+    /// `None`: nowhere for now. What it plays goes on; what it shows, it knows it doesn't.
+    pub fn place(&self, place: Option<Place>) {
+        self.send(Command::Place(place));
     }
 
     fn send(&self, command: Command) {
@@ -211,6 +228,10 @@ struct Call {
     waiting: RefCell<Vec<HSTRING>>,
     /// Where the window was before it was made small.
     normal: Cell<Option<WINDOWPLACEMENT>>,
+    /// The last place it was given inside its parent.
+    place: Cell<Option<Place>>,
+    /// It fills the screen: its style and where it was before.
+    full: Cell<Option<(isize, WINDOWPLACEMENT)>>,
 }
 
 #[derive(Clone)]
@@ -222,6 +243,7 @@ struct Browser {
 fn run(
     title: &HSTRING,
     size: (i32, i32),
+    parent: Option<isize>,
     data: &Path,
     ready: &Sender<anyhow::Result<isize>>,
     call: impl FnOnce(HWND) -> Call,
@@ -229,14 +251,16 @@ fn run(
     unsafe {
         let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let events = match create_window(title, size) {
+        let events = match create_window(title, size, parent) {
             Ok(window) => {
                 let call = Rc::new(call(window));
                 CALL.set(Some(call.clone()));
                 let _ = ready.send(Ok(window.0 as isize));
-                let _ = ShowWindow(window, SW_SHOWNORMAL);
-                let _ = UpdateWindow(window);
-                let _ = SetForegroundWindow(window);
+                if parent.is_none() {
+                    let _ = ShowWindow(window, SW_SHOWNORMAL);
+                    let _ = UpdateWindow(window);
+                    let _ = SetForegroundWindow(window);
+                }
                 if let Err(err) = create_browser(data) {
                     call.fail(&err);
                 }
@@ -367,6 +391,12 @@ impl Call {
                     Command::Hide => {
                         let _ = ShowWindow(self.window, SW_HIDE);
                     }
+                    Command::Place(place) => {
+                        self.place.set(place);
+                        if self.full.get().is_none() {
+                            self.settle();
+                        }
+                    }
                     Command::Close => {
                         let _ = DestroyWindow(self.window);
                         return;
@@ -375,6 +405,75 @@ impl Call {
             }
         }
         self.obeying.set(false);
+    }
+
+    /// Goes to its place inside the parent.
+    fn settle(&self) {
+        let window = self.window;
+        unsafe {
+            let Some(Place { at, size, seen }) = self.place.get() else {
+                let _ = ShowWindow(window, SW_HIDE);
+                if let Some(browser) = self.browser() {
+                    let _ = browser.controller.SetIsVisible(false);
+                }
+                return;
+            };
+            // Windows keeps the region, and frees it.
+            let whole = seen == (0, 0, size.0, size.1);
+            let region = match whole {
+                true => None,
+                false => Some(CreateRectRgn(seen.0, seen.1, seen.2, seen.3)),
+            };
+            let _ = SetWindowRgn(window, region, true);
+            let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+            let top = Some(HWND_TOP);
+            let _ = SetWindowPos(window, top, at.0, at.1, size.0, size.1, flags);
+            if let Some(browser) = self.browser() {
+                let _ = browser.controller.SetIsVisible(true);
+            }
+        }
+    }
+
+    /// The page fills the screen with something of it, or no longer.
+    fn fill(&self, on: bool) {
+        let window = self.window;
+        unsafe {
+            if on == self.full.get().is_some() {
+                return;
+            }
+            let parent = self.page.parent.map(|parent| HWND(parent as _));
+            if let Some((style, was)) = self.full.take() {
+                SetWindowLongPtrW(window, GWL_STYLE, style);
+                let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED;
+                if parent.is_some() {
+                    let _ = SetParent(window, parent);
+                    let _ = SetWindowPos(window, None, 0, 0, 0, 0, flags);
+                    self.settle();
+                } else {
+                    let _ = SetWindowPos(window, None, 0, 0, 0, 0, flags);
+                    let _ = SetWindowPlacement(window, &was);
+                }
+                return;
+            }
+            let mut was = WINDOWPLACEMENT {
+                length: size_of::<WINDOWPLACEMENT>() as u32,
+                ..Default::default()
+            };
+            let _ = GetWindowPlacement(window, &mut was);
+            let screen = screen(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST));
+            self.full
+                .set(Some((GetWindowLongPtrW(window, GWL_STYLE), was)));
+            let _ = SetWindowRgn(window, None, false);
+            if parent.is_some() {
+                let _ = SetParent(window, None);
+            }
+            SetWindowLongPtrW(window, GWL_STYLE, (WS_POPUP | WS_VISIBLE).0 as isize);
+            let (width, height) = (screen.right - screen.left, screen.bottom - screen.top);
+            let flags = SWP_FRAMECHANGED | SWP_SHOWWINDOW;
+            let top = Some(HWND_TOP);
+            let _ = SetWindowPos(window, top, screen.left, screen.top, width, height, flags);
+            let _ = SetForegroundWindow(window);
+        }
     }
 
     fn post(&self, message: HSTRING) {
@@ -438,7 +537,11 @@ impl Call {
             let mut area = RECT::default();
             GetClientRect(self.window, &mut area)?;
             controller.SetBounds(area)?;
-            controller.SetIsVisible(!IsIconic(self.window).as_bool())?;
+            let seen = match self.page.parent {
+                Some(_) => self.place.get().is_some(),
+                None => !IsIconic(self.window).as_bool(),
+            };
+            controller.SetIsVisible(seen)?;
             self.browser.replace(Some(Browser {
                 controller: controller.clone(),
                 page: page.clone(),
@@ -460,8 +563,10 @@ impl Call {
                     page.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(script), &placed)?;
                 }
             }
-            // It fails if the window isn't in front.
-            let _ = controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+            // Inside the app, the person goes on writing. It fails if the window isn't in front.
+            if self.page.parent.is_none() {
+                let _ = controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+            }
         }
         Ok(())
     }
@@ -652,6 +757,14 @@ fn listen(page: &ICoreWebView2) -> Result<()> {
         }));
         page.add_PermissionRequested(&asking, &mut token)?;
 
+        let filling = ContainsFullScreenElementChangedEventHandler::create(Box::new(|page, _| {
+            if let (Some(call), Some(page)) = (current(), page) {
+                call.fill(flag(|it| page.ContainsFullScreenElement(it))?);
+            }
+            Ok(())
+        }));
+        page.add_ContainsFullScreenElementChanged(&filling, &mut token)?;
+
         let speaking = WebMessageReceivedEventHandler::create(Box::new(|_, args| {
             if let (Some(call), Some(args)) = (current(), args) {
                 let source = text(|it| args.Source(it))?;
@@ -718,7 +831,7 @@ fn open_in_browser(url: String) {
 // --- The window ------------------------------------------------------------------
 
 /// Not shown yet, in the middle of the screen where the person is.
-fn create_window(title: &HSTRING, size: (i32, i32)) -> Result<HWND> {
+fn create_window(title: &HSTRING, size: (i32, i32), parent: Option<isize>) -> Result<HWND> {
     unsafe {
         let module = GetModuleHandleW(None)?;
         // Resource 1 of the executable (app.rc).
@@ -735,6 +848,24 @@ fn create_window(title: &HSTRING, size: (i32, i32)) -> Result<HWND> {
             lpszClassName: CLASS,
             ..Default::default()
         });
+
+        if let Some(parent) = parent {
+            // The parent's thread waits for this one: nothing may ask it anything meanwhile.
+            return CreateWindowExW(
+                WS_EX_NOPARENTNOTIFY,
+                CLASS,
+                title,
+                WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
+                0,
+                0,
+                1,
+                1,
+                Some(HWND(parent as _)),
+                None,
+                Some(module.into()),
+                None,
+            );
+        }
 
         let monitor = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONEAREST);
         let area = work_area(monitor);
@@ -770,20 +901,30 @@ fn create_window(title: &HSTRING, size: (i32, i32)) -> Result<HWND> {
 
 /// The screen without the taskbar.
 fn work_area(monitor: HMONITOR) -> RECT {
+    monitor_info(monitor).rcWork
+}
+
+/// The whole of it.
+fn screen(monitor: HMONITOR) -> RECT {
+    monitor_info(monitor).rcMonitor
+}
+
+fn monitor_info(monitor: HMONITOR) -> MONITORINFO {
+    let any = RECT {
+        left: 0,
+        top: 0,
+        right: 1280,
+        bottom: 720,
+    };
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
+        rcMonitor: any,
+        rcWork: any,
         ..Default::default()
     };
-    if unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
-        info.rcWork
-    } else {
-        RECT {
-            left: 0,
-            top: 0,
-            right: 1280,
-            bottom: 720,
-        }
-    }
+    // It fails if the screen has just been unplugged, and leaves what there was.
+    let _ = unsafe { GetMonitorInfoW(monitor, &mut info) };
+    info
 }
 
 fn scaled((width, height): (i32, i32), dpi: u32) -> (i32, i32) {

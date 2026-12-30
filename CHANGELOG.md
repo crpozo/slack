@@ -13,13 +13,28 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 - **The native app does what was missing** (0.2.0): @mentions as you type, pins, files and links, the
   people of a channel, creating and editing channels, transcripts, link previews and cards. Boards,
   the calendar, the Vault and the other apps open in a window of the app, with no browser to go to.
+- **Videos, PDFs and settings inside the native app** (0.3.0): a video plays in its message, a PDF opens
+  over the conversation, and the settings are one window with the name, the volume, the microphone,
+  the camera with its preview, and the password.
+- **The native app is all of it** (0.4.0): boards and hours, the calendar, the Vault, AI Notes, AI News,
+  Music, Sales, AI Skills and the insights are written in it, and no longer pages of the web in a window.
+  It also tells of new tasks, invitations, vacations and music rooms, which were lost while it was open;
+  the bell keeps them. New in the chat: the /commands, formatted text pasted as Markdown, who reacted,
+  the board beside a project, its hours and its AI, and WhatsApp's 24 hours. Choosing a first password
+  and changing a forgotten one no longer need the browser. A voice message recorded in a browser shows
+  how long it is. A channel can be given a board there already is, and someone from outside invited by
+  email; channels are dragged into order; everything answers to the keyboard, and what is typed isn't
+  lost by clicking elsewhere.
+- **AI News reads Artificial Intelligence News** (artificialintelligence-news.com) too. The site
+  has its RSS feeds turned off, so its posts are read from its public WordPress API instead. As the
+  other outlets, it gets at most 3 places, without its business and politics stories.
 
-- **The native app, on Ubuntu too** (0.3.0): the same app of `apps/windows` as a `.deb` for Ubuntu
-  24.04 and later, about 11 MB, with no processor used while nothing happens. Conversations, voice
-  messages, notifications you can answer a call from, the icon in the top bar, boards and the
-  calendar in a window of their own, and calls in the Chrome or Chromium of the computer. Closing
-  the window frees it, and the app goes on notifying. It keeps its things encrypted with a key in
-  the GNOME keyring.
+- **The native app, on Ubuntu too** (0.4.0): the same app of `apps/windows`, with all it does, as a
+  `.deb` for Ubuntu 24.04 and later. No processor used while nothing happens; notifications you can
+  answer a call from, and the icon in the top bar. Calls open in the Chrome or Chromium of the
+  computer; a video, a PDF and the player of Music, in a window of their own. Closing the window
+  frees it, and the app goes on notifying. It keeps its things encrypted with a key in the GNOME
+  keyring. The Vault opens with its PIN: there is no Windows Hello.
 
 - **Calls on a phone start on the earpiece, with a speaker button:** a voice call made or taken
   from a phone no longer blasts out of the loudspeaker. It sounds on the earpiece, like a phone

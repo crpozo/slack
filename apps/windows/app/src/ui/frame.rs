@@ -2,27 +2,39 @@
 //! app.
 
 #[cfg(windows)]
+use gpui::{Bounds, Pixels, Window};
+
+/// Where the app's page is in its window: all of it, but for what is drawn here.
+#[cfg(windows)]
+pub fn page(window: &Window) -> Bounds<Pixels> {
+    Bounds::new(
+        gpui::point(gpui::px(0.), gpui::px(0.)),
+        window.viewport_size(),
+    )
+}
+
+#[cfg(windows)]
 pub fn framed(
     content: gpui::AnyElement,
-    _: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
-    _: &mut gpui::Window,
+    _: impl Fn(&mut Window, &mut gpui::App) + 'static,
+    _: &mut Window,
     _: &gpui::App,
 ) -> gpui::AnyElement {
     content
 }
 
 #[cfg(target_os = "linux")]
-pub use drawn::framed;
+pub use drawn::{framed, page};
 
 #[cfg(target_os = "linux")]
 mod drawn {
     use std::rc::Rc;
 
     use gpui::{
-        AnyElement, App, BoxShadow, CursorStyle, Decorations, InteractiveElement as _, IntoElement,
-        MouseButton, ParentElement as _, Pixels, ResizeEdge, StatefulInteractiveElement as _,
-        Styled as _, Tiling, Window, WindowButton, WindowButtonLayout, div, hsla,
-        prelude::FluentBuilder as _, px,
+        AnyElement, App, Bounds, BoxShadow, CursorStyle, Decorations, InteractiveElement as _,
+        IntoElement, MouseButton, ParentElement as _, Pixels, ResizeEdge,
+        StatefulInteractiveElement as _, Styled as _, Tiling, Window, WindowButton,
+        WindowButtonLayout, div, hsla, point, prelude::FluentBuilder as _, px,
     };
 
     use crate::assets::{Icon, icon};
@@ -34,6 +46,21 @@ mod drawn {
     const EDGE: Pixels = px(10.);
     const ROUND: Pixels = px(12.);
     const HEIGHT: Pixels = px(36.);
+
+    pub fn page(window: &Window) -> Bounds<Pixels> {
+        let all = window.viewport_size();
+        let Decorations::Client { tiling } = window.window_decorations() else {
+            return Bounds::new(point(px(0.), px(0.)), all);
+        };
+        let edge = |against: bool| if against { px(0.) } else { EDGE };
+        Bounds::from_corners(
+            point(edge(tiling.left), edge(tiling.top) + HEIGHT),
+            point(
+                all.width - edge(tiling.right),
+                all.height - edge(tiling.bottom),
+            ),
+        )
+    }
 
     /// `close`: what the cross does.
     pub fn framed(

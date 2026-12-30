@@ -35,14 +35,14 @@ Architecture: amd64
 Maintainer: MindfulTech <crpozo@users.noreply.github.com>
 Installed-Size: $(du -sk "$root/usr" | cut -f1)
 Depends: $libraries, libwayland-client0, libvulkan1, libegl1, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-libav, glib-networking, fonts-ubuntu, xdg-utils
-Recommends: google-chrome-stable | chromium | chromium-browser | microsoft-edge-stable | brave-browser, gnome-keyring | org.freedesktop.secrets, mesa-vulkan-drivers, fonts-noto-color-emoji, xwayland, pkexec
+Recommends: google-chrome-stable | chromium | chromium-browser | microsoft-edge-stable | brave-browser, gnome-keyring | org.freedesktop.secrets, mesa-vulkan-drivers, fonts-noto-color-emoji, fonts-noto-core, xwayland, pkexec
 Section: net
 Priority: optional
 Homepage: https://slack.mindfultech.ec
 Description: MindfulTech Slack, native
- Channels, direct messages, threads, files, voice messages and calls, with no
- browser inside: boards, the calendar and the rest of the web's apps open in a
- window that exists only while it is used.
+ Channels, direct messages, threads, files, voice messages and calls; boards,
+ the calendar, the Vault, notes, news, music, sales and skills. With no browser
+ inside: only a call, a video or a PDF open one, while they are seen.
 CONTROL
 
 mkdir -p "$out"

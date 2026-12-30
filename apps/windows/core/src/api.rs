@@ -7,9 +7,12 @@ use std::time::Duration;
 use reqwest::{Client, Method, Response, Url, redirect};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use zeroize::Zeroizing;
 
-use crate::model::{Attachment, Message, readable};
+use crate::model::{Attachment, Message, Role, readable};
 use crate::session::{TokenError, TokenSource};
+use crate::writing::VaultDraft;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// A transcription takes a while; API Gateway itself gives up after 30 seconds.
@@ -120,6 +123,15 @@ pub struct Page<T> {
     pub cursor: Option<String>,
 }
 
+/// Who was invited by their email.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+pub struct Invited {
+    pub role: Role,
+    /// They had no account: they get an email with a password for the first time.
+    #[serde(default)]
+    pub created: bool,
+}
+
 /// What a link's page says of itself. The server reads it.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct LinkPreview {
@@ -166,6 +178,23 @@ impl Api {
         json(self.request(Method::GET, url).await?).await
     }
 
+    /// Someone by their email, to a private channel. An address the team doesn't know gets an
+    /// account that sees this channel and nothing else.
+    pub async fn invite_by_email(
+        &self,
+        channel_id: &str,
+        email: &str,
+    ) -> Result<Invited, ApiError> {
+        #[derive(Deserialize)]
+        struct Answer {
+            invited: Invited,
+        }
+        let path = ["channels", channel_id, "invites"];
+        let body = json!({ "email": email.trim() });
+        let answer: Answer = self.call(Method::POST, &path, &[], Some(body)).await?;
+        Ok(answer.invited)
+    }
+
     /// 404: it was already gone.
     pub async fn delete_message(&self, channel_id: &str, sk: &str) -> Result<(), ApiError> {
         let url = self.url(&["messages", channel_id, sk])?;
@@ -192,6 +221,37 @@ impl Api {
         let url = self.url(&["messages", channel_id, sk, "transcribe"])?;
         let answer: Answer = json(self.request(Method::POST, url).await?).await?;
         Ok(answer.transcript)
+    }
+
+    /// Keeps a password in the Vault, for whoever is in this conversation. `card`: also says so
+    /// there. The name it got, and whether the card was posted.
+    pub async fn keep_secret(
+        &self,
+        channel_id: &str,
+        draft: VaultDraft,
+        card: bool,
+    ) -> Result<(String, bool), ApiError> {
+        #[derive(Deserialize)]
+        struct Named {
+            name: String,
+        }
+        #[derive(Deserialize)]
+        struct Answer {
+            secret: Named,
+            #[serde(default)]
+            shared: bool,
+        }
+        let mut body = json!({
+            "channelId": channel_id,
+            "name": draft.name,
+            "password": draft.password.as_str(),
+        });
+        body[if card { "share" } else { "withChannel" }] = true.into();
+        if let Some(username) = draft.username {
+            body["username"] = username.into();
+        }
+        let answer: Answer = self.call(Method::POST, &["vault"], &[], Some(body)).await?;
+        Ok((answer.secret.name, answer.shared))
     }
 
     /// A conversation's pinned messages, the last one pinned first.
@@ -283,14 +343,75 @@ impl Api {
         Ok(url)
     }
 
+    /// A request of the apps: `path` in parts, each escaped; of `query`, what isn't empty.
+    pub(crate) async fn call<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &[&str],
+        query: &[(&str, &str)],
+        body: Option<Value>,
+    ) -> Result<T, ApiError> {
+        json(self.ask(method, path, query, body).await?).await
+    }
+
+    /// The same, when the answer says nothing.
+    pub(crate) async fn tell(
+        &self,
+        method: Method,
+        path: &[&str],
+        body: Option<Value>,
+    ) -> Result<(), ApiError> {
+        self.ask(method, path, &[], body).await.map(drop)
+    }
+
+    async fn ask(
+        &self,
+        method: Method,
+        path: &[&str],
+        query: &[(&str, &str)],
+        body: Option<Value>,
+    ) -> Result<Response, ApiError> {
+        let mut url = self.url(path)?;
+        let given: Vec<_> = query
+            .iter()
+            .filter(|(_, value)| !value.is_empty())
+            .collect();
+        if !given.is_empty() {
+            url.query_pairs_mut().extend_pairs(given);
+            // Spaces as the web app sends them, as in `search`.
+            let encoded = url.query().unwrap_or_default().replace('+', "%20");
+            url.set_query(Some(&encoded));
+        }
+        self.send(method, url, body).await
+    }
+
     async fn request(&self, method: Method, url: Url) -> Result<Response, ApiError> {
-        let token = self.0.tokens.id_token().await.map_err(|err| match err {
-            TokenError::Expired => expired(),
-            TokenError::Unavailable => unreachable_server(),
-        })?;
-        let sent = self.client()?.request(method, url).bearer_auth(token);
-        // The error itself could quote the address: it isn't logged.
-        let response = sent.send().await.map_err(|_| unreachable_server())?;
+        self.send(method, url, None).await
+    }
+
+    /// What the server says, whatever it is, for who reads its refusals too. `header`: one more,
+    /// of the app's own.
+    pub(crate) async fn reply(
+        &self,
+        method: Method,
+        path: &[&str],
+        header: Option<(&'static str, &str)>,
+        body: Option<Value>,
+    ) -> Result<(u16, Zeroizing<Vec<u8>>), ApiError> {
+        let url = self.url(path)?;
+        let response = self.raw(method, url, header, body).await?;
+        let status = response.status().as_u16();
+        let said = response.bytes().await.map_err(|_| unreachable_server())?;
+        Ok((status, Zeroizing::new(said.to_vec())))
+    }
+
+    async fn send(
+        &self,
+        method: Method,
+        url: Url,
+        body: Option<Value>,
+    ) -> Result<Response, ApiError> {
+        let response = self.raw(method, url, None, body).await?;
         let status = response.status().as_u16();
         if response.status().is_success() {
             return Ok(response);
@@ -307,6 +428,28 @@ impl Api {
             status,
             message: said.map_or_else(|_| format!("Request failed ({status})"), |r| r.message),
         })
+    }
+
+    async fn raw(
+        &self,
+        method: Method,
+        url: Url,
+        header: Option<(&'static str, &str)>,
+        body: Option<Value>,
+    ) -> Result<Response, ApiError> {
+        let token = self.0.tokens.id_token().await.map_err(|err| match err {
+            TokenError::Expired => expired(),
+            TokenError::Unavailable => unreachable_server(),
+        })?;
+        let mut sent = self.client()?.request(method, url).bearer_auth(token);
+        if let Some((name, value)) = header {
+            sent = sent.header(name, value);
+        }
+        if let Some(body) = body {
+            sent = sent.json(&body);
+        }
+        // The error itself could quote the address: it isn't logged.
+        sent.send().await.map_err(|_| unreachable_server())
     }
 
     fn client(&self) -> Result<Client, ApiError> {

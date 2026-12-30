@@ -11,7 +11,8 @@ use std::os::fd::AsRawFd as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command as Process, Stdio};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::Context as _;
@@ -40,8 +41,9 @@ const SNAP: &str = "/snap/bin/chromium";
 const BROWSER_VAR: &str = "MINDFULTECH_SLACK_BROWSER";
 const NONE: &str = "Calls need Chrome or Chromium. Install one and call again.";
 
-/// A small answer of the site: a place of its own origin to be in until everything is ready.
-const DOOR: &str = "/config.json";
+/// A small answer of the site: a place of its own origin to be in until everything is ready. The
+/// camera's page is the same without the `?`, or the browser would think it is already there.
+const DOOR: &str = "/config.json?door";
 /// The way out of the page.
 const BINDING: &str = "mindfultechSlackPort";
 const SMALL: (i32, i32) = (380, 280);
@@ -50,16 +52,15 @@ const MARGIN: i32 = 16;
 /// How long the browser may take to end by itself.
 const ENDS: Duration = Duration::from_secs(3);
 
-/// Asked before it closes, the page has time to hang up: the question is answered here, with a
-/// no, and nobody sees it.
-const SCRIPT: &str = r#"(() => {
-  if (window.top !== window || location.pathname === DOOR) return;
-  addEventListener("beforeunload", (event) => {
-    event.preventDefault();
-    event.returnValue = "call";
-  });
-  addEventListener("DOMContentLoaded", () => { document.title = TITLE; });
-})();"#;
+const TITLE_SCRIPT: &str = r#"window.top === window &&
+  addEventListener("DOMContentLoaded", () => { document.title = TITLE; });"#;
+/// Asked before it closes, a call has time to hang up: the question is answered here, with a no,
+/// and nobody sees it.
+const CALL_SCRIPT: &str = r#"window.top === window && addEventListener("beforeunload", (event) => {
+  event.preventDefault();
+  event.returnValue = "call";
+});"#;
+const BUSY: &str = "Your camera is in the call. Change it there, or when it ends.";
 
 enum Command {
     Post(Value),
@@ -81,6 +82,27 @@ pub struct Window {
     inputs: Sender<Input>,
 }
 
+/// The one there is. Only one browser at a time can have the profile, and with it the camera
+/// and the microphone that were chosen.
+static RUNNING: Mutex<Option<Running>> = Mutex::new(None);
+
+struct Running {
+    inputs: Sender<Input>,
+    /// Nothing comes: it breaks when the browser has ended.
+    over: Receiver<()>,
+}
+
+impl Running {
+    fn goes_on(&self) -> bool {
+        matches!(self.over.try_recv(), Err(TryRecvError::Empty))
+    }
+
+    fn end(self) {
+        let _ = self.inputs.send(Input::App(Command::Close));
+        let _ = self.over.recv_timeout(ENDS * 2);
+    }
+}
+
 impl Window {
     pub fn open(
         page: Page,
@@ -95,44 +117,48 @@ impl Window {
         let origin = origin_of(&page.url)
             .context("it isn't an address")?
             .to_owned();
-        let (process, to, from) = start(&browser, &origin, &page, &data)?;
-
+        // A call is the web app's own page, as it is; the settings' camera is made here.
+        let is_call = page.script.is_none();
+        let (ended, over) = channel();
+        let before = {
+            let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+            let before = running.take().filter(Running::goes_on);
+            if before.is_some() && !is_call {
+                *running = before;
+                let _ = events.unbounded_send(CallEvent::Failed(BUSY.into()));
+                return Ok(Self { inputs });
+            }
+            *running = Some(Running {
+                inputs: inputs.clone(),
+                over,
+            });
+            before
+        };
         let heard = inputs.clone();
-        std::thread::Builder::new()
-            .name("call-out".into())
-            .stack_size(256 * 1024)
-            .spawn(move || {
-                // Each message ends with a zero.
-                for message in BufReader::new(from).split(0) {
-                    let Ok(message) = message else { break };
-                    if let Ok(message) = serde_json::from_slice(&message) {
-                        let _ = heard.send(Input::Browser(message));
-                    }
-                }
-                let _ = heard.send(Input::Over);
-            })?;
         std::thread::Builder::new()
             .name("call".into())
             .spawn(move || {
-                let mut call = Call {
-                    page,
-                    origin,
-                    events,
-                    to,
-                    pid: process.id(),
-                    secret: webview::secret_name(),
-                    last_id: 0,
-                    asked: HashMap::new(),
-                    session: None,
-                    window_id: None,
-                    normal: None,
-                    small: false,
-                    listening: false,
-                    waiting: Vec::new(),
-                };
-                call.run(&received);
-                end(process, &received);
-                let _ = call.events.unbounded_send(CallEvent::Gone);
+                // The camera of the settings leaves its place to the call.
+                if let Some(before) = before {
+                    before.end();
+                }
+                let started = start(&browser, &origin, &page, &data)
+                    .and_then(|(process, to, from)| Ok((process, to, listen(from, heard)?)));
+                match started {
+                    Ok((process, to, ())) => {
+                        let mut call = Call::new(page, is_call, origin, events.clone(), to);
+                        call.pid = process.id();
+                        call.run(&received);
+                        end(process, &received);
+                    }
+                    Err(err) => {
+                        log::warn!("no window for the call: {err:#}");
+                        let text = "Couldn't open the call window.";
+                        let _ = events.unbounded_send(CallEvent::Failed(text.into()));
+                    }
+                }
+                drop(ended);
+                let _ = events.unbounded_send(CallEvent::Gone);
             })?;
         Ok(Self { inputs })
     }
@@ -166,6 +192,24 @@ impl Drop for Window {
 }
 
 // --- The browser -----------------------------------------------------------------
+
+/// What the browser says, until it ends.
+fn listen(from: PipeReader, heard: Sender<Input>) -> std::io::Result<()> {
+    let listener = std::thread::Builder::new()
+        .name("call-out".into())
+        .stack_size(256 * 1024);
+    listener.spawn(move || {
+        // Each message ends with a zero.
+        for message in BufReader::new(from).split(0) {
+            let Ok(message) = message else { break };
+            if let Ok(message) = serde_json::from_slice(&message) {
+                let _ = heard.send(Input::Browser(message));
+            }
+        }
+        let _ = heard.send(Input::Over);
+    })?;
+    Ok(())
+}
 
 fn find() -> Option<PathBuf> {
     if let Some(chosen) = std::env::var_os(BROWSER_VAR) {
@@ -271,7 +315,8 @@ fn end(mut process: Child, received: &Receiver<Input>) {
 /// What an answer of the browser is for.
 #[derive(Clone, Copy)]
 enum Asked {
-    Permissions,
+    /// Something that has to be in place before the page goes in.
+    Prepared,
     Navigation,
     Window,
     Screen,
@@ -279,6 +324,8 @@ enum Asked {
 
 struct Call {
     page: Page,
+    /// And not the camera of the settings.
+    is_call: bool,
     origin: String,
     events: UnboundedSender<CallEvent>,
     to: PipeWriter,
@@ -287,6 +334,8 @@ struct Call {
     secret: String,
     last_id: u64,
     asked: HashMap<u64, Asked>,
+    /// How many answers the page still waits for at the door.
+    preparing: usize,
     /// The page's, once there is one.
     session: Option<String>,
     window_id: Option<i64>,
@@ -299,6 +348,33 @@ struct Call {
 }
 
 impl Call {
+    fn new(
+        page: Page,
+        is_call: bool,
+        origin: String,
+        events: UnboundedSender<CallEvent>,
+        to: PipeWriter,
+    ) -> Self {
+        Self {
+            page,
+            is_call,
+            origin,
+            events,
+            to,
+            pid: 0,
+            secret: webview::secret_name(),
+            last_id: 0,
+            asked: HashMap::new(),
+            preparing: 0,
+            session: None,
+            window_id: None,
+            normal: None,
+            small: false,
+            listening: false,
+            waiting: Vec::new(),
+        }
+    }
+
     /// Until the window is closed by the app or gone by itself.
     fn run(&mut self, received: &Receiver<Input>) {
         self.tell(
@@ -437,42 +513,51 @@ impl Call {
         true
     }
 
-    /// The page is still at the door: everything is put in place before it goes in.
+    /// The page is still at the door: everything is put in place before it goes in. Each thing
+    /// is answered on its own time, and one that came late would never run.
     fn prepare(&mut self) {
-        self.tell_page("Page.enable", json!({}));
-        self.tell_page("Runtime.enable", json!({}));
-        self.tell_page("Runtime.addBinding", json!({ "name": BINDING }));
         let port = webview::port(
             &format!("((post) => (text) => post(text))(window.{BINDING})"),
             &self.secret,
         );
-        let script = SCRIPT
-            .replace("DOOR", &json!(DOOR).to_string())
-            .replace("TITLE", &json!(self.page.title).to_string());
-        let scripts = [Some(port), Some(script), self.page.script.clone()];
-        for source in scripts.into_iter().flatten() {
-            self.tell_page(
-                "Page.addScriptToEvaluateOnNewDocument",
-                json!({ "source": source }),
-            );
-        }
-        let window = self.tell_page("Browser.getWindowForTarget", json!({}));
-        self.ask(window, Asked::Window);
+        let title = TITLE_SCRIPT.replace("TITLE", &json!(self.page.title).to_string());
+        let asks = self.is_call.then(|| CALL_SCRIPT.to_owned());
+        let scripts = [Some(port), Some(title), asks, self.page.script.clone()];
+        let mut things = vec![
+            ("Page.enable", json!({})),
+            ("Runtime.enable", json!({})),
+            ("Runtime.addBinding", json!({ "name": BINDING })),
+        ];
+        things.extend(scripts.into_iter().flatten().map(|source| {
+            let script = json!({ "source": source });
+            ("Page.addScriptToEvaluateOnNewDocument", script)
+        }));
         // These, and no other: it isn't asked about any of them.
         let allowed = json!({ "origin": self.origin, "permissions": [
             "audioCapture", "videoCapture", "displayCapture",
         ] });
         let permissions = self.tell("Browser.grantPermissions", allowed);
-        self.ask(permissions, Asked::Permissions);
+        self.ask(permissions, Asked::Prepared);
+        self.preparing = 1 + things.len();
+        for (method, params) in things {
+            let thing = self.tell_page(method, params);
+            self.ask(thing, Asked::Prepared);
+        }
+        let window = self.tell_page("Browser.getWindowForTarget", json!({}));
+        self.ask(window, Asked::Window);
     }
 
     fn answered(&mut self, what: Asked, answer: &Value) -> bool {
         let result = &answer["result"];
         match what {
-            Asked::Permissions => {
-                if !answer["error"].is_null() {
-                    // Then it asks, as any page would.
-                    log::warn!("the call's permissions weren't granted");
+            Asked::Prepared => {
+                if let Some(error) = answer["error"]["message"].as_str() {
+                    // Without the permissions, it asks as any page would.
+                    log::warn!("the call's browser refused something: {error}");
+                }
+                self.preparing -= 1;
+                if self.preparing > 0 {
+                    return true;
                 }
                 let url = json!({ "url": self.page.url });
                 let going = self.tell_page("Page.navigate", url);

@@ -5,6 +5,8 @@
 #[cfg(windows)]
 pub mod audio;
 #[cfg(windows)]
+pub mod clipboard;
+#[cfg(windows)]
 pub mod frame;
 #[cfg(windows)]
 pub mod instance;
@@ -24,13 +26,24 @@ mod ring;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub use linux::{audio, frame, instance, notify, placement, sound, tray, webcall};
+pub use linux::{audio, clipboard, frame, instance, notify, placement, sound, tray, webcall};
 
 /// From the icon next to the clock, or from another copy of the app that was just opened.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TrayEvent {
     Open(Activation),
     Quit,
+}
+
+/// Where a window goes inside the app's, in pixels of the screen: its whole size, and the part of
+/// it that is seen (what scrolls out of a list is cut). Only Windows can put one there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+pub struct Place {
+    pub at: (i32, i32),
+    pub size: (i32, i32),
+    /// Left, top, right and bottom, from its own corner.
+    pub seen: (i32, i32, i32, i32),
 }
 
 /// The right to be in front, which Wayland hands over with each click. Windows needs none.

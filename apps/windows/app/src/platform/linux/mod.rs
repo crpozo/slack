@@ -4,6 +4,7 @@
 pub mod audio;
 mod bus;
 mod chromium;
+pub mod clipboard;
 pub mod frame;
 pub mod instance;
 pub mod notify;

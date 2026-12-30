@@ -64,6 +64,14 @@ impl Placement {
     pub fn apply(self, _: &Window) {}
 }
 
+/// There is none: nothing goes inside a window that isn't of the same program.
+pub fn handle_of(_: &Window) -> Option<isize> {
+    None
+}
+
+/// Of a window inside this one: there are none.
+pub fn focus(_: &Window) {}
+
 /// Brings it to the front. Without the right to (from the click that asked for it), Wayland
 /// only says that the window wants to be seen.
 pub fn show(window: &Window, activation: Activation) {

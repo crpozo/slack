@@ -1,8 +1,9 @@
 //! The frame of what opens over the window: a title, a body that scrolls and some buttons.
 
 use gpui::{
-    AnyElement, App, Div, FontWeight, InteractiveElement as _, MouseDownEvent, ParentElement as _,
-    ScrollHandle, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, px, rgba,
+    AnyElement, App, Div, FontWeight, InteractiveElement as _, MouseButton, MouseDownEvent,
+    ParentElement as _, ScrollHandle, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Window, div, px, rgba,
 };
 use gpui_base::Scrollbar;
 
@@ -17,6 +18,8 @@ pub struct Modal {
     /// Under the title, outside of what scrolls.
     pub tabs: Option<AnyElement>,
     pub body: AnyElement,
+    /// As tall as this, all of it for the body, which then doesn't scroll.
+    pub height: Option<f32>,
     pub buttons: Vec<AnyElement>,
 }
 
@@ -36,8 +39,13 @@ where
         .items_center()
         .p_8()
         .bg(rgba(0x00000080))
+        // Only what is outside of the frame: a list that opens from it may go beyond its edges.
+        .on_mouse_down(MouseButton::Left, move |_: &MouseDownEvent, window, cx| {
+            outside(window, cx)
+        })
         .child(
             div()
+                .occlude()
                 .w(px(modal.width))
                 .max_h_full()
                 .flex()
@@ -48,7 +56,6 @@ where
                 .border_color(color(theme::BORDER))
                 .bg(color(theme::RAISED))
                 .shadow_lg()
-                .on_mouse_down_out(move |_: &MouseDownEvent, window, cx| outside(window, cx))
                 .child(
                     div()
                         .flex_none()
@@ -74,8 +81,9 @@ where
                         ),
                 )
                 .children(modal.tabs)
-                .child(
-                    div()
+                .child(match modal.height {
+                    Some(height) => div().h(px(height)).min_h_0().child(modal.body),
+                    None => div()
                         .relative()
                         .flex_1()
                         .min_h_0()
@@ -91,7 +99,7 @@ where
                                 .child(div().p_5().child(modal.body)),
                         )
                         .child(Scrollbar::vertical(&modal.scroll)),
-                )
+                })
                 .children((!modal.buttons.is_empty()).then(|| {
                     div()
                         .flex_none()
@@ -109,8 +117,7 @@ where
 
 /// A button with an edge and no fill, beside the main one.
 pub fn quiet_button(id: &'static str, label: &'static str) -> Stateful<Div> {
-    div()
-        .id(id)
+    super::kit::reachable(div().id(id))
         .px_4()
         .py_2()
         .rounded_md()
@@ -128,6 +135,11 @@ pub fn heading(text: &'static str) -> Div {
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(color(theme::MUTED))
         .child(text)
+}
+
+/// What is copied goes in one of these: grey, and small.
+pub fn grey(content: impl gpui::IntoElement) -> Div {
+    div().text_color(color(theme::MUTED)).child(content)
 }
 
 pub fn muted(text: impl Into<gpui::SharedString>) -> Div {

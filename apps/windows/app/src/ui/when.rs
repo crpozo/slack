@@ -18,6 +18,25 @@ pub fn time_of(ms: i64) -> String {
     format!("{:02}:{:02}", at.hour(), at.minute())
 }
 
+/// The hour of what is from today, and the day of the rest: `09:05`, `Dec 27`.
+pub fn short(ms: i64) -> String {
+    let day = day_of(ms);
+    match day == day_of(crate::chat::now_ms()) {
+        true => time_of(ms),
+        false => format!(
+            "{} {}",
+            slack_core::dates::short_month(day.month()),
+            day.day()
+        ),
+    }
+}
+
+/// `Mon 09:05`
+pub fn weekday_time(ms: i64) -> String {
+    let weekday: String = day_of(ms).weekday().to_string().chars().take(3).collect();
+    format!("{weekday} {}", time_of(ms))
+}
+
 /// `Today`, `Yesterday` or `Monday, December 28`.
 pub fn day_label(day: Date, today: Date) -> String {
     match (today - day).whole_days() {

@@ -129,22 +129,36 @@ impl Player {
         self.session.Position().map_or(0, ms)
     }
 
-    /// 0 until it is known. Browsers record WebM without it: better the message's own.
+    /// 0 while it isn't known, or if it never will be: browsers record WebM without it.
     pub fn duration_ms(&self) -> u64 {
-        self.session.NaturalDuration().map_or(0, ms)
+        self.session.NaturalDuration().map_or(0, length)
     }
 }
 
 impl Drop for Player {
     fn drop(&mut self) {
-        let _ = self.player.Pause();
-        let _ = self.player.Close();
-        let _ = self.source.Close();
+        let (player, source) = (self.player.clone(), self.source.clone());
+        // Closing waits, and Windows attends the window's messages meanwhile: not on its thread.
+        let closing = move || {
+            let _ = player.Pause();
+            let _ = player.Close();
+            let _ = source.Close();
+        };
+        let named = std::thread::Builder::new().name("audio".into());
+        drop(named.spawn(closing));
     }
 }
 
 fn ms(span: TimeSpan) -> u64 {
     u64::try_from(span.Duration / TICKS_PER_MS).unwrap_or(0)
+}
+
+/// Windows answers the longest time there is for what it doesn't know.
+fn length(span: TimeSpan) -> u64 {
+    match span.Duration {
+        i64::MAX => 0,
+        _ => ms(span),
+    }
 }
 
 /// Only the code: Windows may put what it was given in the text.
@@ -274,5 +288,18 @@ fn microphone_error(err: &windows::core::Error) -> anyhow::Error {
         ),
         code if MISSING.contains(&code) => anyhow::anyhow!("There is no microphone."),
         code => anyhow::anyhow!("Couldn't use the microphone ({code})."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unknown_length_isnt_the_longest_one() {
+        let of = |ticks| length(TimeSpan { Duration: ticks });
+        assert_eq!(of(i64::MAX), 0);
+        assert_eq!(of(0), 0);
+        assert_eq!(of(14 * 1000 * TICKS_PER_MS), 14_000);
     }
 }

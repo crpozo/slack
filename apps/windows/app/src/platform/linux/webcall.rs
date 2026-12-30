@@ -9,6 +9,7 @@ use futures::channel::mpsc::UnboundedSender;
 use serde_json::Value;
 
 use super::{chromium, webkit};
+use crate::platform::Place;
 
 // Width and height, in pixels at 100 %.
 pub const NORMAL: (i32, i32) = (960, 640);
@@ -27,6 +28,8 @@ pub struct Page {
     pub private: bool,
     /// Another origin whose pages may be framed in this one.
     pub frames: Option<String>,
+    /// Never: Wayland lets no program put its window inside another's.
+    pub parent: Option<isize>,
 }
 
 pub enum CallEvent {
@@ -84,6 +87,9 @@ impl CallWindow {
             Shown::Call(window) => window.focus(),
         }
     }
+
+    /// Only for one inside another.
+    pub fn place(&self, _: Option<Place>) {}
 
     /// The page goes on: it may still be sending the notes of the call.
     pub fn hide(&self) {
