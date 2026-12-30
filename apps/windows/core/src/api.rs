@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-use crate::model::{Attachment, Message, readable};
+use crate::model::{Attachment, Message, Role, readable};
 use crate::session::{TokenError, TokenSource};
 use crate::writing::VaultDraft;
 
@@ -123,6 +123,15 @@ pub struct Page<T> {
     pub cursor: Option<String>,
 }
 
+/// Who was invited by their email.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+pub struct Invited {
+    pub role: Role,
+    /// They had no account: they get an email with a password for the first time.
+    #[serde(default)]
+    pub created: bool,
+}
+
 /// What a link's page says of itself. The server reads it.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct LinkPreview {
@@ -167,6 +176,23 @@ impl Api {
         let encoded = url.query().unwrap_or_default().replace('+', "%20");
         url.set_query(Some(&encoded));
         json(self.request(Method::GET, url).await?).await
+    }
+
+    /// Someone by their email, to a private channel. An address the team doesn't know gets an
+    /// account that sees this channel and nothing else.
+    pub async fn invite_by_email(
+        &self,
+        channel_id: &str,
+        email: &str,
+    ) -> Result<Invited, ApiError> {
+        #[derive(Deserialize)]
+        struct Answer {
+            invited: Invited,
+        }
+        let path = ["channels", channel_id, "invites"];
+        let body = json!({ "email": email.trim() });
+        let answer: Answer = self.call(Method::POST, &path, &[], Some(body)).await?;
+        Ok(answer.invited)
     }
 
     /// 404: it was already gone.

@@ -32,8 +32,12 @@ pub struct Settings {
     /// How wide what goes beside the conversation is: a thread, a board.
     pub thread_width: f32,
     pub board_width: f32,
+    /// How wide the sidebar is, when it isn't a rail.
+    pub sidebar_width: f32,
     /// Most recent first.
     pub recent_emoji: Vec<String>,
+    /// Of hands and people, from 1 (light) to 5 (dark); 0: as they come.
+    pub skin_tone: u8,
 }
 
 impl Default for Settings {
@@ -54,7 +58,9 @@ impl Default for Settings {
             boards_open: Vec::new(),
             thread_width: 400.,
             board_width: 500.,
+            sidebar_width: 288.,
             recent_emoji: Vec::new(),
+            skin_tone: 0,
         }
     }
 }

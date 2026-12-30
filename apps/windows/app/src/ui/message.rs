@@ -9,7 +9,7 @@ use gpui::{
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, px,
 };
-use gpui_base::{TextView, TextViewStyle};
+use gpui_base::{SelectableText, TextView, TextViewStyle};
 use slack_core::api::LinkPreview;
 use slack_core::apps::calendar::Event;
 use slack_core::apps::notes::CallNotes;
@@ -34,6 +34,8 @@ use crate::theme::{self, color, tint};
 
 /// The width of a card, and of a link's page.
 const CARD: f32 = 420.;
+/// Of a meeting's people, those with their picture.
+const MAX_FACES: usize = 5;
 /// A meeting can be joined from this much before it starts.
 const JOIN_EARLY: i64 = 5 * 60 * 1000;
 
@@ -269,8 +271,8 @@ pub fn render(
     }
     row.on_mouse_down(
         MouseButton::Right,
-        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-            this.open_menu(sk.clone(), event.position, cx)
+        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+            this.open_menu(sk.clone(), event.position, window, cx)
         }),
     )
     .child(toolbar(message, &view, cx))
@@ -327,8 +329,8 @@ fn toolbar(message: &Message, view: &View, cx: &Context<ConversationView>) -> An
                 .on_click(cx.listener(move |this, _, _, cx| this.open_thread(&thread, cx)))
         }))
         .child(icon_button("more", Icon::More, 15.).on_click(cx.listener(
-            move |this, event: &ClickEvent, _, cx| {
-                this.open_menu(more.clone(), event.position(), cx)
+            move |this, event: &ClickEvent, window, cx| {
+                this.open_menu(more.clone(), event.position(), window, cx)
             },
         )))
         .into_any_element()
@@ -591,10 +593,40 @@ pub fn markdown(id: &str, text: &str) -> AnyElement {
     )
     .min_w_0()
     .selectable(true)
+    .code_block_actions(|block, _, _| {
+        let code = block.code();
+        div()
+            .id("copy-code")
+            .px_2()
+            .py(px(2.))
+            .rounded_md()
+            .cursor_pointer()
+            .text_size(px(12.))
+            .text_color(color(theme::MUTED))
+            .bg(color(theme::RAISED))
+            // It is over the code: only while it can be of use.
+            .invisible()
+            .group_hover("message", |s| s.visible())
+            .hover(|s| s.text_color(color(theme::STRONG)))
+            .child("Copy")
+            .on_click(move |_, _, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.to_string()))
+            })
+    })
     // Other people's text: tags stay text, and no picture is fetched from anywhere.
     .markdown_raw_html(false)
     .on_link_click(|url, _, _, cx| super::open_link(url, cx))
     .into_any_element()
+}
+
+/// Text as it is, that can be selected and copied. `id`: no other on screen has it.
+pub fn copyable(
+    id: impl Into<gpui::ElementId>,
+    text: impl Into<gpui::SharedString>,
+) -> SelectableText {
+    SelectableText::new(id, text)
+        .in_paint_order()
+        .selection_color(tint(theme::PRIMARY, 0.33).into())
 }
 
 fn part((ix, part): (usize, slack_core::credentials::SecretPart)) -> AnyElement {
@@ -942,7 +974,7 @@ fn card(message: &Message, view: &View, cx: &Context<ConversationView>) -> Optio
         return None;
     }
     if let Some(meeting) = &message.meeting {
-        return Some(meeting_card(message, meeting, cx));
+        return Some(meeting_card(message, meeting, view, cx));
     }
     // Its password can be read right here, by whoever may.
     if message.vault.is_some() {
@@ -978,14 +1010,9 @@ fn notes_card(
     in_chat(notes, mine, player, &view.chat, ask, cx).into_any_element()
 }
 
-fn meeting_card(
-    message: &Message,
-    meeting: &Meeting,
-    cx: &Context<ConversationView>,
-) -> AnyElement {
-    let now = now_ms();
+fn event_of(meeting: &Meeting) -> Event {
     let day = |text: &Option<String>| text.as_deref().and_then(dates::parse);
-    let event = Event {
+    Event {
         all_day: meeting.all_day,
         start_at: meeting.start_at,
         end_at: meeting.end_at,
@@ -998,7 +1025,34 @@ fn meeting_card(
             .filter_map(|date| dates::parse(date))
             .collect(),
         ..Event::default()
+    }
+}
+
+/// When the card of a meeting says something else by itself: it is about to start, it starts, or
+/// it is over.
+pub fn turns_at(message: &Message, now: i64) -> Option<i64> {
+    let meeting = message.meeting.as_ref()?;
+    if meeting.all_day || meeting.cancelled || message.deleted_at.is_some() {
+        return None;
+    }
+    let event = event_of(meeting);
+    let next = match meeting.recurrence {
+        Some(_) => event.upcoming(now)?,
+        None => event,
     };
+    [next.start_at - JOIN_EARLY, next.start_at, next.end_at]
+        .into_iter()
+        .find(|at| *at > now)
+}
+
+fn meeting_card(
+    message: &Message,
+    meeting: &Meeting,
+    view: &View,
+    cx: &Context<ConversationView>,
+) -> AnyElement {
+    let now = now_ms();
+    let event = event_of(meeting);
     let rule = meeting.recurrence.as_ref();
     // Of a series, the one that is on or the next; none once it is over.
     let shown = match rule {
@@ -1037,12 +1091,40 @@ fn meeting_card(
         (Some(it), Some(_)) => format!("Next: {}", calendar::describe(it)),
         (Some(it), None) => calendar::describe(it),
     };
+    // Whole, and to be copied: it may have the link of the call.
     let details = (!meeting.description.is_empty()).then(|| {
+        div().text_size(px(13.)).child(markdown(
+            &format!("meeting-{}", message.message_id),
+            &meeting.description,
+        ))
+    });
+    let store = &view.chat.read(cx).store;
+    let mut people = meeting.participants.clone();
+    people.sort_by_key(|id| *id != view.me);
+    let named: Vec<String> = people
+        .iter()
+        .map(|id| match *id == view.me {
+            true => "You".to_owned(),
+            false => store.name_of(id),
+        })
+        .collect();
+    let faces = people.iter().take(MAX_FACES).map(|id| {
+        let mine = *id == view.me;
+        avatar(&store.name_of(id), mine, 22.)
+    });
+    let people = (!people.is_empty()).then(|| {
         div()
-            .line_clamp(4)
-            .text_size(px(13.))
-            .text_color(color(theme::MUTED))
-            .child(meeting.description.clone())
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(div().flex_none().flex().gap(px(3.)).children(faces))
+            .child(
+                div()
+                    .min_w_0()
+                    .text_size(px(12.))
+                    .text_color(color(theme::MUTED))
+                    .child(listed(&named)),
+            )
     });
     let path = format!("/app/calendar/{}", meeting.event_id);
     card_box(glyph, heading, &meeting.title)
@@ -1056,12 +1138,27 @@ fn meeting_card(
         .children(rule.map(|rule| small(recurrence::describe(rule, event.first_day()))))
         .child(div().text_color(color(theme::MUTED)).child(when))
         .children(details)
-        .child(div().flex().gap_2().children(join).child(
-            card_button("Open in the calendar").on_click(
-                cx.listener(move |_, _, _, cx| cx.emit(ConversationEvent::Web(path.clone()))),
-            ),
-        ))
+        .children(people)
+        // Cancelled, the calendar no longer has it.
+        .children((!meeting.cancelled).then(|| {
+            div()
+                .flex()
+                .gap_2()
+                .children(join)
+                .child(card_button("Open in the calendar").on_click(
+                    cx.listener(move |_, _, _, cx| cx.emit(ConversationEvent::Web(path.clone()))),
+                ))
+        }))
         .into_any_element()
+}
+
+/// "You, Ana and Luis".
+fn listed(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
 }
 
 fn card_box(glyph: Icon, heading: &'static str, title: &str) -> gpui::Div {
@@ -1120,7 +1217,26 @@ pub fn size(bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{line_breaks, stage_size, who_reacted};
+    use super::{JOIN_EARLY, Message, line_breaks, listed, stage_size, turns_at, who_reacted};
+
+    #[test]
+    fn a_meeting_card_knows_when_it_changes() {
+        let mut message: Message = serde_json::from_value(serde_json::json!({
+            "channelId": "c", "sk": "1", "messageId": "m", "userId": "u", "userEmail": "",
+            "text": "", "createdAt": 1,
+            "meeting": { "eventId": "e", "title": "T", "startAt": 1_000_000, "endAt": 2_000_000 }
+        }))
+        .unwrap();
+        assert_eq!(turns_at(&message, 0), Some(1_000_000 - JOIN_EARLY));
+        assert_eq!(turns_at(&message, 900_000), Some(1_000_000));
+        assert_eq!(turns_at(&message, 1_000_000), Some(2_000_000));
+        assert_eq!(turns_at(&message, 2_000_000), None);
+        message.meeting.as_mut().unwrap().cancelled = true;
+        assert_eq!(turns_at(&message, 0), None);
+        let names = ["You", "Ana", "Luis"].map(str::to_owned);
+        assert_eq!(listed(&names), "You, Ana and Luis");
+        assert_eq!(listed(&names[..1]), "You");
+    }
 
     #[test]
     fn a_reaction_says_whose_it_is() {

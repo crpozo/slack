@@ -18,6 +18,7 @@ use super::{AppEvent, Host, Page};
 use crate::assets::{Icon, icon};
 use crate::chat::now_ms;
 use crate::theme::{self, Token, color, tint};
+use crate::ui::message::copyable;
 use crate::ui::{kit, tip, when};
 
 /// How often it is asked for while it is being written: nothing says so by itself.
@@ -452,7 +453,7 @@ fn analyzed(analysis: &Analysis) -> Div {
                 .pt_2()
                 .text_size(px(15.))
                 .line_height(px(23.))
-                .child(analysis.summary.clone()),
+                .child(copyable("analysis", analysis.summary.clone())),
         );
     let advice = analysis.recommendations.iter().enumerate();
     let advice = advice.map(|(ix, it)| {
@@ -467,7 +468,7 @@ fn analyzed(analysis: &Analysis) -> Div {
             .border_l_2()
             .border_color(color(theme::PRIMARY))
             .child(kit::strong("Cómo:").text_color(color(theme::ACCENT)))
-            .child(it.how.clone());
+            .child(copyable(("how", ix), it.how.clone()));
         boxed()
             .flex()
             .flex_col()
@@ -484,7 +485,11 @@ fn analyzed(analysis: &Analysis) -> Div {
                     )
                     .child(kit::chip(impact, tone)),
             )
-            .child(kit::muted(it.why.clone()))
+            .child(
+                div()
+                    .text_color(color(theme::MUTED))
+                    .child(copyable(("why", ix), it.why.clone())),
+            )
             .child(how)
     });
     let advice: Vec<Div> = advice.collect();
@@ -522,12 +527,17 @@ fn analyzed(analysis: &Analysis) -> Div {
 }
 
 fn points(title: &'static str, tone: Token, items: &[String]) -> Div {
-    let items = items.iter().map(|item| {
+    let items = items.iter().enumerate().map(|(ix, item)| {
         div()
             .flex()
             .gap_2()
             .child(div().flex_none().text_color(color(tone)).child("•"))
-            .child(div().flex_1().min_w_0().child(item.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(copyable((title, ix), item.clone())),
+            )
     });
     boxed()
         .child(kit::strong(title).text_color(color(tone)))

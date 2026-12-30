@@ -79,6 +79,8 @@ pub struct RowOptions {
     pub section: Option<Section>,
     /// Its name, topic and description.
     pub edits: bool,
+    /// It has no board yet: anyone of the team who is in it can give it one.
+    pub sets_up: bool,
     pub archives: bool,
     pub deletes: bool,
     pub invites: bool,
@@ -349,6 +351,7 @@ impl Store {
             priority: None,
             section: None,
             edits: false,
+            sets_up: false,
             archives: false,
             deletes: false,
             invites: false,
@@ -392,6 +395,7 @@ impl Store {
         }
         if member && self.me.role != Role::Guest {
             options.status = Some(channel.project_status);
+            options.sets_up = !channel.is_project || channel.linked_board_id.is_none();
         }
         if options.edits && !general && section != Section::Externals {
             options.priority = Some(channel.priority);
@@ -550,6 +554,14 @@ mod tests {
         assert_eq!((others.priority, others.section), (None, None));
         assert_eq!(others.status, Some(ProjectStatus::Active));
         assert_eq!(store.row_options("dm_ana_me").unwrap().status, None);
+        // Someone else's, and a project without its board: anyone in it can give it one.
+        assert!(others.sets_up && !others.edits);
+        assert!(!store.row_options("ch_old").unwrap().sets_up);
+
+        // Who reads a channel from outside, for the team to know.
+        assert_eq!(store.outsiders_in("ch_out"), ["X"]);
+        assert!(store.outsiders_in("ch_web").is_empty());
+        assert_eq!(store.outsiders().len(), 1);
 
         store.move_channel("ch_bot", "ch_general").unwrap();
         assert_eq!(drawn(&store, false)[4..6], ["  Robot", "  general"]);

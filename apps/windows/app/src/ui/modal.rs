@@ -117,8 +117,7 @@ where
 
 /// A button with an edge and no fill, beside the main one.
 pub fn quiet_button(id: &'static str, label: &'static str) -> Stateful<Div> {
-    div()
-        .id(id)
+    super::kit::reachable(div().id(id))
         .px_4()
         .py_2()
         .rounded_md()
@@ -136,6 +135,11 @@ pub fn heading(text: &'static str) -> Div {
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(color(theme::MUTED))
         .child(text)
+}
+
+/// What is copied goes in one of these: grey, and small.
+pub fn grey(content: impl gpui::IntoElement) -> Div {
+    div().text_color(color(theme::MUTED)).child(content)
 }
 
 pub fn muted(text: impl Into<gpui::SharedString>) -> Div {

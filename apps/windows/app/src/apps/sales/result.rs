@@ -18,6 +18,7 @@ use super::slides::SlidesEditor;
 use super::work::{Work, change};
 use super::{Said, parts};
 use crate::theme::{self, color, tint};
+use crate::ui::message::copyable;
 use crate::ui::{kit, open_link, tip};
 
 struct Draft {
@@ -311,6 +312,30 @@ impl ResultView {
         cx.emit(Said::Toast("Borrador copiado".into()));
     }
 
+    /// All that it says but the draft, which has its own button.
+    fn copy_all(&mut self, cx: &mut Context<Self>) {
+        let result = &self.artifact.result;
+        let mut text = result.summary.clone();
+        for section in &result.sections {
+            text.push_str(&format!("\n\n{}", section.heading));
+            for item in &section.items {
+                let quote = match item.quote.as_str() {
+                    "" => String::new(),
+                    quote => format!("«{quote}»"),
+                };
+                let line = parts::joined([
+                    quote.as_str(),
+                    item.text.as_str(),
+                    item.owner.as_str(),
+                    item.due.as_str(),
+                ]);
+                text.push_str(&format!("\n- {line}"));
+            }
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(text.trim().to_owned()));
+        cx.emit(Said::Toast("Copiado".into()));
+    }
+
     fn mail(&mut self, cx: &mut Context<Self>) {
         if let Some((subject, body)) = self.letter(cx) {
             open_link(&mailto(&subject, &body), cx);
@@ -407,12 +432,12 @@ impl ResultView {
             match exact {
                 true => quote
                     .border_color(color(theme::PRIMARY))
-                    .child(format!("«{}»", item.quote)),
+                    .child(copyable("quote", format!("«{}»", item.quote))),
                 false => quote
                     .border_color(color(theme::BORDER))
                     .italic()
                     .text_color(color(theme::MUTED))
-                    .child(item.quote.clone()),
+                    .child(copyable("quote", item.quote.clone())),
             }
         });
         let ink = if quote.is_some() {
@@ -420,8 +445,11 @@ impl ResultView {
         } else {
             theme::TEXT
         };
-        let text =
-            (!item.text.is_empty()).then(|| div().text_color(color(ink)).child(item.text.clone()));
+        let text = (!item.text.is_empty()).then(|| {
+            div()
+                .text_color(color(ink))
+                .child(copyable("text", item.text.clone()))
+        });
         let owner = match item.owner.as_str() {
             "" => String::new(),
             owner => format!("Responsable: {owner}"),
@@ -477,7 +505,8 @@ impl Render for ResultView {
             artifact.owner_name,
             parts::day_at(artifact.updated_at)
         );
-        let summary = (!result.summary.is_empty()).then(|| div().child(result.summary.clone()));
+        let summary = (!result.summary.is_empty())
+            .then(|| div().child(copyable("summary", result.summary.clone())));
         let sections = result.sections.iter().enumerate();
         let nothing = result
             .is_empty()
@@ -494,7 +523,12 @@ impl Render for ResultView {
                     .gap_2()
                     .child(kit::chip(artifact.flow.label(), theme::SKY))
                     .children(artifact.demo.then(parts::demo_tag))
-                    .child(kit::small(about)),
+                    .child(kit::small(about))
+                    .children((!result.is_empty()).then(|| {
+                        kit::link("copy-all", "Copiar todo")
+                            .text_size(px(12.))
+                            .on_click(cx.listener(|this, _, _, cx| this.copy_all(cx)))
+                    })),
             )
             .children(summary)
             .children(sections.map(|section| self.section(section, cx)))

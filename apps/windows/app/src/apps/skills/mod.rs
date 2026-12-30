@@ -244,43 +244,55 @@ impl Skills {
 
     fn import_all(&mut self, cx: &mut Context<Self>) {
         if self.importing.is_none() {
-            self.import_from(missing(&self.catalog.skills), 0, cx);
+            self.import_from(missing(&self.catalog.skills), cx);
         }
     }
 
     /// One after another, as GitHub only takes so many requests; it stops at the first that
-    /// fails.
-    fn import_from(
-        &mut self,
-        list: Vec<&'static Recommended>,
-        done: usize,
-        cx: &mut Context<Self>,
-    ) {
+    /// fails. It goes on if the page is left, and says how it went wherever one is.
+    fn import_from(&mut self, list: Vec<&'static Recommended>, cx: &mut Context<Self>) {
+        let all = list.len();
+        self.importing = Some(Importing::All(1, all));
         cx.notify();
-        let Some(next) = list.get(done).copied() else {
-            self.importing = None;
-            return cx.emit(AppEvent::Toast(format!("{done} skills importadas")));
-        };
-        self.importing = Some(Importing::All(done + 1, list.len()));
-        let api = self.host.api.clone();
-        let work = async move {
-            let category = Some(next.category);
-            api.import_skill(&next.address(), category, false).await
-        };
-        self.host
-            .ask(work, cx, move |this, answer, cx| match answer {
-                Ok(import) => {
-                    this.catalog.put(import.skill);
-                    this.import_from(list, done + 1, cx);
-                }
-                Err(err) => {
-                    this.importing = None;
-                    let all = list.len();
-                    let says = format!("Se importaron {done} de {all}: {err}");
-                    cx.emit(AppEvent::Toast(says));
+        let host = self.host.clone();
+        cx.spawn(async move |this, cx| {
+            let mut failed = None;
+            let mut done = 0;
+            for next in list {
+                let _ = this.update(cx, |this, cx| {
+                    this.importing = Some(Importing::All(done + 1, all));
                     cx.notify();
+                });
+                let api = host.api.clone();
+                let work = async move {
+                    let category = Some(next.category);
+                    api.import_skill(&next.address(), category, false).await
+                };
+                match host.background.run(work).await {
+                    Ok(Ok(import)) => {
+                        done += 1;
+                        let _ = this.update(cx, |this, _| this.catalog.put(import.skill));
+                    }
+                    Ok(Err(err)) => {
+                        failed = Some(err);
+                        break;
+                    }
+                    // The app is closing.
+                    Err(_) => return,
                 }
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.importing = None;
+                cx.notify();
             });
+            let says = match failed {
+                None => format!("{done} skills importadas"),
+                Some(err) => format!("Se importaron {done} de {all}: {err}"),
+            };
+            host.chat
+                .update(cx, |_, cx| cx.emit(ChatEvent::Toast(says)));
+        })
+        .detach();
     }
 
     // --- The pop-ups ---------------------------------------------------------------------

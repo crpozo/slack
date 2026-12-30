@@ -19,8 +19,9 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, AnyView, App, AppContext as _, ClickEvent, Context, Div, Entity, EventEmitter,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, canvas, div, point, px,
+    InteractiveElement as _, IntoElement, MouseButton, NavigationDirection, ParentElement as _,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Window, canvas, div, point, px,
 };
 use gpui_base::input::{InputEvent, InputState, TextareaState};
 use slack_core::apps::sales::book::{Book, in_order};
@@ -99,10 +100,15 @@ impl Writes {
 
 type Shown = (Entity<ResultView>, Subscription);
 
+/// So many places are remembered, to go back to them.
+const PAST: usize = 30;
+
 pub struct Sales {
     host: Host,
     work: Entity<Work>,
     place: Place,
+    /// Where one was before, the latest last.
+    past: Vec<Place>,
     /// What an address asks for besides its place, until the records are here.
     address: Option<Address>,
 
@@ -153,6 +159,11 @@ pub struct Sales {
 impl EventEmitter<AppEvent> for Sales {}
 
 impl Page for Sales {
+    /// The sidebar's address: back to one's own panel.
+    fn go(&mut self, _: &[String], window: &mut Window, cx: &mut Context<Self>) {
+        self.open("", window, cx);
+    }
+
     fn asked(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.open(query, window, cx);
     }
@@ -255,6 +266,7 @@ impl Sales {
             host,
             work,
             place: address.place.clone(),
+            past: Vec::new(),
             address: Some(address),
             period: Period::default(),
             owner,
@@ -314,7 +326,22 @@ impl Sales {
 
     // --- Going around --------------------------------------------------------------------
 
+    /// To where one was.
+    fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(place) = self.past.pop() {
+            let past = std::mem::take(&mut self.past);
+            self.go(place, window, cx);
+            self.past = past;
+        }
+    }
+
     fn go(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        if place != self.place {
+            if self.past.len() == PAST {
+                self.past.remove(0);
+            }
+            self.past.push(self.place.clone());
+        }
         if place.tab != self.place.tab {
             self.drill = None;
             self.period = Period::default();
@@ -836,6 +863,13 @@ impl Render for Sales {
                     .py(px(6.))
                     .border_b_1()
                     .border_color(color(theme::BORDER))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .children((!self.past.is_empty()).then(|| {
+                        kit::tool("back", Icon::ChevronLeft, "Volver a donde estabas")
+                            .on_click(cx.listener(|this, _, window, cx| this.back(window, cx)))
+                    }))
                     .child(self.tabs(cx)),
             )
             .child(
@@ -844,6 +878,12 @@ impl Render for Sales {
                     .min_h_0()
                     .child(kit::scrolls("sales", &self.scroll, content)),
             );
-        kit::page(header, body).children(self.over(window, cx))
+        kit::page(header, body)
+            // The mouse's own button.
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|this, _, window, cx| this.back(window, cx)),
+            )
+            .children(self.over(window, cx))
     }
 }

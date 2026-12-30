@@ -220,6 +220,10 @@ impl Bell {
         self.0.truncate(KEPT);
     }
 
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
     /// Whether anything changed.
     pub fn read_all(&mut self) -> bool {
         self.read(|_| true)

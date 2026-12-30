@@ -48,7 +48,7 @@ use crate::apps::notes::{Asks, NotePanel, SendToBoard};
 use crate::apps::tasks::{BoardPane, TimeLog};
 use crate::apps::team::Team;
 use crate::apps::vault::ShareFromVault;
-use crate::apps::{AppEvent, Desk, Host};
+use crate::apps::{AppEvent, Desk, Host, Sheet};
 use crate::assets::{Icon, icon};
 use crate::calls::{Calls, CallsEvent};
 use crate::chat::{Chat, ChatEvent};
@@ -172,6 +172,9 @@ enum Screen {
     Chat(Box<Open>),
 }
 
+/// See `Sheet::leaving`.
+type Leaving = Box<dyn Fn(&mut Window, &mut App) -> bool>;
+
 enum Overlay {
     Palette(Entity<Palette>, #[allow(dead_code)] Subscription),
     Picture(Entity<Lightbox>, #[allow(dead_code)] Subscription),
@@ -181,7 +184,7 @@ enum Overlay {
     Preferences(Entity<Preferences>, #[allow(dead_code)] Subscription),
     /// Something of an app over the chat: scheduling a meeting, sharing from the Vault.
     #[allow(dead_code)]
-    Sheet(gpui::AnyView, Subscription),
+    Sheet(gpui::AnyView, Subscription, Leaving),
 }
 
 /// Who has something open over the conversation. A window inside the app is over all that the
@@ -239,6 +242,8 @@ pub struct Shell {
     toast: Option<(String, Option<PathBuf>, Task<()>)>,
     /// The edge between the conversation and what is beside it is held.
     resizing: bool,
+    /// The same, of the sidebar.
+    widening: bool,
     tray: Option<Tray>,
     updates: Updates,
     update: Option<Ready>,
@@ -338,6 +343,7 @@ impl Shell {
             overlay: None,
             toast: None,
             resizing: false,
+            widening: false,
             tray: None,
             updates: Updates::default(),
             update: None,
@@ -544,6 +550,9 @@ impl Shell {
                     ConversationEvent::Edit(id) => {
                         this.open_form(Form::Edit(id.clone()), window, cx)
                     }
+                    ConversationEvent::SetUp(id) => {
+                        this.open_form(Form::SetUp(id.clone()), window, cx)
+                    }
                     ConversationEvent::Notes(message, asks) => {
                         let Some(note) = Note::of(message) else {
                             return;
@@ -669,10 +678,14 @@ impl Shell {
             }
             ChatEvent::SignOut => {
                 self.with_calls(cx, Calls::close);
-                self.with_web(cx, |web, cx| web.close(cx));
                 if let Screen::Chat(open) = &self.screen {
+                    // The others see them go.
+                    if let Some((music, _)) = &open.music {
+                        music.update(cx, |music, cx| music.leave(cx));
+                    }
                     open.chat.update(cx, |chat, _| chat.close());
                 }
+                self.with_web(cx, |web, cx| web.close(cx));
                 if let Some(session) = self.session.take() {
                     // On the thread that writes the local copy, so after any write under way.
                     drop(self.background.run(async move { session.sign_out() }));
@@ -840,6 +853,39 @@ impl Shell {
         self.sync_board(window, cx);
     }
 
+    /// The edge of the sidebar, to drag it; twice in a row, as it came.
+    fn sidebar_edge(&self, cx: &Context<Self>) -> Option<gpui::Div> {
+        if cx.global::<Settings>().rail {
+            return None;
+        }
+        let held = self.widening.then(|| {
+            let shell = cx.weak_entity();
+            kit::follow_pointer(move |to, done, _, cx| {
+                let width = f32::from(to.x).clamp(sidebar::LEAST, sidebar::MOST);
+                let _ = shell.update(cx, |this, cx| {
+                    cx.global_mut::<Settings>().sidebar_width = width;
+                    if done {
+                        this.widening = false;
+                        Settings::keep(cx);
+                    }
+                    cx.notify();
+                });
+            })
+        });
+        let edge = edge("sidebar-edge").right(px(-3.)).on_mouse_down(
+            gpui::MouseButton::Left,
+            cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                this.widening = event.click_count == 1;
+                if event.click_count == 2 {
+                    let usual = Settings::default().sidebar_width;
+                    Settings::change(cx, |settings| settings.sidebar_width = usual);
+                }
+                cx.notify();
+            }),
+        );
+        Some(div().absolute().inset_0().child(edge).children(held))
+    }
+
     /// What is beside the conversation, its width dragged by its edge.
     fn beside(&self, view: AnyElement, thread: bool, cx: &Context<Self>) -> gpui::Div {
         let settings = cx.global::<Settings>();
@@ -851,10 +897,7 @@ impl Shell {
             let shell = cx.weak_entity();
             kit::follow_pointer(move |to, done, window, cx| {
                 let all = f32::from(window.viewport_size().width);
-                let left = match cx.global::<Settings>().rail {
-                    true => sidebar::RAIL,
-                    false => sidebar::WIDTH,
-                };
+                let left = sidebar_width(cx.global::<Settings>());
                 let most = (all - left - LEAST).max(BESIDE);
                 let width = (all - f32::from(to.x)).clamp(BESIDE, most);
                 let _ = shell.update(cx, |this, cx| {
@@ -871,22 +914,13 @@ impl Shell {
                 });
             })
         });
-        let edge = div()
-            .id("edge")
-            .absolute()
-            .left(px(-3.))
-            .top_0()
-            .w(px(7.))
-            .h_full()
-            .cursor_col_resize()
-            .hover(|s| s.bg(tint(theme::PRIMARY, 0.4)))
-            .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.resizing = true;
-                    cx.notify();
-                }),
-            );
+        let edge = edge("edge").left(px(-3.)).on_mouse_down(
+            gpui::MouseButton::Left,
+            cx.listener(|this, _, _, cx| {
+                this.resizing = true;
+                cx.notify();
+            }),
+        );
         div()
             .relative()
             .w(px(width))
@@ -902,7 +936,7 @@ impl Shell {
     }
 
     /// Something of an app over whatever is there.
-    fn open_sheet<V: Render + gpui::EventEmitter<AppEvent>>(
+    fn open_sheet<V: Sheet>(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -918,7 +952,13 @@ impl Shell {
         let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
             this.on_app(event, window, cx)
         });
-        self.put_over(Some(Overlay::Sheet(view.into(), events)), cx);
+        let sheet = view.downgrade();
+        let leaving: Leaving = Box::new(move |window, cx| {
+            sheet
+                .update(cx, |sheet, cx| sheet.leaving(window, cx))
+                .unwrap_or(false)
+        });
+        self.put_over(Some(Overlay::Sheet(view.into(), events, leaving)), cx);
     }
 
     /// Back to the conversation; all of the app is freed.
@@ -1380,7 +1420,16 @@ impl Shell {
 
     /// Closes what is open over the rest. False: nothing was, or it has its own keys.
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if kit::close_list(cx) {
+            return true;
+        }
         match &self.overlay {
+            Some(Overlay::Sheet(_, _, leaving)) => {
+                if !leaving(window, cx) {
+                    self.close_overlay(window, cx);
+                }
+                return true;
+            }
             Some(Overlay::Palette(..) | Overlay::Picture(..)) => return false,
             Some(Overlay::Preferences(view, _)) => {
                 if !view.update(cx, |view, cx| view.dismiss(cx)) {
@@ -1504,13 +1553,12 @@ impl Shell {
             .flex()
             .child(
                 div()
-                    .w(px(match cx.global::<Settings>().rail {
-                        true => sidebar::RAIL,
-                        false => sidebar::WIDTH,
-                    }))
+                    .relative()
+                    .w(px(sidebar_width(cx.global::<Settings>())))
                     .h_full()
                     .flex_none()
-                    .child(side(open.sidebar.clone().into())),
+                    .child(side(open.sidebar.clone().into()))
+                    .children(self.sidebar_edge(cx)),
             )
             .child(
                 div()
@@ -1564,7 +1612,7 @@ impl Render for Shell {
             Overlay::Form(view, _) => view.clone().into_any_element(),
             Overlay::Reader(view, _) => view.clone().into_any_element(),
             Overlay::Preferences(view, _) => view.clone().into_any_element(),
-            Overlay::Sheet(view, _) => view.clone().into_any_element(),
+            Overlay::Sheet(view, ..) => view.clone().into_any_element(),
         });
         div()
             .relative()
@@ -1636,6 +1684,25 @@ impl Render for Shell {
     }
 }
 
+fn sidebar_width(settings: &Settings) -> f32 {
+    match settings.rail {
+        true => sidebar::RAIL,
+        false => settings.sidebar_width.clamp(sidebar::LEAST, sidebar::MOST),
+    }
+}
+
+/// Between two sides, to make one wider.
+fn edge(id: &'static str) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .absolute()
+        .top_0()
+        .w(px(7.))
+        .h_full()
+        .cursor_col_resize()
+        .hover(|s| s.bg(tint(theme::PRIMARY, 0.4)))
+}
+
 /// A quiet square button with only an icon.
 pub fn icon_button(
     id: impl Into<gpui::ElementId>,
@@ -1701,8 +1768,7 @@ pub fn tip(text: SharedString) -> impl Fn(&mut Window, &mut App) -> gpui::AnyVie
 }
 
 pub fn button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
+    kit::reachable(div().id(id))
         .px_4()
         .py_2()
         .rounded_md()

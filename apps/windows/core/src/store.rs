@@ -356,6 +356,38 @@ impl Store {
         people
     }
 
+    /// People from outside who already come in through some channel or board.
+    pub fn outsiders(&self) -> Vec<Person> {
+        let guests = self.users.values().filter(|u| u.role == Role::Guest);
+        let mut people: Vec<Person> = guests
+            .map(|u| Person {
+                user_id: u.user_id.clone(),
+                name: self.name_of(&u.user_id),
+                email: u.email.clone(),
+                online: false,
+            })
+            .collect();
+        people.sort_by_cached_key(|p| (normalize_for_search(&p.name), p.user_id.clone()));
+        people
+    }
+
+    /// The names of who reads a private channel from outside the team. For the team to know:
+    /// nobody when it is a guest who asks.
+    pub fn outsiders_in(&self, channel_id: &str) -> Vec<String> {
+        let channel = self.channels.get(channel_id);
+        let private = channel.filter(|c| c.kind == ChannelType::Private);
+        if self.me.role == Role::Guest {
+            return Vec::new();
+        }
+        let members = private.map(|c| c.members.as_slice()).unwrap_or_default();
+        let guest = |id: &&String| self.users.get(*id).is_some_and(|u| u.role == Role::Guest);
+        members
+            .iter()
+            .filter(guest)
+            .map(|id| self.name_of(id))
+            .collect()
+    }
+
     /// The conversation with someone, or how to ask the server for it: its answer is
     /// `ServerEvent::DmOpened` with the same request id.
     #[allow(clippy::result_large_err)]

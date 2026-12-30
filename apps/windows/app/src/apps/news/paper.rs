@@ -5,10 +5,11 @@
 use std::ops::Range;
 
 use gpui::{
-    App, ClickEvent, Div, Entity, FontStyle, FontWeight, HighlightStyle, InteractiveElement as _,
-    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    StyledText, Window, div, px,
+    App, ClickEvent, Div, ElementId, Entity, FontStyle, FontWeight, HighlightStyle,
+    InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
+use gpui_base::SelectableText;
 use slack_core::apps::news::{
     ClaudeAlert, DeepDive, Evidence, ModelStatus, Source, Story, Takeaway, Trend, Watched,
     full_date, highlight, time_ago,
@@ -18,6 +19,7 @@ use super::picture::cover;
 use crate::assets::{Icon, icon};
 use crate::theme::{self, Token, color, tint};
 use crate::ui::images::Images;
+use crate::ui::message::copyable;
 use crate::ui::{kit, open_link, tip};
 
 /// The headlines' letter. The web's comes from the internet; this one is Windows'.
@@ -31,11 +33,15 @@ pub fn opens(link: &str) -> impl Fn(&ClickEvent, &mut Window, &mut App) + use<> 
 }
 
 pub fn serif(text: impl Into<SharedString>, side: f32) -> Div {
+    in_serif(text.into(), side)
+}
+
+fn in_serif(content: impl IntoElement, side: f32) -> Div {
     div()
         .font_family(SERIF)
         .text_size(px(side))
         .line_height(px((side * 1.22).round()))
-        .child(text.into())
+        .child(content)
 }
 
 /// Small capitals, as a typewriter's: where something comes from, and when.
@@ -85,20 +91,26 @@ fn two(number: usize) -> String {
 }
 
 /// A text some of which stands out.
-fn marked(text: String, marks: Vec<Range<usize>>, tone: Token, italic: bool) -> StyledText {
+fn marked(
+    id: impl Into<ElementId>,
+    text: String,
+    marks: Vec<Range<usize>>,
+    tone: Token,
+    italic: bool,
+) -> SelectableText {
     let style = HighlightStyle {
         color: Some(color(tone).into()),
         font_weight: Some(FontWeight::SEMIBOLD),
         font_style: italic.then_some(FontStyle::Italic),
         ..HighlightStyle::default()
     };
-    StyledText::new(text).with_highlights(marks.into_iter().map(|mark| (mark, style)))
+    copyable(id, text).highlights(marks.into_iter().map(|mark| (mark, style)))
 }
 
 /// A text that begins with what it is about, in green.
-fn begins(start: &str, rest: &str, italic: bool) -> StyledText {
+fn begins(id: impl Into<ElementId>, start: &str, rest: &str, italic: bool) -> SelectableText {
     let whole = format!("{start}{rest}");
-    marked(whole, vec![0..start.len()], theme::ACCENT, italic)
+    marked(id, whole, vec![0..start.len()], theme::ACCENT, italic)
 }
 
 /// "TECHCRUNCH · HACE 3 H", and the whole date for whoever rests the pointer on it.
@@ -186,7 +198,7 @@ pub fn alert(
         div()
             .text_color(tint(theme::TEXT, 0.75))
             .line_height(px(22.))
-            .child(alert.summary.clone())
+            .child(copyable("alert-summary", alert.summary.clone()))
     });
     div()
         .w_full()
@@ -292,7 +304,7 @@ fn lead(story: &Story, now: i64, images: &Entity<Images>, cx: &App) -> Stateful<
             .border_color(color(theme::PRIMARY))
             .text_size(px(15.))
             .line_height(px(24.))
-            .child(begins("Por qué importa — ", why, true))
+            .child(begins("lead-why", "Por qué importa — ", why, true))
     });
     let summary = (!story.summary.is_empty()).then(|| {
         div()
@@ -409,7 +421,12 @@ pub fn impact(takeaways: &[Takeaway], none: Div, width: f32) -> Div {
                 .border_color(color(theme::PRIMARY))
                 .text_size(px(13.))
                 .line_height(px(21.))
-                .child(begins("Cómo hacerlo en MindfulTech: ", example, false))
+                .child(begins(
+                    ("example", ix),
+                    "Cómo hacerlo en MindfulTech: ",
+                    example,
+                    false,
+                ))
         });
         card()
             .flex()
@@ -425,7 +442,7 @@ pub fn impact(takeaways: &[Takeaway], none: Div, width: f32) -> Div {
                 div()
                     .line_height(px(22.))
                     .text_color(tint(theme::TEXT, 0.7))
-                    .child(it.body.clone()),
+                    .child(copyable(("action", ix), it.body.clone())),
             )
             .children(example)
     });
@@ -454,7 +471,7 @@ pub fn trends(trends: &[Trend], width: f32) -> Div {
                 div()
                     .line_height(px(23.))
                     .text_color(tint(theme::TEXT, 0.75))
-                    .child(marked(text, marks, theme::TEXT, false)),
+                    .child(marked(("trend", ix), text, marks, theme::TEXT, false)),
             )
             .child(div().pt_1().flex().flex_col().gap(px(6.)).children(stories))
     });
@@ -478,7 +495,7 @@ pub fn deep(deep: &DeepDive, width: f32) -> Div {
         )
         .child(meta(&deep.source_name))
         .child(
-            serif(deep.context.clone(), 18.)
+            in_serif(copyable("deep-context", deep.context.clone()), 18.)
                 .max_w(px(680.))
                 .line_height(px(30.))
                 .text_color(tint(theme::TEXT, 0.85)),
@@ -490,7 +507,12 @@ pub fn deep(deep: &DeepDive, width: f32) -> Div {
             .gap_3()
             .line_height(px(22.))
             .child(kicker(&two(ix + 1)).flex_none().line_height(px(22.)))
-            .child(div().flex_1().min_w_0().child(text.clone()));
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(copyable(("change", ix), text.clone())),
+            );
         match ix {
             0 => row.pt_0(),
             _ => row.border_t_1().border_color(color(theme::BORDER)),
@@ -504,8 +526,8 @@ pub fn deep(deep: &DeepDive, width: f32) -> Div {
             .child(kicker("Qué cambia para nosotros"))
             .child(div().flex().flex_col().children(changes))
     });
-    let questions = deep.questions.iter().map(|text| {
-        serif(text.clone(), 17.)
+    let questions = deep.questions.iter().enumerate().map(|(ix, text)| {
+        in_serif(copyable(("question", ix), text.clone()), 17.)
             .italic()
             .line_height(px(25.))
             .text_color(tint(theme::TEXT, 0.8))
@@ -554,7 +576,12 @@ pub fn watch(items: &[Watched], width: f32) -> Div {
             .gap_2()
             .child(kicker(&two(ix + 1)))
             .child(serif(it.topic.clone(), 19.))
-            .child(kit::muted(it.text.clone()).line_height(px(22.)))
+            .child(
+                div()
+                    .text_color(color(theme::MUTED))
+                    .line_height(px(22.))
+                    .child(copyable(("watch", ix), it.text.clone())),
+            )
     });
     part()
         .child(title("Para seguir de cerca", "Los próximos días"))

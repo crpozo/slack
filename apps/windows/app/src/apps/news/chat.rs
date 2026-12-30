@@ -8,10 +8,11 @@ use gpui::{
 };
 use gpui_base::input::{InputEvent, Textarea, TextareaState};
 use slack_core::apps::assistant::Speaker;
-use slack_core::apps::news::{Citation, Said, with_links};
+use slack_core::apps::news::{Citation, MAX_QUESTION, Said, with_links};
 
 use super::today::Today;
 use crate::apps::AppEvent;
+use crate::apps::tasks::keep_to;
 use crate::assets::{Icon, icon};
 use crate::theme::{self, color, tint};
 use crate::ui::message::markdown;
@@ -42,11 +43,18 @@ impl NewsChat {
         draft.update(cx, |input, cx| input.set_submit_on_enter(true, cx));
         let _events = [
             cx.observe(&today, |this, _, cx| this.follow(cx)),
-            cx.subscribe_in(&draft, window, |this, _, event, window, cx| match event {
-                InputEvent::PressEnter { shift: false, .. } => this.submit(window, cx),
-                InputEvent::Change => cx.notify(),
-                _ => {}
-            }),
+            cx.subscribe_in(
+                &draft,
+                window,
+                |this, draft, event, window, cx| match event {
+                    InputEvent::PressEnter { shift: false, .. } => this.submit(window, cx),
+                    InputEvent::Change => {
+                        keep_to(draft, MAX_QUESTION, window, cx);
+                        cx.notify();
+                    }
+                    _ => {}
+                },
+            ),
         ];
         let scroll = ScrollHandle::new();
         scroll.scroll_to_bottom();

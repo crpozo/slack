@@ -11,6 +11,7 @@ use gpui::{
 use gpui_base::input::{InputEvent, Textarea, TextareaState};
 use slack_core::apps::assistant::{Speaker, Turn};
 
+use super::tasks::keep_to;
 use super::{AppEvent, Host};
 use crate::assets::{Icon, icon};
 use crate::theme::{self, color, tint};
@@ -45,6 +46,8 @@ pub struct Assistant {
 
 impl EventEmitter<AppEvent> for Assistant {}
 
+impl crate::apps::Sheet for Assistant {}
+
 impl Assistant {
     pub fn new(
         host: Host,
@@ -62,15 +65,19 @@ impl Assistant {
             input.set_submit_on_enter(true, cx);
             input.focus(window, cx);
         });
-        let _typed = cx.subscribe_in(
-            &question,
-            window,
-            |this, _, event, window, cx| match event {
-                InputEvent::PressEnter { shift: false, .. } => this.submit(window, cx),
-                InputEvent::Change => cx.notify(),
-                _ => {}
-            },
-        );
+        let _typed =
+            cx.subscribe_in(
+                &question,
+                window,
+                |this, question, event, window, cx| match event {
+                    InputEvent::PressEnter { shift: false, .. } => this.submit(window, cx),
+                    InputEvent::Change => {
+                        keep_to(question, MAX_QUESTION, window, cx);
+                        cx.notify();
+                    }
+                    _ => {}
+                },
+            );
         let turns = cx.default_global::<Asked>().0.get(&channel_id).cloned();
         Self {
             host,

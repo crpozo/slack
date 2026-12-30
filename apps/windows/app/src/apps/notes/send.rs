@@ -38,6 +38,8 @@ pub struct SendToBoard {
 }
 
 impl EventEmitter<AppEvent> for SendToBoard {}
+
+impl crate::apps::Sheet for SendToBoard {}
 impl EventEmitter<Sent> for SendToBoard {}
 
 impl SendToBoard {

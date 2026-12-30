@@ -140,6 +140,8 @@ pub struct Vault {
     loading: bool,
     error: Option<String>,
     sheet: Option<(AnyView, Subscription)>,
+    /// It is a new secret being written: that can be saved with the Vault closed.
+    creating: bool,
     /// About to be: it is asked first.
     deleting: Option<Secret>,
     scroll: UniformListScrollHandle,
@@ -210,6 +212,7 @@ impl Vault {
             loading: false,
             error: None,
             sheet: None,
+            creating: false,
             deleting: None,
             scroll: UniformListScrollHandle::new(),
             _subscriptions,
@@ -224,9 +227,12 @@ impl Vault {
 
     // --- Open and closed -----------------------------------------------------------------
 
-    /// Nothing of the Vault stays: neither on screen nor in memory.
+    /// Nothing of the Vault stays: neither on screen nor in memory. Only a new secret half
+    /// written, which isn't in it yet.
     fn shut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sheet = None;
+        if !self.creating {
+            self.sheet = None;
+        }
         self.deleting = None;
         self.loading = false;
         self.error = None;
@@ -343,8 +349,10 @@ impl Vault {
 
     fn open_form(&mut self, editing: Option<Secret>, window: &mut Window, cx: &mut Context<Self>) {
         let (host, lock) = (self.host.clone(), self.lock.clone());
+        let creating = editing.is_none();
         let form = cx.new(|cx| SecretForm::new(host, lock, editing, window, cx));
         self.show(form, cx);
+        self.creating = creating;
     }
 
     fn open_reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -377,6 +385,7 @@ impl Vault {
             cx.notify();
         });
         self.sheet = Some((view.into(), events));
+        self.creating = false;
         cx.notify();
     }
 

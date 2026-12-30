@@ -93,10 +93,10 @@ impl SkillForm {
             }),
         ];
         for input in [&name, &description] {
-            _typing.push(cx.subscribe(input, |_, _, event, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
+            _typing.push(cx.subscribe(input, |this, _, event, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => this.save(cx),
+                _ => {}
             }));
         }
         let category = editing

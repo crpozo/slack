@@ -181,9 +181,11 @@ pub struct ChannelChange {
     pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
-    /// `true` comes with a new board, named after the channel.
+    /// `true` comes with its `board`; `false` unlinks it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_project: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub board: Option<ProjectBoard>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub informational: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -192,6 +194,17 @@ pub struct ChannelChange {
     pub priority: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project_status: Option<ProjectStatus>,
+}
+
+/// The board a channel gets on becoming a project: a new one with its name, or one there is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "mode", rename_all = "lowercase")]
+pub enum ProjectBoard {
+    Create,
+    #[serde(rename_all = "camelCase")]
+    Link {
+        board_id: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -755,8 +768,8 @@ pub enum ClientAction {
     CreateChannel {
         name: String,
         private: bool,
-        /// With a board of its own.
-        project: bool,
+        /// A project, with this board.
+        project: Option<ProjectBoard>,
         request_id: String,
     },
     #[serde(rename = "channel", serialize_with = "invite")]
@@ -848,9 +861,6 @@ fn change_channel<S: Serializer>(
     to: S,
 ) -> Result<S::Ok, S::Error> {
     let mut body = json!(change);
-    if change.is_project == Some(true) {
-        body["board"] = json!({ "mode": "create" });
-    }
     body["op"] = json!("update");
     body["channelId"] = json!(channel_id);
     body.serialize(to)
@@ -859,16 +869,16 @@ fn change_channel<S: Serializer>(
 fn create_channel<S: Serializer>(
     name: &str,
     private: &bool,
-    project: &bool,
+    project: &Option<ProjectBoard>,
     request_id: &str,
     to: S,
 ) -> Result<S::Ok, S::Error> {
     let visibility = if *private { "private" } else { "public" };
     let mut body = json!({ "op": "create", "name": name, "visibility": visibility,
         "requestId": request_id });
-    if *project {
+    if let Some(board) = project {
         body["isProject"] = json!(true);
-        body["board"] = json!({ "mode": "create" });
+        body["board"] = json!(board);
     }
     body.serialize(to)
 }
@@ -1053,6 +1063,44 @@ mod tests {
                 download: None,
             }),
             json!({ "action": "presign", "op": "get", "requestId": "r1", "key": "k" })
+        );
+    }
+
+    #[test]
+    fn a_project_says_which_board_it_gets() {
+        let written = |action: &ClientAction| serde_json::to_value(action).unwrap();
+        let link = ProjectBoard::Link {
+            board_id: "b_1".into(),
+        };
+        let made = ClientAction::CreateChannel {
+            name: "Web".into(),
+            private: true,
+            project: Some(link.clone()),
+            request_id: "r".into(),
+        };
+        assert_eq!(
+            written(&made),
+            json!({ "action": "channel", "op": "create", "name": "Web", "visibility": "private",
+                "requestId": "r", "isProject": true,
+                "board": { "mode": "link", "boardId": "b_1" } })
+        );
+        let change = |is_project, board| ClientAction::ChangeChannel {
+            channel_id: "ch_1".into(),
+            change: ChannelChange {
+                is_project: Some(is_project),
+                board,
+                ..Default::default()
+            },
+        };
+        assert_eq!(
+            written(&change(true, Some(ProjectBoard::Create))),
+            json!({ "action": "channel", "op": "update", "channelId": "ch_1", "isProject": true,
+                "board": { "mode": "create" } })
+        );
+        assert_eq!(
+            written(&change(false, None)),
+            json!({ "action": "channel", "op": "update", "channelId": "ch_1",
+                "isProject": false })
         );
     }
 

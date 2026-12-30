@@ -12,11 +12,15 @@ use futures::channel::mpsc::{self, UnboundedReceiver};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 use serde_json::Value;
 use slack_core::Background;
-use slack_core::api::{Api, ApiError, LinkPreview, Page, SearchResponse, SharedFile, SharedLink};
+use slack_core::api::{
+    Api, ApiError, Invited, LinkPreview, Page, SearchResponse, SharedFile, SharedLink,
+};
 use slack_core::apps::notes;
+use slack_core::apps::tasks::Board;
 use slack_core::files::{self, Meta, Source};
 use slack_core::model::{
-    Attachment, ChannelChange, ClientAction, GENERAL_CHANNEL_ID, ListOp, Message, ServerEvent,
+    Attachment, ChannelChange, ClientAction, GENERAL_CHANNEL_ID, ListOp, Message, ProjectBoard,
+    ServerEvent,
 };
 use slack_core::net::{Connection, Status, Update};
 use slack_core::notify::{Alert, alert_for, alert_for_app};
@@ -560,7 +564,7 @@ impl Chat {
         &mut self,
         name: String,
         private: bool,
-        project: bool,
+        project: Option<ProjectBoard>,
         people: Vec<String>,
     ) {
         let request_id = format!("ch-{}", now_ms());
@@ -580,6 +584,28 @@ impl Chat {
                 user_ids,
             });
         }
+    }
+
+    /// The boards this person sees, to link one to a channel.
+    pub fn boards(&self, cx: &mut Context<Self>) -> Task<Result<Vec<Board>, String>> {
+        self.ask(async move |api| api.boards().await, cx)
+    }
+
+    pub fn invite_by_email(
+        &self,
+        channel_id: String,
+        email: String,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Invited, String>> {
+        self.ask(
+            async move |api| api.invite_by_email(&channel_id, &email).await,
+            cx,
+        )
+    }
+
+    /// Who there is, again: someone has just been given an account.
+    pub fn refresh_people(&mut self) {
+        self.send(ClientAction::User { op: ListOp::List });
     }
 
     pub fn remove_member(&mut self, channel_id: &str, user_id: &str) {
@@ -1252,6 +1278,12 @@ impl Chat {
             self.send(ClientAction::AlertsRead {});
             self.bell_changed(cx);
         }
+    }
+
+    /// Only here: the other devices keep theirs.
+    pub fn clear_bell(&mut self, cx: &mut Context<Self>) {
+        self.store.bell.clear();
+        self.bell_changed(cx);
     }
 
     /// The app that covers the conversation, by its address; `None`: the conversation shows.

@@ -12,8 +12,8 @@ use gpui::{
     Pixels, Point, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Task, Window, anchored, canvas, deferred, div, list, px,
 };
-use gpui_base::Scrollbar;
-use slack_core::links::Video;
+use gpui_base::{Scrollbar, TextSelection};
+use slack_core::links::{self, Video};
 use slack_core::model::{Attachment, Channel, ChannelChange, ChannelType, Message, Role, WhatsApp};
 use slack_core::store::{Mark, Store, is_grouped};
 
@@ -22,7 +22,7 @@ use super::composer::{ComposerEvent, ComposerView};
 use super::details::Tab;
 use super::emoji::{EmojiEvent, EmojiPicker};
 use super::images::Images;
-use super::kit::quiet;
+use super::kit::{self, quiet};
 use super::spot::Spot;
 use super::{Cover, icon_button, message, sidebar, tip, when};
 use crate::apps::notes::Asks;
@@ -101,6 +101,8 @@ pub enum ConversationEvent {
     /// The conversation's files, pins and people.
     Details(Tab),
     Edit(String),
+    /// A board for a channel that has none.
+    SetUp(String),
     Invite(String),
     /// A meeting with who is in this conversation.
     Schedule(String),
@@ -131,6 +133,8 @@ enum Row {
 struct Menu {
     sk: String,
     at: Point<Pixels>,
+    /// The text that was selected.
+    selection: String,
     kind: MenuKind,
 }
 
@@ -170,6 +174,9 @@ pub struct ConversationView {
     secrets: HashMap<String, (Entity<SecretCard>, Subscription)>,
     /// There is something beside it: the header keeps only what matters most.
     narrow: bool,
+    /// When the card of a meeting will say something else.
+    meeting_at: Option<i64>,
+    _meeting: Task<()>,
     _reveal: Task<()>,
     _typing: Task<()>,
     _subscriptions: [Subscription; 4],
@@ -253,6 +260,8 @@ impl ConversationView {
             room: (0., 0.),
             secrets: HashMap::new(),
             narrow: false,
+            meeting_at: None,
+            _meeting: Task::ready(()),
             _reveal: Task::ready(()),
             _typing: Task::ready(()),
             _subscriptions,
@@ -571,7 +580,37 @@ impl ConversationView {
         self.ids = ids;
         self.keys = keys;
         self.rows = rows;
+        self.wait_for_meetings(cx);
         cx.notify();
+    }
+
+    /// A card says that its meeting starts without anything else happening: one timer, to the
+    /// first of the loaded ones that has something to say.
+    fn wait_for_meetings(&mut self, cx: &mut Context<Self>) {
+        let now = now_ms();
+        let messages = self.side.messages(&self.chat.read(cx).store);
+        let next = messages
+            .iter()
+            .filter_map(|message| message::turns_at(message, now))
+            .min();
+        if next == self.meeting_at {
+            return;
+        }
+        self.meeting_at = next;
+        self._meeting = match next {
+            None => Task::ready(()),
+            Some(at) => cx.spawn(async move |this, cx| {
+                let wait = Duration::from_millis((at - now).max(0) as u64 + 250);
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.meeting_at = None;
+                    this.wait_for_meetings(cx);
+                    // The card may be taller now, with its button.
+                    this.list.remeasure();
+                    cx.notify();
+                });
+            }),
+        };
     }
 
     // --- What the message's own buttons do -------------------------------------------------
@@ -589,10 +628,17 @@ impl ConversationView {
             .update(cx, |chat, cx| chat.retry(client_id, in_thread, cx));
     }
 
-    pub(super) fn open_menu(&mut self, sk: String, at: Point<Pixels>, cx: &mut Context<Self>) {
+    pub(super) fn open_menu(
+        &mut self,
+        sk: String,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.menu = Some(Menu {
             sk,
             at,
+            selection: TextSelection::selected_text(window, cx),
             kind: MenuKind::Actions { deleting: false },
         });
         cx.notify();
@@ -619,6 +665,7 @@ impl ConversationView {
         self.menu = Some(Menu {
             sk,
             at,
+            selection: String::new(),
             kind: MenuKind::Emoji(picker, events),
         });
         cx.notify();
@@ -782,6 +829,17 @@ impl ConversationView {
                 .child(dot)
                 .child(says)
         });
+        let outside = (!store.outsiders_in(id).is_empty()).then(|| {
+            kit::chip("External", theme::WARNING)
+                .id("external")
+                .cursor_pointer()
+                .tooltip(tip(
+                    "People from outside MindfulTech are in this channel".into()
+                ))
+                .on_click(
+                    cx.listener(|_, _, _, cx| cx.emit(ConversationEvent::Details(Tab::Members))),
+                )
+        });
         let topic = channel.topic.clone().filter(|t| !t.is_empty());
         let topic = topic.map(|topic| {
             div()
@@ -813,6 +871,7 @@ impl ConversationView {
                         })),
                 )
                 .children(presence)
+                .children(outside)
                 .children(self.board_button(channel, cx))
                 .child(self.measured(cx))
                 .children((!self.narrow).then(|| self.segments(pins, cx)))
@@ -991,6 +1050,14 @@ impl ConversationView {
                     ConversationEvent::Edit,
                 )
             }))
+            .children((options.sets_up && !options.edits).then(|| {
+                item(
+                    "set-up",
+                    Icon::Kanban,
+                    "Turn on Task Manager",
+                    ConversationEvent::SetUp,
+                )
+            }))
             .child(
                 entry("in-browser", Icon::Link, "Open in browser").on_click(cx.listener(
                     move |this, _, _, cx| {
@@ -1150,7 +1217,9 @@ impl ConversationView {
         let menu = self.menu.as_ref()?;
         let content = match &menu.kind {
             MenuKind::Emoji(picker, _) => picker.clone().into_any_element(),
-            MenuKind::Actions { deleting } => self.menu_actions(&menu.sk, *deleting, cx)?,
+            MenuKind::Actions { deleting } => {
+                self.menu_actions(&menu.sk, &menu.selection, *deleting, cx)?
+            }
         };
         let close = cx.listener(|this, _, _, cx| {
             this.menu = None;
@@ -1168,7 +1237,13 @@ impl ConversationView {
         )
     }
 
-    fn menu_actions(&self, sk: &str, deleting: bool, cx: &Context<Self>) -> Option<AnyElement> {
+    fn menu_actions(
+        &self,
+        sk: &str,
+        selection: &str,
+        deleting: bool,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
         let store = &self.chat.read(cx).store;
         let message = store.message(sk)?;
         type Act = fn(&mut ConversationView, String, &mut Window, &mut Context<ConversationView>);
@@ -1176,7 +1251,8 @@ impl ConversationView {
             let glyph = match id {
                 "reply" => Icon::Reply,
                 "thread" => Icon::Message,
-                "copy" => Icon::Copy,
+                "copy" | "copy-selection" => Icon::Copy,
+                "copy-link" => Icon::Link,
                 "pin" => Icon::Pin,
                 "unpin" => Icon::PinOff,
                 "edit" => Icon::Pencil,
@@ -1206,6 +1282,16 @@ impl ConversationView {
             }))
         };
         let copies = !message.is_secret && message.deleted_at.is_none() && !message.text.is_empty();
+        let copy = |id: &'static str, label: &'static str, text: String| {
+            entry(id, label, false).on_click(cx.listener(move |this, _, _, cx| {
+                this.menu = None;
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+                cx.notify();
+            }))
+        };
+        let selected = (!selection.trim().is_empty())
+            .then(|| copy("copy-selection", "Copy selection", selection.to_owned()));
+        let link = copies.then(|| links::first_link(&message.text)).flatten();
         let pins = store.can_pin(message);
         let pinned = message.pinned_at.is_some();
         let edits = store.can_edit(message);
@@ -1229,6 +1315,8 @@ impl ConversationView {
                     this.open_thread(&sk, cx)
                 })
             }))
+            .children(selected)
+            .children(link.map(|link| copy("copy-link", "Copy link", link)))
             .children(copies.then(|| {
                 item("copy", "Copy text", false, |this, sk, _, cx| {
                     let text = this
@@ -1297,6 +1385,45 @@ fn reacted(store: &Store, message: &Message) -> BTreeMap<String, String> {
         (emoji.clone(), message::who_reacted(&names, emoji))
     };
     message.reactions.iter().map(says).collect()
+}
+
+/// Over the box of a channel with people from outside: they read all that is written in it.
+fn read_outside(names: &[String]) -> Option<AnyElement> {
+    let (who, are) = match names {
+        [] => return None,
+        [one] => (one.clone(), "is"),
+        [one, two] => (format!("{one} and {two}"), "are"),
+        [one, two, rest @ ..] => (format!("{one}, {two} and {} more", rest.len()), "are"),
+    };
+    Some(
+        div()
+            .mx_4()
+            .mb_1()
+            .px_3()
+            .py_1()
+            .flex()
+            .gap_2()
+            .rounded_md()
+            .bg(tint(theme::WARNING, 0.1))
+            .text_size(px(12.))
+            .line_height(px(17.))
+            .child(
+                div()
+                    .flex_none()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(color(theme::WARNING))
+                    .child("External"),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .text_color(color(theme::MUTED))
+                    .child(format!(
+                        "{who} {are} outside MindfulTech and can read this channel."
+                    )),
+            )
+            .into_any_element(),
+    )
 }
 
 /// Over the box of a WhatsApp conversation: where what is written goes, or why nothing can be.
@@ -1385,6 +1512,9 @@ impl Render for ConversationView {
         let whatsapp = open
             .filter(|c| !c.archived)
             .and_then(|c| c.whatsapp.as_ref());
+        let outside = open
+            .filter(|c| !c.archived && self.side == Side::Channel)
+            .and_then(|c| read_outside(&store.outsiders_in(&c.channel_id)));
         // After a day without a word of theirs, WhatsApp takes no answer.
         let shut = whatsapp.is_some_and(|them| !them.is_open(now_ms()));
         let writable = open.is_some_and(|c| !c.archived) && !shut;
@@ -1415,6 +1545,7 @@ impl Render for ConversationView {
                     .children(note.is_none().then(|| Scrollbar::vertical(&self.list))),
             )
             .children(self.below(cx))
+            .children(outside)
             .children(whatsapp.map(|them| on_whatsapp(them, now_ms())))
             .children(match writable {
                 true => Some(self.composer.clone().into_any_element()),

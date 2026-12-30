@@ -294,25 +294,31 @@ impl Notes {
     fn sort(&mut self, cx: &mut Context<Self>) {
         if !self.sorting {
             self.sorting = true;
-            self.sort_some(ROUNDS, cx);
+            self.sort_all(cx);
             cx.notify();
         }
     }
 
-    fn sort_some(&self, rounds: u32, cx: &mut Context<Self>) {
+    /// All of them, one request after another: it goes on if the page is left.
+    fn sort_all(&self, cx: &mut Context<Self>) {
         let api = self.host.api.clone();
-        let work = async move { api.sort_notes().await };
-        self.host.ask(work, cx, move |this, answer, cx| {
-            match answer {
-                Ok(did) if did.remaining > 0 && did.classified > 0 && rounds > 1 => {
-                    return this.sort_some(rounds - 1, cx);
+        let work = async move {
+            for _ in 0..ROUNDS {
+                let did = api.sort_notes().await?;
+                if did.remaining == 0 || did.classified == 0 {
+                    break;
                 }
-                Ok(_) => {}
-                Err(err) => cx.emit(AppEvent::Toast(err.message)),
             }
-            this.sorting = false;
-            cx.notify();
-        });
+            Ok(())
+        };
+        self.host
+            .ask(work, cx, move |this, answer: Result<(), _>, cx| {
+                if let Err(err) = answer {
+                    cx.emit(AppEvent::Toast(err.message));
+                }
+                this.sorting = false;
+                cx.notify();
+            });
     }
 
     fn follow(&mut self, heard: Heard, cx: &mut Context<Self>) {

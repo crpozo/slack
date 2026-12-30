@@ -3,10 +3,10 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Anchor, AnyElement, Context, Div, Entity, EventEmitter, FontWeight, InteractiveElement as _,
-    IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render,
-    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, anchored, deferred, div, img, point, px,
+    Anchor, AnyElement, AppContext as _, Context, Div, Entity, EventEmitter, FontWeight,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels,
+    Point, Render, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, anchored, deferred, div, img, point, px,
 };
 use gpui_base::Scrollbar;
 use slack_core::model::{ChannelChange, ProjectStatus, Role};
@@ -21,7 +21,9 @@ use crate::chat::{Chat, ChatEvent};
 use crate::settings::Settings;
 use crate::theme::{self, Token, color, tint};
 
-pub const WIDTH: f32 = 288.;
+/// How wide it can be made, and as a rail of icons.
+pub const LEAST: f32 = 200.;
+pub const MOST: f32 = 400.;
 pub const RAIL: f32 = 64.;
 const DISCOVERY: &str = "https://discovery.mindfultech.ec";
 
@@ -35,6 +37,33 @@ pub enum SidebarEvent {
     App(String),
     Form(Form),
     Preferences,
+}
+
+/// A channel on its way to another place of its section.
+struct Dragged {
+    channel_id: String,
+    section: Section,
+    label: SharedString,
+}
+
+/// What follows the pointer.
+struct Carried(SharedString);
+
+impl Render for Carried {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_3()
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(color(theme::ACCENT))
+            .bg(color(theme::RAISED))
+            .shadow_lg()
+            .font_family("Segoe UI")
+            .text_size(px(14.))
+            .text_color(color(theme::TEXT))
+            .child(self.0.clone())
+    }
 }
 
 /// What is open over the list.
@@ -56,6 +85,8 @@ pub struct SidebarView {
     panel: Option<Panel>,
     /// The panel a click outside has just closed: if it was on its button, it stays closed.
     closed: Option<(Panel, Instant)>,
+    /// When what was new in the bell as it opened came: opening it reads it all.
+    fresh: Vec<i64>,
     /// The app that is open instead of a conversation.
     desk: Option<String>,
     /// They are one of the few who may see the platform's insights.
@@ -159,7 +190,7 @@ impl SidebarView {
             ChatEvent::Bell => {
                 // In front of the person while its panel is open.
                 if matches!(this.panel, Some(Panel::Bell(_))) {
-                    this.chat.update(cx, |chat, cx| chat.read_bell(cx));
+                    this.read_bell(cx);
                 }
                 cx.notify();
             }
@@ -171,6 +202,7 @@ impl SidebarView {
             name: String::new(),
             panel: None,
             closed: None,
+            fresh: Vec::new(),
             desk: None,
             insights: false,
             analyzing: false,
@@ -238,11 +270,19 @@ impl SidebarView {
         });
         if !again {
             if matches!(panel, Panel::Bell(_)) {
-                self.chat.update(cx, |chat, cx| chat.read_bell(cx));
+                self.fresh.clear();
+                self.read_bell(cx);
             }
             self.panel = Some(panel);
         }
         cx.notify();
+    }
+
+    fn read_bell(&mut self, cx: &mut Context<Self>) {
+        let bell = &self.chat.read(cx).store.bell;
+        let new = bell.all().iter().filter(|it| !it.read).map(|it| it.at);
+        self.fresh.extend(new);
+        self.chat.update(cx, |chat, cx| chat.read_bell(cx));
     }
 
     /// Closes the panel. False: there was none.
@@ -276,7 +316,15 @@ impl SidebarView {
 
     // --- The list --------------------------------------------------------------------------
 
-    fn row(&self, ix: usize, row: &ConversationRow, rail: bool, cx: &Context<Self>) -> AnyElement {
+    /// `section`: where it is.
+    fn row(
+        &self,
+        ix: usize,
+        row: &ConversationRow,
+        section: Option<Section>,
+        rail: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         // With an app open, no conversation is.
         let active = row.active && self.desk.is_none();
         let bright = active || row.unread > 0;
@@ -389,6 +437,39 @@ impl SidebarView {
             return item.into_any_element();
         };
         let (pressed, clicked) = (channel_id.clone(), channel_id.clone());
+        let item = item.id(("item", ix));
+        // The order is each section's; the pinned ones keep that of their pins.
+        let placed = section.filter(|section| {
+            use Section::{Channels, Externals, Knowledge, Marketing};
+            matches!(section, Channels | Externals | Knowledge | Marketing)
+        });
+        let item = match placed {
+            None => item,
+            Some(section) => {
+                let target = channel_id.clone();
+                let dragged = Dragged {
+                    channel_id: channel_id.clone(),
+                    section,
+                    label: row.label.clone().into(),
+                };
+                item.on_drag(dragged, |dragged, _, _, cx| {
+                    let label = dragged.label.clone();
+                    cx.new(|_| Carried(label))
+                })
+                .can_drop(move |what, _, _| {
+                    what.downcast_ref::<Dragged>()
+                        .is_some_and(|it| it.section == section)
+                })
+                .drag_over::<Dragged>(|s, _, _, _| s.rounded_md().bg(tint(theme::PRIMARY, 0.25)))
+                .on_drop(cx.listener(move |this, dragged: &Dragged, _, cx| {
+                    if dragged.channel_id != target {
+                        let (from, to) = (dragged.channel_id.clone(), target.clone());
+                        this.chat
+                            .update(cx, |chat, cx| chat.move_channel(&from, &to, cx));
+                    }
+                }))
+            }
+        };
         item.on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -621,9 +702,11 @@ impl SidebarView {
 
     fn list(&self, rail: bool, cx: &Context<Self>) -> AnyElement {
         let mut rows = Vec::with_capacity(self.rows.len() + 8);
+        let mut within = None;
         for (ix, row) in self.rows.iter().enumerate() {
             match row {
                 SidebarRow::Section(section) => {
+                    within = Some(*section);
                     let empty = !matches!(self.rows.get(ix + 1), Some(SidebarRow::Conversation(_)));
                     if rail && empty && *section == Section::Marketing {
                         continue;
@@ -649,7 +732,7 @@ impl SidebarView {
                         );
                     }
                 }
-                SidebarRow::Conversation(row) => rows.push(self.row(ix, row, rail, cx)),
+                SidebarRow::Conversation(row) => rows.push(self.row(ix, row, within, rail, cx)),
             }
         }
         rows.extend(self.apps(rail, cx));
@@ -955,6 +1038,7 @@ impl SidebarView {
         let bell = &self.chat.read(cx).store.bell;
         let list = bell.all().iter().enumerate().map(|(ix, kept)| {
             let alert = kept.alert.clone();
+            let new = self.fresh.contains(&kept.at);
             let glyph = match alert.kind {
                 AlertKind::Message => Icon::Message,
                 AlertKind::Task => Icon::Kanban,
@@ -995,6 +1079,14 @@ impl SidebarView {
                         .text_color(color(theme::MUTED))
                         .child(when::short(kept.at)),
                 )
+                .children(new.then(|| {
+                    div()
+                        .flex_none()
+                        .mt(px(6.))
+                        .size_2()
+                        .rounded_full()
+                        .bg(color(theme::DANGER))
+                }))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.close_panel(cx);
                     this.follow(&alert, cx);
@@ -1008,15 +1100,30 @@ impl SidebarView {
                     .py_2()
                     .border_b_1()
                     .border_color(color(theme::BORDER))
+                    .flex()
+                    .items_center()
+                    .justify_between()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Notifications"),
+                    .child("Notifications")
+                    .children((!bell.all().is_empty()).then(|| {
+                        div()
+                            .id("clear-bell")
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .text_color(color(theme::ACCENT))
+                            .hover(|s| s.text_color(color(theme::STRONG)))
+                            .child("Clear all")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.chat.update(cx, |chat, cx| chat.clear_bell(cx));
+                            }))
+                    })),
             )
             .child(match bell.all().is_empty() {
                 true => div()
                     .px_3()
                     .py_4()
                     .text_color(color(theme::MUTED))
-                    .child("Nothing new yet.")
+                    .child("Nothing new. DMs, @mentions and board activity show up here.")
                     .into_any_element(),
                 false => div()
                     .id("alerts")
@@ -1053,6 +1160,7 @@ impl SidebarView {
             priority: level,
             section,
             edits,
+            sets_up,
             archives,
             deletes,
             invites,
@@ -1166,6 +1274,14 @@ impl SidebarView {
                 .children(statuses)
                 .children(sections)
                 .children(edits.then(|| form("edit", Icon::Pencil, "Edit channel", of(Form::Edit))))
+                .children((sets_up && !edits).then(|| {
+                    form(
+                        "set-up",
+                        Icon::Kanban,
+                        "Turn on Task Manager",
+                        of(Form::SetUp),
+                    )
+                }))
                 .children(
                     invites
                         .then(|| form("invite", Icon::UserPlus, "Invite people", of(Form::Invite))),

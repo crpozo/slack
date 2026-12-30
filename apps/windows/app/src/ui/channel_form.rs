@@ -3,13 +3,16 @@
 
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, EventEmitter, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
 use gpui_base::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use slack_core::model::{Channel, ChannelChange, GENERAL_CHANNEL_ID, Role};
+use slack_core::api::normalize_for_search;
+use slack_core::apps::team::looks_like_email;
+use slack_core::model::{Channel, ChannelChange, GENERAL_CHANNEL_ID, ProjectBoard, Role};
 use slack_core::store::Person;
 
+use super::kit::{self, Picked, Select};
 use super::modal::{self, Modal, muted, quiet_button};
 use super::{avatar, button};
 use crate::assets::{Icon, icon};
@@ -19,11 +22,15 @@ use crate::theme::{self, color, tint};
 const MAX_NAME: usize = 40;
 const MAX_TOPIC: usize = 120;
 const MAX_DESCRIPTION: usize = 500;
+/// With more people than these, there is a field to find them.
+const FEW: usize = 8;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Form {
     Create,
     Edit(String),
+    /// A board for a channel that has none: anyone in it can, not only who edits it.
+    SetUp(String),
     Invite(String),
     Archive(String),
     Delete(String),
@@ -43,12 +50,22 @@ pub struct ChannelForm {
     description: Entity<TextareaState>,
     private: bool,
     project: bool,
+    /// The project's board is a new one, named after the channel; if not, the one in `board`.
+    new_board: bool,
+    board: Entity<Select>,
+    /// Asked for the first time they are needed.
+    boards: Option<Task<()>>,
     /// Whom to invite.
     chosen: Vec<String>,
+    find: Entity<InputState>,
+    /// Of someone from outside, and how inviting them went.
+    email: Entity<InputState>,
+    inviting: Option<Task<()>>,
+    invited: Option<(String, bool)>,
     busy: bool,
     error: Option<String>,
     scroll: ScrollHandle,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 5],
 }
 
 impl EventEmitter<FormEvent> for ChannelForm {}
@@ -91,6 +108,17 @@ impl ChannelForm {
         if matches!(form, Form::Create | Form::Edit(_)) {
             name.update(cx, |input, cx| input.focus(window, cx));
         }
+        let find = kit::input("Search people…", "", window, cx);
+        let email = kit::input("client@company.com", "", window, cx);
+        let linked = Self::linked(channel.as_ref())
+            .unwrap_or_default()
+            .to_owned();
+        let new_board = linked.is_empty();
+        let shown: SharedString = match new_board {
+            true => "Loading boards…".into(),
+            false => "Current board".into(),
+        };
+        let board = cx.new(|_| Select::new(vec![(linked.clone(), shown)], linked));
         let _subscriptions = [
             cx.subscribe(&chat, |this, _, event, cx| {
                 let ChatEvent::ChannelMade(made) = event else {
@@ -113,9 +141,30 @@ impl ChannelForm {
                 }
                 _ => {}
             }),
+            cx.subscribe(&find, |_, _, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
+            cx.subscribe_in(&email, window, |this, _, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.invite_by_email(window, cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            }),
+            cx.subscribe(&board, |this, _, _: &Picked, cx| {
+                this.new_board = false;
+                cx.notify();
+            }),
         ];
-        Self {
-            project: channel.as_ref().is_some_and(|c| c.is_project),
+        let mut this = Self {
+            project: !new_board || matches!(form, Form::SetUp(_)),
+            new_board,
+            board,
+            boards: None,
+            find,
+            email,
+            inviting: None,
+            invited: None,
             chat,
             form,
             name,
@@ -127,15 +176,150 @@ impl ChannelForm {
             error: None,
             scroll: ScrollHandle::new(),
             _subscriptions,
+        };
+        if this.project {
+            this.load_boards(cx);
         }
+        this
+    }
+
+    fn linked(channel: Option<&Channel>) -> Option<&str> {
+        let project = channel.filter(|c| c.is_project)?;
+        project.linked_board_id.as_deref()
+    }
+
+    /// The boards to choose from, once.
+    fn load_boards(&mut self, cx: &mut Context<Self>) {
+        if self.boards.is_some() {
+            return;
+        }
+        let answer = self.chat.update(cx, |chat, cx| chat.boards(cx));
+        self.boards = Some(cx.spawn(async move |this, cx| {
+            let answer = answer.await;
+            let _ = this.update(cx, |this, cx| {
+                let boards = match answer {
+                    Ok(boards) => boards,
+                    Err(why) => {
+                        // To ask again the next time it is turned on.
+                        this.boards = None;
+                        this.error = Some(format!("Couldn't load the boards: {why}"));
+                        return cx.notify();
+                    }
+                };
+                let now = this.board.read(cx).value().to_owned();
+                let known = boards.iter().any(|board| board.board_id == now);
+                let mut options: Vec<(String, SharedString)> = Vec::new();
+                if !known {
+                    let label = match now.is_empty() {
+                        true => "Choose a board…",
+                        false => "Current board (not in your list)",
+                    };
+                    options.push((now, label.into()));
+                }
+                options.extend(boards.into_iter().map(|b| (b.board_id, b.name.into())));
+                this.board
+                    .update(cx, |select, cx| select.set_options(options, cx));
+                cx.notify();
+            });
+        }));
+    }
+
+    /// The board that was chosen; `None`: it is still to be.
+    fn chosen_board(&self, cx: &Context<Self>) -> Option<ProjectBoard> {
+        if self.new_board {
+            return Some(ProjectBoard::Create);
+        }
+        let board_id = self.board.read(cx).value().to_owned();
+        (!board_id.is_empty()).then_some(ProjectBoard::Link { board_id })
+    }
+
+    /// What changes of the channel's project: nothing, if it is as it was.
+    fn project_change(&self, channel: &Channel, cx: &Context<Self>) -> ChannelChange {
+        let was = Self::linked(Some(channel));
+        if !self.project {
+            return ChannelChange {
+                is_project: was.is_some().then_some(false),
+                ..Default::default()
+            };
+        }
+        let board = self.chosen_board(cx);
+        let same = matches!(&board, Some(ProjectBoard::Link { board_id })
+            if Some(board_id.as_str()) == was);
+        match board.filter(|_| !same) {
+            Some(board) => ChannelChange {
+                is_project: Some(true),
+                board: Some(board),
+                ..Default::default()
+            },
+            None => ChannelChange::default(),
+        }
+    }
+
+    /// A project without its board can't be saved. Says so.
+    fn lacks_board(&mut self, cx: &mut Context<Self>) -> bool {
+        let lacks = self.project && self.chosen_board(cx).is_none();
+        if lacks {
+            self.error = Some("Choose the board to link, or create a new one.".into());
+            cx.notify();
+        }
+        lacks
+    }
+
+    fn invite_by_email(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let email = self.email.read(cx).value().trim().to_owned();
+        let Form::Invite(id) = &self.form else {
+            return;
+        };
+        if self.inviting.is_some() || !looks_like_email(&email) {
+            return;
+        }
+        let id = id.clone();
+        let label = self.chat.read(cx).store.label_of(&id);
+        self.invited = None;
+        let answer = self
+            .chat
+            .update(cx, |chat, cx| chat.invite_by_email(id, email.clone(), cx));
+        self.inviting = Some(cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.inviting = None;
+                if answer.is_ok() {
+                    // For the next one.
+                    this.email
+                        .update(cx, |input, cx| input.set_value("", window, cx));
+                }
+                this.invited = Some(match answer {
+                    Ok(them) => {
+                        // Their name, and that they are from outside.
+                        this.chat.update(cx, |chat, _| chat.refresh_people());
+                        let says = match (them.role == Role::Guest, them.created) {
+                            (true, true) => format!(
+                                "Invitation sent to {email}. They'll get an email with a \
+                                 temporary password and will only see #{label}."
+                            ),
+                            (true, false) => {
+                                format!("{email} (external) now has access to #{label}.")
+                            }
+                            _ => format!("{email} joined #{label}."),
+                        };
+                        (says, true)
+                    }
+                    Err(why) => (why, false),
+                });
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 
     fn channel<'a>(&self, cx: &'a Context<Self>) -> Option<&'a Channel> {
         match &self.form {
             Form::Create => None,
-            Form::Edit(id) | Form::Invite(id) | Form::Archive(id) | Form::Delete(id) => {
-                self.chat.read(cx).store.channel(id)
-            }
+            Form::Edit(id)
+            | Form::SetUp(id)
+            | Form::Invite(id)
+            | Form::Archive(id)
+            | Form::Delete(id) => self.chat.read(cx).store.channel(id),
         }
     }
 
@@ -146,6 +330,17 @@ impl ChannelForm {
         match self.form.clone() {
             Form::Create => self.create(cx),
             Form::Edit(id) => self.save(&id, cx),
+            Form::SetUp(id) => {
+                if self.lacks_board(cx) {
+                    return;
+                }
+                if let Some(channel) = self.channel(cx) {
+                    let change = self.project_change(channel, cx);
+                    self.chat
+                        .update(cx, |chat, cx| chat.change_channel(&id, change, cx));
+                }
+                cx.emit(FormEvent::Done(None));
+            }
             Form::Invite(id) => {
                 let people = std::mem::take(&mut self.chosen);
                 self.chat.update(cx, |chat, _| chat.invite(&id, people));
@@ -185,13 +380,17 @@ impl ChannelForm {
 
     fn create(&mut self, cx: &mut Context<Self>) {
         let Some(name) = self.named(cx) else { return };
+        if self.lacks_board(cx) {
+            return;
+        }
         let people = match self.private {
             true => self.chosen.clone(),
             false => Vec::new(),
         };
         self.busy = true;
         self.error = None;
-        let (private, project) = (self.private, self.project);
+        let project = self.project.then(|| self.chosen_board(cx)).flatten();
+        let private = self.private;
         self.chat.update(cx, |chat, _| {
             chat.create_channel(name, private, project, people)
         });
@@ -211,6 +410,9 @@ impl ChannelForm {
             ));
             return cx.notify();
         }
+        if self.lacks_board(cx) {
+            return;
+        }
         let Some(channel) = self.channel(cx) else {
             return cx.emit(FormEvent::Close);
         };
@@ -219,8 +421,7 @@ impl ChannelForm {
             name: (name != channel.name && id != GENERAL_CHANNEL_ID).then_some(name),
             topic: (topic != was(&channel.topic)).then_some(topic),
             description: (description != was(&channel.description)).then_some(description),
-            is_project: (self.project != channel.is_project).then_some(self.project),
-            ..Default::default()
+            ..self.project_change(channel, cx)
         };
         if change != ChannelChange::default() {
             self.chat
@@ -316,13 +517,27 @@ impl ChannelForm {
         let store = &self.chat.read(cx).store;
         let inside = self.channel(cx).map(|c| c.members.clone());
         let inside = inside.unwrap_or_default();
-        let people: Vec<Person> = store
-            .people()
+        // Someone from outside only to a channel that exists: a new one says nothing of it yet.
+        let outsiders = match self.form {
+            Form::Invite(_) => store.outsiders(),
+            _ => Vec::new(),
+        };
+        let team = store.people();
+        let mut people: Vec<(Person, bool)> = team
             .into_iter()
-            .filter(|person| !inside.contains(&person.user_id))
+            .map(|person| (person, false))
+            .chain(outsiders.into_iter().map(|person| (person, true)))
+            .filter(|(person, _)| !inside.contains(&person.user_id))
             .collect();
+        let (everyone, many) = (people.is_empty(), people.len() > FEW);
+        let asked = normalize_for_search(self.find.read(cx).value().trim());
+        people.retain(|(person, _)| {
+            asked.is_empty()
+                || normalize_for_search(&format!("{} {}", person.name, person.email))
+                    .contains(&asked)
+        });
         let none = people.is_empty();
-        let rows = people.into_iter().enumerate().map(|(ix, person)| {
+        let rows = people.into_iter().enumerate().map(|(ix, (person, guest))| {
             let chosen = self.chosen.contains(&person.user_id);
             let user_id = person.user_id;
             div()
@@ -343,6 +558,7 @@ impl ChannelForm {
                         .child(div().truncate().child(person.name))
                         .child(muted(person.email).text_size(px(12.)).truncate()),
                 )
+                .children(guest.then(|| kit::chip("External", theme::WARNING)))
                 .child(check(chosen))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     match this.chosen.iter().position(|id| *id == user_id) {
@@ -364,8 +580,61 @@ impl ChannelForm {
                     .child(div().font_weight(FontWeight::MEDIUM).child("Invite people"))
                     .child(muted(format!("({} selected)", self.chosen.len()))),
             )
+            .children(many.then(|| kit::search(&self.find)))
             .children(rows)
-            .children(none.then(|| muted("Everyone is already here.")))
+            .children(none.then(|| match everyone {
+                true => muted("Everyone is already here."),
+                false => muted("No results."),
+            }))
+            .into_any_element()
+    }
+
+    /// Someone who isn't in the list: from outside, most likely.
+    fn outside(&self, cx: &Context<Self>) -> AnyElement {
+        let busy = self.inviting.is_some();
+        let good = looks_like_email(self.email.read(cx).value().trim());
+        let send = kit::primary(
+            "send-invite",
+            if busy { "Inviting…" } else { "Send invite" },
+        )
+        .flex_none()
+        .on_click(cx.listener(|this, _, window, cx| this.invite_by_email(window, cx)));
+        div()
+            .pb_5()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child("Invite someone outside MindfulTech"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        kit::boxed()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.email)),
+                    )
+                    .child(kit::off_if(busy || !good, send)),
+            )
+            .child(
+                muted(
+                    "They join as an external: they see only this channel, never your other \
+                     channels, DMs or files. The channel moves to Externals and is marked for \
+                     everyone.",
+                )
+                .text_size(px(12.)),
+            )
+            .children(
+                self.invited
+                    .clone()
+                    .map(|(says, good)| kit::told(says, good)),
+            )
             .into_any_element()
     }
 
@@ -392,14 +661,71 @@ impl ChannelForm {
                             .child("This channel is a project"),
                     )
                     .child(
-                        muted("It gets a board of its own, and the channel's members join it.")
+                        muted("Its board shows beside the chat, from the header.")
                             .text_size(px(12.)),
                     ),
             )
             .child(check(self.project))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.project = !this.project;
+                this.error = None;
+                if this.project {
+                    this.load_boards(cx);
+                }
                 cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    /// Which board: a new one, or one there is.
+    fn which_board(&self, cx: &Context<Self>) -> AnyElement {
+        let option = |id: &'static str, new: bool, label: &'static str| {
+            let current = self.new_board == new;
+            let option = div()
+                .id(id)
+                .p_3()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .rounded_lg()
+                .border_1()
+                .cursor_pointer()
+                .child(div().font_weight(FontWeight::MEDIUM).child(label))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.new_board = new;
+                    this.error = None;
+                    cx.notify();
+                }));
+            match current {
+                true => option
+                    .border_color(color(theme::ACCENT))
+                    .bg(tint(theme::PRIMARY, 0.1)),
+                false => option
+                    .border_color(color(theme::BORDER))
+                    .hover(|s| s.bg(color(theme::HOVER))),
+            }
+        };
+        let had_one = Self::linked(self.channel(cx)).is_some();
+        div()
+            .pt_2()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .children(self.project.then(|| {
+                option("new-board", true, "Create a new board").child(
+                    muted("Named after the channel; its members join it.").text_size(px(12.)),
+                )
+            }))
+            .children(self.project.then(|| {
+                option("a-board", false, "Link an existing board")
+                    .children((!self.new_board).then(|| self.board.clone()))
+            }))
+            .children((had_one && !self.project).then(|| {
+                muted(
+                    "Turning the project off only removes the shortcut; the board and its tasks \
+                     stay.",
+                )
+                .text_size(px(12.))
             }))
             .into_any_element()
     }
@@ -439,7 +765,7 @@ impl Render for ChannelForm {
                     if self.private {
                         body.push(self.people(cx));
                     }
-                    body.push(self.project(cx));
+                    body.extend([self.project(cx), self.which_board(cx)]);
                     let yes = if self.busy { "Creating…" } else { "Create" };
                     ("Create channel".into(), yes, false, body)
                 }
@@ -463,15 +789,30 @@ impl Render for ChannelForm {
                         "",
                     ));
                     if self.chat.read(cx).store.me().role != Role::Guest {
-                        body.push(self.project(cx));
+                        body.extend([self.project(cx), self.which_board(cx)]);
                     }
                     (format!("Edit #{label}"), "Save", false, body)
                 }
+                Form::SetUp(_) => (
+                    format!("Task Manager of #{label}"),
+                    "Turn on",
+                    false,
+                    vec![
+                        self.which_board(cx),
+                        muted(
+                            "Anyone in the channel can turn it on; changing or removing its board \
+                             stays with its creator or an admin.",
+                        )
+                        .pt_3()
+                        .text_size(px(12.))
+                        .into_any_element(),
+                    ],
+                ),
                 Form::Invite(_) => (
                     format!("Invite to #{label}"),
                     "Invite",
                     false,
-                    vec![self.people(cx)],
+                    vec![self.outside(cx), self.people(cx)],
                 ),
                 Form::Archive(_) if archived => (
                     "Restore channel".into(),

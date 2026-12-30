@@ -44,6 +44,8 @@ pub struct Team {
 
 impl EventEmitter<AppEvent> for Team {}
 
+impl crate::apps::Sheet for Team {}
+
 fn role_options() -> Vec<(String, SharedString)> {
     ROLES
         .map(|role| (role_id(role).to_owned(), role_label(role).into()))

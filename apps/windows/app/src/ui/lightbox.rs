@@ -12,7 +12,7 @@ use slack_core::model::Attachment;
 use super::images::{Images, Picture};
 use crate::theme::{self, color};
 
-actions!(lightbox, [Previous, Next, Close]);
+actions!(lightbox, [Previous, Next, Close, ZoomIn, ZoomOut, Fit]);
 
 const CONTEXT: &str = "Lightbox";
 const BAR: f32 = 48.;
@@ -29,6 +29,10 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("left", Previous, Some(CONTEXT)),
         KeyBinding::new("right", Next, Some(CONTEXT)),
         KeyBinding::new("escape", Close, Some(CONTEXT)),
+        KeyBinding::new("+", ZoomIn, Some(CONTEXT)),
+        KeyBinding::new("=", ZoomIn, Some(CONTEXT)),
+        KeyBinding::new("-", ZoomOut, Some(CONTEXT)),
+        KeyBinding::new("0", Fit, Some(CONTEXT)),
     ]);
 }
 
@@ -113,6 +117,15 @@ impl Lightbox {
 
     fn next(&mut self, cx: &mut Context<Self>) {
         self.go(self.index.checked_add(1), cx);
+    }
+
+    /// From the middle, a few of the wheel's steps at once.
+    fn zoom_by(&mut self, steps: f32, cx: &mut Context<Self>) {
+        let zoom = (self.zoom * ZOOM_STEP.powf(steps)).clamp(1., MAX_ZOOM);
+        let grown = zoom / self.zoom;
+        self.zoom = zoom;
+        self.pan_to((self.pan.0 * grown, self.pan.1 * grown));
+        cx.notify();
     }
 
     /// Never past the picture's edge, nor off the middle when it fits.
@@ -235,6 +248,13 @@ impl Lightbox {
                 }),
             )
             .child(
+                button("zoom-out", "−")
+                    .on_click(cx.listener(|this, _, _, cx| this.zoom_by(-3., cx))),
+            )
+            .child(
+                button("zoom-in", "+").on_click(cx.listener(|this, _, _, cx| this.zoom_by(3., cx))),
+            )
+            .child(
                 button("save", "Save").on_click(cx.listener(move |_, _, _, cx| {
                     cx.emit(LightboxEvent::Save(saved.clone()));
                 })),
@@ -260,6 +280,9 @@ impl Render for Lightbox {
             .key_context(CONTEXT)
             .on_action(cx.listener(|this, _: &Previous, _, cx| this.previous(cx)))
             .on_action(cx.listener(|this, _: &Next, _, cx| this.next(cx)))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_by(3., cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_by(-3., cx)))
+            .on_action(cx.listener(|this, _: &Fit, _, cx| this.zoom_by(f32::MIN, cx)))
             .on_action(cx.listener(|_, _: &Close, _, cx| cx.emit(LightboxEvent::Close)));
         let Some(file) = self.files.get(self.index).cloned() else {
             return screen;

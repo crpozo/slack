@@ -15,6 +15,7 @@ use super::picture::cover;
 use crate::theme::{self, color, tint};
 use crate::ui::images::Images;
 use crate::ui::kit;
+use crate::ui::message::copyable;
 
 /// `failed`: what is followed couldn't be known at all. `open`: the texts shown whole.
 pub fn page(
@@ -133,7 +134,9 @@ fn post(
             Some(short) if !open => short.clone(),
             _ => post.caption.clone(),
         };
-        div().line_height(px(22.)).child(shown)
+        div()
+            .line_height(px(22.))
+            .child(copyable(("caption", ix), shown))
     });
     let fold = short.map(|_| {
         let id = post.id.clone();

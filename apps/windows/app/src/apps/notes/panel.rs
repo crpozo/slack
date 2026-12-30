@@ -64,6 +64,12 @@ pub struct NotePanel {
 }
 
 impl EventEmitter<AppEvent> for NotePanel {}
+
+impl crate::apps::Sheet for NotePanel {
+    fn leaving(&mut self, _: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.dismiss(cx)
+    }
+}
 impl EventEmitter<NoteChanged> for NotePanel {}
 
 impl NotePanel {

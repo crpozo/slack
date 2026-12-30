@@ -23,6 +23,7 @@ use slack_core::apps::music::{
 use slack_core::dates::now_ms;
 use slack_core::model::Role;
 
+use super::tasks::keep_to;
 use super::{AppEvent, Host, Page};
 use crate::assets::{Icon, icon};
 use crate::chat::ChatEvent;
@@ -232,18 +233,25 @@ impl Music {
     }
 
     /// The same, about something with a name of its own.
+    /// `then`: once it is done, and only if it is.
     fn control_with(
         &self,
         room_id: &str,
         what: String,
         control: for<'a> fn(&'a str) -> Control<'a>,
+        then: impl FnOnce(&mut App) + 'static,
         cx: &mut Context<Self>,
     ) {
         let (api, id) = (self.host.api.clone(), room_id.to_owned());
         self.host.clone().ask(
             async move { api.control_room(&id, control(&what)).await },
             cx,
-            Self::done,
+            |this, answer, cx| {
+                if answer.is_ok() {
+                    then(cx);
+                }
+                this.done(answer, cx);
+            },
         );
     }
 
@@ -257,6 +265,7 @@ impl Music {
     fn enter(
         &mut self,
         asked: impl Future<Output = Result<OneRoom, ApiError>> + Send + 'static,
+        then: impl FnOnce(&mut App) + 'static,
         cx: &mut Context<Self>,
     ) {
         self.busy = true;
@@ -275,6 +284,7 @@ impl Music {
                 this.end(cx);
                 this.joined = Some(answer.room.room_id.clone());
                 this.stay(cx);
+                then(cx);
             }
             this.done(answer, cx);
             cx.notify();
@@ -283,12 +293,17 @@ impl Music {
 
     fn join(&mut self, room_id: &str, cx: &mut Context<Self>) {
         let (api, id) = (self.host.api.clone(), room_id.to_owned());
-        self.enter(async move { api.join_room(&id).await }, cx);
+        self.enter(async move { api.join_room(&id).await }, |_| {}, cx);
     }
 
-    fn create(&mut self, name: String, cx: &mut Context<Self>) {
+    fn create(
+        &mut self,
+        name: String,
+        then: impl FnOnce(&mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let api = self.host.api.clone();
-        self.enter(async move { api.create_room(&name).await }, cx);
+        self.enter(async move { api.create_room(&name).await }, then, cx);
     }
 
     pub fn leave(&mut self, cx: &mut Context<Self>) {
@@ -553,7 +568,7 @@ impl Music {
         );
         let volume = f32::from(cx.global::<Settings>().music_volume) / 100.;
         let view = cx.weak_entity();
-        let loudness = kit::slider("music-volume", volume, true, move |part, _, cx| {
+        let loudness = kit::live_slider("music-volume", volume, move |part, _, cx| {
             let _ = view.update(cx, |this, cx| {
                 this.set_volume((part * 100.).round() as u8, cx)
             });
@@ -807,6 +822,16 @@ impl EventEmitter<AppEvent> for MusicPage {}
 
 impl Page for MusicPage {}
 
+/// Empties a field, once what was in it is done: if it can't be, it stays to be put right.
+fn empties(field: &Entity<InputState>, window: &Window) -> impl FnOnce(&mut App) + 'static {
+    let (field, window) = (field.clone(), window.window_handle());
+    move |cx| {
+        let _ = window.update(cx, |_, window, cx| {
+            field.update(cx, |input, cx| input.set_value("", window, cx));
+        });
+    }
+}
+
 impl MusicPage {
     pub fn new(music: Entity<Music>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let name = kit::input(
@@ -817,9 +842,12 @@ impl MusicPage {
         );
         let _events = [
             cx.observe(&music, |_, _, cx| cx.notify()),
-            cx.subscribe_in(&name, window, |this, _, event, window, cx| match event {
+            cx.subscribe_in(&name, window, |this, name, event, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.create(window, cx),
-                InputEvent::Change => cx.notify(),
+                InputEvent::Change => {
+                    keep_to(name, MAX_ROOM_NAME, window, cx);
+                    cx.notify();
+                }
                 _ => {}
             }),
         ];
@@ -835,14 +863,13 @@ impl MusicPage {
     }
 
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.name.read(cx).value();
-        let name: String = name.trim().chars().take(MAX_ROOM_NAME).collect();
+        let name = self.name.read(cx).value().trim().to_owned();
         if name.is_empty() || self.music.read(cx).busy {
             return;
         }
-        self.name
-            .update(cx, |input, cx| input.set_value("", window, cx));
-        self.music.update(cx, |music, cx| music.create(name, cx));
+        let done = empties(&self.name, window);
+        self.music
+            .update(cx, |music, cx| music.create(name, done, cx));
     }
 
     fn add(&mut self, room_id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -853,9 +880,9 @@ impl MusicPage {
         if url.is_empty() {
             return;
         }
-        link.update(cx, |input, cx| input.set_value("", window, cx));
+        let done = empties(link, window);
         self.music.update(cx, |music, cx| {
-            music.control_with(room_id, url, |it| Control::Add(it), cx)
+            music.control_with(room_id, url, |it| Control::Add(it), done, cx)
         });
     }
 
@@ -892,8 +919,9 @@ impl MusicPage {
             let (room_id, id) = (room.room_id.clone(), track.id.clone());
             kit::tool(says, glyph, says).on_click(cx.listener(move |this, _, _, cx| {
                 let id = id.clone();
-                this.music
-                    .update(cx, |music, cx| music.control_with(&room_id, id, what, cx));
+                this.music.update(cx, |music, cx| {
+                    music.control_with(&room_id, id, what, |_| {}, cx)
+                });
             }))
         };
         let row = div()

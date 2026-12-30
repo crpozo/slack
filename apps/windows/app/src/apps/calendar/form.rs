@@ -181,7 +181,7 @@ impl EventForm {
         for date in [&last, &hours.date] {
             _subscriptions.push(cx.subscribe(date, |this, _, _: &DatePicked, cx| this.moved(cx)));
         }
-        Self {
+        let mut this = Self {
             host,
             kind,
             direct: start.direct,
@@ -201,6 +201,17 @@ impl EventForm {
             error: None,
             scroll: ScrollHandle::new(),
             _subscriptions,
+        };
+        this.limit_dates(cx);
+        this
+    }
+
+    /// Days off that are asked for are still to come; those already agreed may be past.
+    fn limit_dates(&mut self, cx: &mut Context<Self>) {
+        let asks = self.kind == Kind::Vacation && !self.direct;
+        let from = asks.then(kit::today);
+        for date in [&self.first, &self.last] {
+            date.update(cx, |date, cx| date.limit(from, None, cx));
         }
     }
 
@@ -414,6 +425,7 @@ impl EventForm {
         kit::tabs("kinds", &names, current, move |ix, window, cx| {
             let _ = view.update(cx, |this, cx| {
                 this.kind = KINDS[ix];
+                this.limit_dates(cx);
                 this.error = None;
                 this.title.update(cx, |input, cx| {
                     input.set_placeholder(example(KINDS[ix]), window, cx)
@@ -502,6 +514,7 @@ impl EventForm {
             move |ix, _, cx| {
                 let _ = view.update(cx, |this, cx| {
                     this.direct = ix == 1;
+                    this.limit_dates(cx);
                     cx.notify();
                 });
             },

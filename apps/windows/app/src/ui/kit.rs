@@ -6,11 +6,12 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Anchor, AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, DispatchPhase, Div,
-    ElementId, Entity, EventEmitter, FontWeight, InteractiveElement as _, IntoElement,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render,
-    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, anchored, canvas, deferred, div, point, px, relative,
+    Anchor, AnyElement, App, AppContext as _, Bounds, BoxShadow, ClickEvent, Context,
+    DispatchPhase, Div, DragMoveEvent, ElementId, Empty, Entity, EventEmitter, FontWeight, Global,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, anchored, canvas, deferred,
+    div, point, px, relative,
 };
 use gpui_base::Scrollbar;
 use gpui_base::input::{Input, InputEvent, InputState, TextareaState};
@@ -25,7 +26,7 @@ use crate::assets::{Icon, icon};
 use crate::chat::Chat;
 use crate::theme::{self, Token, color, tint};
 
-pub use super::modal::muted;
+pub use super::modal::{grey, muted};
 
 // --- Text --------------------------------------------------------------------------------
 
@@ -61,9 +62,22 @@ pub fn chip(text: impl Into<SharedString>, tone: Token) -> Div {
 
 // --- Buttons -----------------------------------------------------------------------------
 
+/// Tab gets to it and Enter presses it. A click also takes the keyboard to it, so that the
+/// field that had it knows it was left.
+pub fn reachable(element: Stateful<Div>) -> Stateful<Div> {
+    element.tab_index(0).focus_visible(|s| {
+        s.shadow(vec![BoxShadow {
+            color: color(theme::ACCENT).into(),
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(2.),
+            inset: true,
+        }])
+    })
+}
+
 fn pressable(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
-    div()
-        .id(id)
+    reachable(div().id(id))
         .flex_none()
         .px_3()
         .h(px(32.))
@@ -100,8 +114,7 @@ pub fn danger(id: impl Into<ElementId>, label: impl Into<SharedString>) -> State
 
 /// Text that does something.
 pub fn link(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
-    div()
-        .id(id)
+    reachable(div().id(id))
         .flex_none()
         .cursor_pointer()
         .text_color(color(theme::ACCENT))
@@ -110,8 +123,7 @@ pub fn link(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Statefu
 
 /// Only an icon, with what it does as its tooltip. It has a hover: don't give it another.
 pub fn tool(id: impl Into<ElementId>, glyph: Icon, says: impl Into<SharedString>) -> Stateful<Div> {
-    div()
-        .id(id)
+    reachable(div().id(id))
         .flex_none()
         .size(px(30.))
         .flex()
@@ -159,8 +171,7 @@ pub fn tabs(
     let pick = Rc::new(pick);
     let tab = |(ix, name): (usize, &SharedString)| {
         let pick = pick.clone();
-        let tab = div()
-            .id((id, ix))
+        let tab = reachable(div().id((id, ix)))
             .flex_none()
             .px_3()
             .h(px(30.))
@@ -203,8 +214,7 @@ pub fn check(id: impl Into<ElementId>, on: bool, label: impl Into<SharedString>)
             .child(icon(Icon::Check, 13.).text_color(color(theme::ON_ACCENT))),
         false => mark.border_color(color(theme::MUTED)),
     };
-    div()
-        .id(id)
+    reachable(div().id(id))
         .flex()
         .items_center()
         .gap_2()
@@ -376,6 +386,34 @@ pub fn follow_pointer(
     )
     .absolute()
     .size(px(0.))
+}
+
+/// The slider that is being dragged.
+struct Sliding(ElementId);
+
+/// The same as [`slider`], but it follows the pointer: `change` is told all the way.
+pub fn live_slider(
+    id: impl Into<ElementId>,
+    part: f32,
+    change: impl Fn(f32, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let id = id.into();
+    let change = Rc::new(change);
+    let moves = change.clone();
+    let mine = id.clone();
+    slider(id.clone(), part, true, move |part, window, cx| {
+        change(part, window, cx)
+    })
+    .on_drag(Sliding(id), |_, _, _, cx| cx.new(|_| Empty))
+    .on_drag_move(move |event: &DragMoveEvent<Sliding>, window, cx| {
+        // Of all of them, only the one that is held.
+        if event.drag(cx).0 != mine {
+            return;
+        }
+        let from = f32::from(event.event.position.x - event.bounds.left());
+        let wide = f32::from(event.bounds.size.width).max(1.);
+        moves((from / wide).clamp(0., 1.), window, cx);
+    })
 }
 
 /// Something between nothing and all, chosen with the pointer: `change` is given how much, from
@@ -594,6 +632,22 @@ impl Opener {
     }
 }
 
+/// What closes the list, or the month, that is open. Escape closes it before anything under it.
+#[derive(Default)]
+struct OpenList(Option<Rc<dyn Fn(&mut App) -> bool>>);
+
+impl Global for OpenList {}
+
+fn opened_list(cx: &mut App, close: impl Fn(&mut App) -> bool + 'static) {
+    cx.set_global(OpenList(Some(Rc::new(close))));
+}
+
+/// False: none was open.
+pub fn close_list(cx: &mut App) -> bool {
+    let close = cx.default_global::<OpenList>().0.take();
+    close.is_some_and(|close| close(cx))
+}
+
 pub struct Picked(pub String);
 
 /// A list to choose one thing from. It is a view: keep the entity, draw it as a child, and
@@ -603,6 +657,8 @@ pub struct Select {
     options: Vec<(String, SharedString)>,
     value: String,
     open: bool,
+    /// The one the arrows are on.
+    at: usize,
     opener: Opener,
     scroll: ScrollHandle,
 }
@@ -615,6 +671,7 @@ impl Select {
             options,
             value: value.into(),
             open: false,
+            at: 0,
             opener: Opener::default(),
             scroll: ScrollHandle::new(),
         }
@@ -640,11 +697,75 @@ impl Select {
         cx.notify();
     }
 
+    fn show(&mut self, cx: &mut Context<Self>) {
+        self.open = true;
+        let now = self.options.iter().position(|(id, _)| *id == self.value);
+        self.at = now.unwrap_or(0);
+        self.scroll.scroll_to_item(self.at);
+        let view = cx.weak_entity();
+        opened_list(cx, move |cx| {
+            view.update(cx, |this, cx| {
+                let open = this.open;
+                this.close(cx);
+                open
+            })
+            .unwrap_or(false)
+        });
+        cx.notify();
+    }
+
+    fn choose(&mut self, value: String, cx: &mut Context<Self>) {
+        self.value.clone_from(&value);
+        self.close(cx);
+        cx.emit(Picked(value));
+    }
+
+    /// The arrows go through the list, Enter chooses, and a letter goes to the next one that
+    /// begins with it.
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        if key.modifiers.modified() || self.options.is_empty() {
+            return;
+        }
+        let last = self.options.len() - 1;
+        let to = match key.key.as_str() {
+            "down" | "up" if !self.open => return self.show(cx),
+            "down" => (self.at + 1).min(last),
+            "up" => self.at.saturating_sub(1),
+            "home" => 0,
+            "end" => last,
+            "enter" if self.open => {
+                // Letting go of the key is a click too: it would open it again.
+                self.opener.closed_now();
+                window.prevent_default();
+                cx.stop_propagation();
+                let chosen = self.options.get(self.at).map(|(value, _)| value.clone());
+                return self.choose(chosen.unwrap_or_default(), cx);
+            }
+            letter if self.open && letter.chars().count() == 1 => {
+                let begins = |ix: &usize| {
+                    let label = normalize_for_search(&self.options[*ix].1);
+                    label.starts_with(&normalize_for_search(letter))
+                };
+                let found = (self.at + 1..=last).chain(0..=self.at).find(begins);
+                let Some(found) = found else { return };
+                found
+            }
+            _ => return,
+        };
+        if self.open {
+            self.at = to;
+            self.scroll.scroll_to_item(to);
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
     fn list(&self, cx: &Context<Self>) -> AnyElement {
         let rows = self.options.iter().enumerate().map(|(ix, (value, label))| {
             let current = *value == self.value;
             let value = value.clone();
-            div()
+            let row = div()
                 .id(("option", ix))
                 .px_2()
                 .min_h(px(30.))
@@ -656,11 +777,11 @@ impl Select {
                 .hover(|s| s.bg(color(theme::HOVER)))
                 .child(div().flex_1().min_w_0().truncate().child(label.clone()))
                 .children(current.then(|| icon(Icon::Check, 14.).text_color(color(theme::ACCENT))))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.value = value.clone();
-                    this.close(cx);
-                    cx.emit(Picked(value.clone()));
-                }))
+                .on_click(cx.listener(move |this, _, _, cx| this.choose(value.clone(), cx)));
+            match ix == self.at {
+                true => row.bg(tint(theme::PRIMARY, 0.15)),
+                false => row,
+            }
         });
         let content = div()
             .id("options")
@@ -686,8 +807,8 @@ impl Render for Select {
         } else {
             theme::BORDER
         };
-        div()
-            .id("select")
+        reachable(div().id("select"))
+            .on_key_down(cx.listener(Self::on_key))
             .relative()
             .w_full()
             .h(px(34.))
@@ -704,8 +825,9 @@ impl Render for Select {
             .child(div().flex_1().min_w_0().truncate().child(shown))
             .child(icon(Icon::ChevronDown, 14.))
             .on_click(cx.listener(|this, _, _, cx| {
-                this.open = this.opener.opens();
-                cx.notify();
+                if this.opener.opens() {
+                    this.show(cx);
+                }
             }))
             .children(self.open.then(|| self.list(cx)))
     }
@@ -715,9 +837,14 @@ impl Render for Select {
 
 pub struct DatePicked(pub Option<Date>);
 
-/// A date, or none yet, with its month to choose it from. A view, like [`Select`].
+/// A date, or none yet, with its month to choose it from, and a field to write it. A view, like
+/// [`Select`].
 pub struct DateField {
     value: Option<Date>,
+    /// The first and the last that can be chosen.
+    limits: (Option<Date>, Option<Date>),
+    /// While it is open.
+    written: Option<(Entity<InputState>, Subscription)>,
     /// The month on screen: its first day.
     month: Date,
     /// It may be left without a date.
@@ -732,6 +859,8 @@ impl DateField {
     pub fn new(value: Option<Date>, clears: bool) -> Self {
         Self {
             value,
+            limits: (None, None),
+            written: None,
             month: first_of(value.unwrap_or_else(today)),
             clears,
             open: false,
@@ -739,8 +868,65 @@ impl DateField {
         }
     }
 
+    /// Only from `first` to `last`, if they are given.
+    pub fn between(mut self, first: Option<Date>, last: Option<Date>) -> Self {
+        self.limits = (first, last);
+        self
+    }
+
+    pub fn limit(&mut self, first: Option<Date>, last: Option<Date>, cx: &mut Context<Self>) {
+        self.limits = (first, last);
+        cx.notify();
+    }
+
+    fn fits(&self, date: Date) -> bool {
+        let (first, last) = self.limits;
+        first.is_none_or(|first| date >= first) && last.is_none_or(|last| date <= last)
+    }
+
     pub fn value(&self) -> Option<Date> {
         self.value
+    }
+
+    fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = true;
+        self.month = first_of(self.value.unwrap_or_else(today));
+        let input = input("28/12/2026", "", window, cx);
+        input.update(cx, |input, cx| input.focus(window, cx));
+        let typing = cx.subscribe(&input, |this, input, event, cx| {
+            let date = read_date(&input.read(cx).value(), today());
+            match event {
+                InputEvent::Change => {
+                    if let Some(date) = date {
+                        this.month = first_of(date);
+                    }
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    if let Some(date) = date.filter(|date| this.fits(*date)) {
+                        this.pick(Some(date), cx);
+                    }
+                }
+                _ => {}
+            }
+        });
+        self.written = Some((input, typing));
+        let view = cx.weak_entity();
+        opened_list(cx, move |cx| {
+            view.update(cx, |this, cx| {
+                let open = this.open;
+                this.close(cx);
+                open
+            })
+            .unwrap_or(false)
+        });
+        cx.notify();
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        self.open = false;
+        self.written = None;
+        cx.notify();
     }
 
     /// Without saying so to who listens.
@@ -751,7 +937,7 @@ impl DateField {
     }
 
     fn pick(&mut self, value: Option<Date>, cx: &mut Context<Self>) {
-        self.open = false;
+        self.close(cx);
         self.set(value, cx);
         cx.emit(DatePicked(value));
     }
@@ -763,7 +949,19 @@ impl DateField {
 
     fn calendar(&self, cx: &Context<Self>) -> AnyElement {
         let today = today();
+        let written = self.written.as_ref().map(|(input, _)| input);
+        let typed = written.and_then(|input| read_date(&input.read(cx).value(), today));
         let day = |date: Date| {
+            if !self.fits(date) {
+                return div()
+                    .id(("day", date.to_julian_day() as usize))
+                    .size(px(32.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(tint(theme::MUTED, 0.3))
+                    .child(date.day().to_string());
+            }
             let day = div()
                 .id(("day", date.to_julian_day() as usize))
                 .size(px(32.))
@@ -778,6 +976,7 @@ impl DateField {
                 () if Some(date) == self.value => day
                     .bg(color(theme::PRIMARY))
                     .text_color(color(theme::ON_ACCENT)),
+                () if Some(date) == typed => day.bg(tint(theme::PRIMARY, 0.3)),
                 () if date.month() != self.month.month() => day
                     .text_color(tint(theme::MUTED, 0.6))
                     .hover(|s| s.bg(color(theme::HOVER))),
@@ -790,51 +989,63 @@ impl DateField {
         };
         let weeks = weeks_of(self.month).map(|week| div().flex().children(week.map(day)));
         let names = ["M", "T", "W", "T", "F", "S", "S"];
-        let content =
-            div()
-                .p_1()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .child(
-                            tool("before", Icon::ChevronLeft, "Previous month")
-                                .on_click(cx.listener(|this, _, _, cx| this.turn(-1, cx))),
-                        )
-                        .child(
-                            strong(format!("{} {}", self.month.month(), self.month.year()))
-                                .flex_1()
-                                .text_center(),
-                        )
-                        .child(
-                            tool("after", Icon::ChevronRight, "Next month")
-                                .on_click(cx.listener(|this, _, _, cx| this.turn(1, cx))),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .children(names.map(|name| small(name).w(px(32.)).text_center())),
-                )
-                .children(weeks)
-                .child(
-                    div()
-                        .pt_1()
-                        .px_2()
-                        .flex()
-                        .justify_between()
-                        .child(link("today", "Today").on_click(
-                            cx.listener(move |this, _, _, cx| this.pick(Some(today), cx)),
-                        ))
-                        .children(self.clears.then(|| {
-                            link("no-date", "Clear")
-                                .on_click(cx.listener(|this, _, _, cx| this.pick(None, cx)))
-                        })),
-                );
+        let content = div()
+            .p_1()
+            .children(written.map(|input| boxed().mb_1().py(px(4.)).child(Input::new(input))))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(
+                        link("year-before", "«")
+                            .px_2()
+                            .tooltip(tip("Previous year".into()))
+                            .on_click(cx.listener(|this, _, _, cx| this.turn(-12, cx))),
+                    )
+                    .child(
+                        tool("before", Icon::ChevronLeft, "Previous month")
+                            .on_click(cx.listener(|this, _, _, cx| this.turn(-1, cx))),
+                    )
+                    .child(
+                        strong(format!("{} {}", self.month.month(), self.month.year()))
+                            .flex_1()
+                            .text_center(),
+                    )
+                    .child(
+                        tool("after", Icon::ChevronRight, "Next month")
+                            .on_click(cx.listener(|this, _, _, cx| this.turn(1, cx))),
+                    )
+                    .child(
+                        link("year-after", "»")
+                            .px_2()
+                            .tooltip(tip("Next year".into()))
+                            .on_click(cx.listener(|this, _, _, cx| this.turn(12, cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .children(names.map(|name| small(name).w(px(32.)).text_center())),
+            )
+            .children(weeks)
+            .child(
+                div()
+                    .pt_1()
+                    .px_2()
+                    .flex()
+                    .justify_between()
+                    .children(self.fits(today).then(|| {
+                        link("today", "Today")
+                            .on_click(cx.listener(move |this, _, _, cx| this.pick(Some(today), cx)))
+                    }))
+                    .children(self.clears.then(|| {
+                        link("no-date", "Clear")
+                            .on_click(cx.listener(|this, _, _, cx| this.pick(None, cx)))
+                    })),
+            );
         let out = cx.listener(|this, _: &MouseDownEvent, _, cx| {
             this.opener.closed_now();
-            this.open = false;
-            cx.notify();
+            this.close(cx);
         });
         menu(self.opener.below(), content, out)
     }
@@ -851,8 +1062,7 @@ impl Render for DateField {
         } else {
             theme::BORDER
         };
-        div()
-            .id("date")
+        reachable(div().id("date"))
             .relative()
             .w_full()
             .h(px(34.))
@@ -868,12 +1078,39 @@ impl Render for DateField {
             .child(self.opener.measure())
             .child(shown.flex_1().min_w_0().truncate())
             .child(icon(Icon::Calendar, 14.))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.open = this.opener.opens();
-                cx.notify();
+            .on_click(cx.listener(|this, _, window, cx| {
+                if this.opener.opens() {
+                    this.show(window, cx);
+                }
             }))
             .children(self.open.then(|| self.calendar(cx)))
     }
+}
+
+/// A date as it is written: `28/12/2026`, `28/12` (of the year of `near`) or `2026-12-28`. The day
+/// goes first, unless only the other order makes a date.
+fn read_date(text: &str, near: Date) -> Option<Date> {
+    let parts: Vec<&str> = text
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .collect();
+    let number = |part: &str| part.parse::<i32>().ok();
+    let (year, month, day) = match parts.as_slice() {
+        [year, month, day] if year.len() == 4 => (number(year)?, number(month)?, number(day)?),
+        [day, month, year] if matches!(year.len(), 2 | 4) => {
+            let year = number(year)?;
+            let year = if year < 100 { 2000 + year } else { year };
+            (year, number(month)?, number(day)?)
+        }
+        [day, month] => (near.year(), number(month)?, number(day)?),
+        _ => return None,
+    };
+    let (month, day) = match month > 12 && day <= 12 {
+        true => (day, month),
+        false => (month, day),
+    };
+    let month = time::Month::try_from(u8::try_from(month).ok()?).ok()?;
+    Date::from_calendar_date(year, month, u8::try_from(day).ok()?).ok()
 }
 
 /// Today in the company.
@@ -992,8 +1229,9 @@ impl Render for PeoplePicker {
             );
         }
         people.retain(|person| {
+            let says = format!("{} {}", person.name, person.email);
             !self.without.contains(&person.user_id)
-                && (asked.is_empty() || normalize_for_search(&person.name).contains(&asked))
+                && (asked.is_empty() || normalize_for_search(&says).contains(&asked))
         });
         let none = people.is_empty();
         let rows = people.into_iter().enumerate().map(|(ix, person)| {
@@ -1014,7 +1252,14 @@ impl Render for PeoplePicker {
                 .cursor_pointer()
                 .hover(|s| s.bg(color(theme::HOVER)))
                 .child(avatar(&person.name, mine, 24.))
-                .child(div().flex_1().min_w_0().truncate().child(name))
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w(relative(0.6))
+                        .truncate()
+                        .child(name),
+                )
+                .child(small(person.email.clone()).flex_1().min_w_0().truncate())
                 .children(on.then(|| icon(Icon::Check, 15.).text_color(color(theme::ACCENT))))
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle(&person.user_id, cx)))
         });
@@ -1038,6 +1283,25 @@ impl Render for PeoplePicker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_date_is_read_as_it_is_written_here() {
+        let near = dates::parse("2026-12-28").unwrap();
+        let read = |text: &str| read_date(text, near).map(dates::iso);
+        for (text, date) in [
+            ("5/3/2027", "2027-03-05"),
+            ("05-03-27", "2027-03-05"),
+            ("2027-03-05", "2027-03-05"),
+            ("5/3", "2026-03-05"),
+            // There is no month 28.
+            ("12/28/2026", "2026-12-28"),
+        ] {
+            assert_eq!(read(text).as_deref(), Some(date), "{text}");
+        }
+        for text in ["", "5", "31/2/2027", "40/40/2027", "1/2/3", "mañana"] {
+            assert_eq!(read(text), None, "{text}");
+        }
+    }
 
     #[test]
     fn a_month_is_six_weeks_from_monday() {

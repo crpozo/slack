@@ -406,6 +406,13 @@ async fn http(stream: TcpStream, port: u16, world: &Shared) -> anyhow::Result<()
             }
             respond_json(request.stream, &json!({ "transcript": text })).await
         }
+        ("POST", ["api", "channels", channel_id, "invites"]) => {
+            let said = lock(world).invite_from_outside(channel_id);
+            match said {
+                Some(said) => respond_json(request.stream, &said).await,
+                None => not_found(request.stream).await,
+            }
+        }
         ("DELETE", ["api", "messages", channel_id, sk]) => {
             let deleted = lock(world).delete(channel_id, sk);
             if deleted {
@@ -716,7 +723,8 @@ impl Channel {
                 row["topic"] = "Todo lo del proyecto, aquí".into();
             }
             if self.kind == "private" && row["members"].is_null() {
-                row["members"] = (0..PEOPLE.len()).map(user_id).collect();
+                // All but the last person, who is from outside.
+                row["members"] = (0..PEOPLE.len() - 1).map(user_id).collect();
             }
         }
         row
@@ -724,6 +732,22 @@ impl Channel {
 }
 
 impl World {
+    /// Whoever is invited turns out to be the last person of the list.
+    fn invite_from_outside(&mut self, channel_id: &str) -> Option<Value> {
+        let guest = user_id(PEOPLE.len() - 1);
+        let channel = self.channel(channel_id)?;
+        let mut members = channel.row()["members"].clone();
+        if let Some(members) = members.as_array_mut() {
+            members.retain(|id| *id != guest);
+            members.push(guest.clone().into());
+        }
+        channel.listed["members"] = members;
+        let row = channel.row();
+        self.push_event(json!({ "type": "channel.updated", "channel": row }));
+        Some(json!({ "channel": row,
+            "invited": { "userId": guest, "role": "guest", "created": true } }))
+    }
+
     fn new(port: u16) -> Self {
         let started = now();
         let channels = CHANNELS.iter().enumerate().map(|(c, name)| Channel {
@@ -880,6 +904,9 @@ impl World {
                         channel.listed[field] = value.clone();
                     }
                 }
+                if let Some(board) = board_asked(&frame) {
+                    channel.listed["linkedBoardId"] = board;
+                }
                 if let Some(name) = frame["name"].as_str() {
                     channel.name = name.to_owned();
                 }
@@ -896,6 +923,9 @@ impl World {
                 channel.peer = None;
                 channel.listed = json!({ "createdBy": user_id(ME), "members": [user_id(ME)],
                     "isProject": frame["isProject"] == true });
+                if let Some(board) = board_asked(&frame) {
+                    channel.listed["linkedBoardId"] = board;
+                }
                 let row = channel.row();
                 self.channels.push(channel);
                 vec![json!({ "type": "channel.created", "channel": row,
@@ -1388,6 +1418,18 @@ fn first_unread(c: usize) -> usize {
     }
 }
 
+/// The board that a channel is given, or none if it stops being a project. A new one is the
+/// second there is.
+fn board_asked(frame: &Value) -> Option<Value> {
+    if frame["isProject"] == false {
+        return Some(Value::Null);
+    }
+    match frame["board"]["mode"].as_str()? {
+        "link" => Some(frame["board"]["boardId"].clone()),
+        _ => Some(tasks::board_id(1).into()),
+    }
+}
+
 fn user_list() -> Value {
     let users: Vec<Value> = PEOPLE
         .iter()
@@ -1401,6 +1443,7 @@ fn user_list() -> Value {
                     // With FAKE_MEMBER, what someone who is no admin sees.
                     ME if std::env::var_os("FAKE_MEMBER").is_some() => "member",
                     0..3 => "admin",
+                    _ if person == PEOPLE.len() - 1 => "guest",
                     _ => "member",
                 },
                 "updatedAt": 0,

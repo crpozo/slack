@@ -541,9 +541,22 @@ impl Details {
         });
         let note = (channel.kind == ChannelType::Public)
             .then(|| muted("Public: everyone in MindfulTech can read and write here."));
+        let outside = store.outsiders_in(&self.channel_id).len();
+        let outside = (outside > 0).then(|| {
+            let who = match outside {
+                1 => "1 person".to_owned(),
+                n => format!("{n} people"),
+            };
+            muted(format!(
+                "{who} from outside MindfulTech can read everything here. They see only this \
+                 channel."
+            ))
+            .text_color(color(theme::WARNING))
+        });
         let top = div()
             .pb_2()
             .children(note)
+            .children(outside)
             .child(
                 div()
                     .pt_1()

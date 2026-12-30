@@ -24,6 +24,7 @@ use crate::assets::Icon;
 use crate::chat::ChatEvent;
 use crate::theme::{self, color};
 use crate::ui::kit::{self, DateField};
+use crate::ui::message::copyable;
 use crate::ui::{avatar, tip};
 
 const TEAM: [Period; 3] = [Period::Week, Period::Month, Period::All];
@@ -62,6 +63,13 @@ pub struct TimeLog {
 }
 
 impl EventEmitter<AppEvent> for TimeLog {}
+
+impl crate::apps::Sheet for TimeLog {
+    fn leaving(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.save_rates(window, cx);
+        false
+    }
+}
 
 impl TimeLog {
     pub fn new(
@@ -120,7 +128,10 @@ impl TimeLog {
             for_client: false,
             period: Period::Week,
             client_period: Period::Month,
-            date: cx.new(|_| DateField::new(Some(kit::today()), false)),
+            date: cx.new(|_| {
+                let today = kit::today();
+                DateField::new(Some(today), false).between(None, Some(today))
+            }),
             duration,
             description,
             saving: false,
@@ -274,6 +285,19 @@ impl TimeLog {
                 },
             );
             self.rates.insert(key, (field, saved));
+        }
+    }
+
+    /// What was written in them and not saved: it closes.
+    fn save_rates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut unsaved = Vec::new();
+        for ((worth, user_id), (field, _)) in &self.rates {
+            if let Some(rate) = field.update(cx, |field, cx| field.unsaved(cx)) {
+                unsaved.push((*worth, user_id.clone(), rate));
+            }
+        }
+        for (worth, user_id, rate) in unsaved {
+            self.set_rate(worth, &user_id, rate, window, cx);
         }
     }
 
@@ -585,7 +609,10 @@ impl TimeLog {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(entry.description.clone())
+                    .child(copyable(
+                        SharedString::from(format!("did-{}", entry.entry_id)),
+                        entry.description.clone(),
+                    ))
                     .child(kit::small(self.name_of(
                         &entry.user_id,
                         &entry.user_name,
@@ -732,10 +759,18 @@ impl RateField {
         rules::parse_rate(&self.input.read(cx).value())
     }
 
-    fn save(&mut self, cx: &mut Context<Self>) {
-        let Some(rate) = self.written(cx) else { return };
-        if rate != self.rate && self.sent != Some(rate) {
+    /// What is written and the server doesn't know, which from now on is on its way.
+    fn unsaved(&mut self, cx: &App) -> Option<f64> {
+        let rate = self.written(cx)?;
+        let new = rate != self.rate && self.sent != Some(rate);
+        new.then(|| {
             self.sent = Some(rate);
+            rate
+        })
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        if let Some(rate) = self.unsaved(cx) {
             cx.emit(RateSet(rate));
         }
     }
@@ -758,6 +793,8 @@ impl Render for RateField {
             .items_center()
             .gap_1()
             .tooltip(tip(says.into()))
+            // Whatever is clicked, it is left: also what closes it all.
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.save(cx)))
             .child(kit::small("$"))
             .child(
                 kit::boxed()

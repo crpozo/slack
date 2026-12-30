@@ -13,6 +13,7 @@ use gpui_base::input::{
 };
 use slack_core::credentials::is_credential;
 use slack_core::files::Source;
+use slack_core::links;
 use slack_core::mentions;
 use slack_core::model::{Channel, Role, UserProfile, dm_members, text_too_long};
 use slack_core::paste::{is_formatted, to_markdown};
@@ -33,6 +34,8 @@ use crate::platform::clipboard;
 use crate::settings::Settings;
 use crate::theme::{self, color, tint};
 
+/// Half an address isn't asked for: only once the writing stops for this long.
+const LINK_PAUSE: Duration = Duration::from_millis(500);
 const MAX_FILES: usize = 10;
 /// A voice message sends itself at this length.
 const MAX_VOICE: Duration = Duration::from_secs(5 * 60);
@@ -94,6 +97,12 @@ pub struct ComposerView {
     previewing: bool,
     /// The `@` whose suggestions were closed with Esc.
     unwanted: Option<usize>,
+    /// The link being written, and whether the writing has paused: only then its page is asked
+    /// for, and shown.
+    link: Option<(String, bool)>,
+    /// The one whose page was closed.
+    unwanted_link: Option<String>,
+    _pause: Task<()>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -128,6 +137,8 @@ impl ComposerView {
                 match (event, side) {
                     (ChatEvent::Opened, Side::Channel)
                     | (ChatEvent::ThreadOpened, Side::Thread) => this.opened(window, cx),
+                    // The page of a link arrived.
+                    (ChatEvent::Extras, _) if this.link.is_some() => cx.notify(),
                     _ => {}
                 }
             }),
@@ -157,6 +168,9 @@ impl ComposerView {
             formatted: false,
             previewing: false,
             unwanted: None,
+            link: None,
+            unwanted_link: None,
+            _pause: Task::ready(()),
             _subscriptions,
         };
         this.opened(window, cx);
@@ -456,6 +470,8 @@ impl ComposerView {
         // A password being given to the Vault is not for the preview either.
         let given = matches!(command_of(&text), Some((Command::Secret, _)));
         let formatted = !given && !looks_secret && !self.secret && looks_like_markdown(&text);
+        let plain = !given && !looks_secret && !self.secret;
+        self.look_for_link(plain.then(|| links::first_link(&text)).flatten(), cx);
         if commands != self.commands {
             self.commands = commands;
             self.command = 0;
@@ -491,6 +507,87 @@ impl ComposerView {
                 }
             }
         });
+    }
+
+    fn look_for_link(&mut self, link: Option<String>, cx: &mut Context<Self>) {
+        let link = link.filter(|link| link.starts_with("https://"));
+        if link.as_ref() == self.link.as_ref().map(|(link, _)| link) {
+            return;
+        }
+        if self.link.as_ref().is_some_and(|(_, shown)| *shown) {
+            cx.notify();
+        }
+        self.link = link.map(|link| (link, false));
+        self._pause = match self.link {
+            None => Task::ready(()),
+            Some(_) => cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(LINK_PAUSE).await;
+                let _ = this.update(cx, |this, cx| {
+                    let Some((link, settled)) = &mut this.link else {
+                        return;
+                    };
+                    *settled = true;
+                    let link = link.clone();
+                    this.chat.update(cx, |chat, cx| chat.load_preview(link, cx));
+                    cx.notify();
+                });
+            }),
+        };
+    }
+
+    /// What the link being written will show once it is sent.
+    fn link_note(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let (link, settled) = self.link.as_ref()?;
+        if !settled || self.secret || self.unwanted_link.as_ref() == Some(link) {
+            return None;
+        }
+        let page = self.chat.read(cx).preview(link);
+        let video = links::video_of(link).is_some();
+        let title = page.map(|page| page.title.clone());
+        let about = page.and_then(|page| page.description.clone());
+        let (title, about, site) = match (video, page) {
+            (true, _) => (
+                title.unwrap_or_else(|| "YouTube video".into()),
+                Some(about.unwrap_or_else(|| "Plays right here once it's sent".into())),
+                "YouTube".to_owned(),
+            ),
+            (false, Some(page)) => (page.title.clone(), about, page.site.clone()),
+            (false, None) => return None,
+        };
+        let closed = link.clone();
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .border_b_1()
+                .border_color(color(theme::BORDER))
+                .child(icon(if video { Icon::Play } else { Icon::Link }, 15.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .truncate()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(title),
+                        )
+                        .children(about.map(|text| muted(text).text_size(px(12.)).truncate()))
+                        .child(muted(site).text_size(px(12.)).truncate()),
+                )
+                .child(
+                    icon_button("hide-link", Icon::Close, 15.)
+                        .tooltip(tip("Hide the preview".into()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.unwanted_link = Some(closed.clone());
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        )
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1195,6 +1292,7 @@ impl Render for ComposerView {
                     .children(self.banner(cx))
                     .children(self.secret_note(cx))
                     .children(self.format_note(cx))
+                    .children(self.link_note(cx))
                     .children(self.chips(cx))
                     .child(
                         div()

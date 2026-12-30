@@ -44,6 +44,8 @@ pub struct ScheduleMeeting {
 
 impl EventEmitter<AppEvent> for ScheduleMeeting {}
 
+impl crate::apps::Sheet for ScheduleMeeting {}
+
 impl ScheduleMeeting {
     pub fn new(
         host: Host,

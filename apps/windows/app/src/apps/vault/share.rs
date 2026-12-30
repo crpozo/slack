@@ -36,6 +36,8 @@ pub struct ShareFromVault {
 
 impl EventEmitter<AppEvent> for ShareFromVault {}
 
+impl crate::apps::Sheet for ShareFromVault {}
+
 impl ShareFromVault {
     pub fn new(
         host: Host,

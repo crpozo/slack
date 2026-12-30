@@ -17,6 +17,7 @@ use super::{Answer, local, name_of_kind, state_chip};
 use crate::apps::Host;
 use crate::assets::{Icon, icon};
 use crate::theme::{self, color, tint};
+use crate::ui::message::{copyable, markdown};
 use crate::ui::{avatar, kit};
 
 /// What waits for a "Sure?".
@@ -308,7 +309,12 @@ impl Details {
                 .flex()
                 .gap_1()
                 .child(kit::muted("Note:").flex_none())
-                .child(div().flex_1().min_w_0().child(event.note.clone()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(copyable("vacation-note", event.note.clone())),
+                )
         });
         let decided = event.decided_by.as_ref().map(|who| {
             let state = event.status.map_or("", Status::label);
@@ -407,7 +413,7 @@ impl Render for Details {
         let event = &self.event;
         let is = |kind: Kind| event.kind == kind;
         let about = (!is(Kind::Vacation) && !event.description.is_empty())
-            .then(|| div().child(event.description.clone()));
+            .then(|| markdown(&format!("event-{}", event.event_id), &event.description));
         let waits = is(Kind::Vacation) && event.is_pending() && self.host.is_admin(cx);
         let body = div()
             .flex()

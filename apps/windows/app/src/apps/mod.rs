@@ -94,6 +94,14 @@ pub enum AppEvent {
     Close,
 }
 
+/// Something of an app over the conversation.
+pub trait Sheet: Render + EventEmitter<AppEvent> {
+    /// Escape. True: it had something of its own to close, and stays.
+    fn leaving(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
+        false
+    }
+}
+
 /// A page of its own in the place of the conversation.
 pub trait Page: Render + EventEmitter<AppEvent> {
     /// Another address of the same app, in its parts: `["tasks", "b_1"]`.

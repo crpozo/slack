@@ -4,7 +4,7 @@
 
 use gpui::{
     AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use serde_json::{Map, Value};
 use slack_core::api::normalize_for_search;
@@ -25,6 +25,7 @@ use super::work::{change, save_file};
 use super::{Sales, Writes, parts};
 use crate::apps::AppEvent;
 use crate::theme::{self, color, tint};
+use crate::ui::message::copyable;
 use crate::ui::{kit, tip};
 
 /// So many clients, or changes, are drawn at first: the rest, when they are asked for.
@@ -311,7 +312,8 @@ impl Sales {
             "¿Sobre qué tema buscas evidencia?",
             "integración con el ERP",
         );
-        let notes = (!it.notes.is_empty()).then(|| kit::muted(it.notes.clone()));
+        let notes =
+            (!it.notes.is_empty()).then(|| kit::grey(copyable("account-notes", it.notes.clone())));
         div()
             .flex()
             .flex_col()
@@ -719,7 +721,14 @@ impl Sales {
                     .flex_1()
                     .min_w(px(220.))
                     .child(div().font_weight(FontWeight::MEDIUM).child(name))
-                    .child(kit::small(parts::joined([title, it.email.as_str()]))),
+                    .child(
+                        kit::grey(copyable(
+                            SharedString::from(format!("contact-{id}")),
+                            parts::joined([title, it.email.as_str()]),
+                        ))
+                        .text_size(px(12.))
+                        .line_height(px(17.)),
+                    ),
             )
             .children((!known).then(|| kit::chip("Falta identificar al contacto", theme::WARNING)))
             .children(role)

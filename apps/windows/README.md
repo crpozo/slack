@@ -43,6 +43,12 @@ of an app over the chat (scheduling a meeting, sharing from the Vault, the hours
 Two go on when their page is left, and are kept by the window: the room of Music one is in, and the
 news read aloud.
 
+Buttons, lists and dates are the kit's, so all the apps answer to the keyboard the same way: Tab
+goes from one to the next, Enter presses, the arrows go through a list, and a date can be written.
+Escape closes only what is on top. Text that is only read is drawn with `ui::message::copyable`,
+or nobody could take it out of the app. What is typed is never lost by leaving: a sheet with
+something unsaved saves it in `Sheet::leaving`.
+
 ## What is still a browser
 
 WebView2, only while it is seen (`app/src/webapps.rs`): calls, YouTube, the video of a message, a PDF,

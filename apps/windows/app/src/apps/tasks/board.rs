@@ -333,6 +333,8 @@ impl BoardView {
                 .py(px(4.))
                 .text_size(px(17.))
                 .font_weight(FontWeight::SEMIBOLD)
+                // Another board, another conversation: whatever is clicked, it is left.
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| this.renamed(cx)))
                 .child(Input::new(input))
                 .into_any_element();
         }
