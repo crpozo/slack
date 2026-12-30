@@ -22,7 +22,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
   the bell keeps them. New in the chat: the /commands, formatted text pasted as Markdown, who reacted,
   the board beside a project, its hours and its AI, and WhatsApp's 24 hours. Choosing a first password
   and changing a forgotten one no longer need the browser. A voice message recorded in a browser shows
-  how long it is.
+  how long it is. A channel can be given a board there already is, and someone from outside invited by
+  email; channels are dragged into order; everything answers to the keyboard, and what is typed isn't
+  lost by clicking elsewhere.
+- **AI News reads Artificial Intelligence News** (artificialintelligence-news.com) too. The site
+  has its RSS feeds turned off, so its posts are read from its public WordPress API instead. As the
+  other outlets, it gets at most 3 places, without its business and politics stories.
 
 - **Calls on a phone start on the earpiece, with a speaker button:** a voice call made or taken
   from a phone no longer blasts out of the loudspeaker. It sounds on the earpiece, like a phone
@@ -31,6 +36,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
   and with headphones connected the phone decides as before. Works where the browser lets a page
   choose the route (Chrome on Android); Safari on iPhone doesn't, so nothing changes there.
 
+- **Your notifications, on Telegram too:** if you link your Telegram (one command, see the README),
+  what you would get as a push notification also arrives there from a private bot, at once and with
+  no 24-hour limit: messages, tasks and calendar. Each says who and where, carries the message's
+  text and has an **Abrir** button to the conversation. A secret or a Vault card is announced
+  without its content. The bot only writes: answers are given in the app.
 - **Your notifications, on WhatsApp too:** if your phone is linked (an admin sets it), what you
   would get as a push notification also arrives in your WhatsApp, from the company's number, while
   you aren't in front of the app: every message of a DM, every message of a private channel you
@@ -56,6 +66,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 
 ### Fixed
 
+- **Channel notifications reach the iPhone again:** Apple refused every push of a private channel
+  (and of any other conversation or event whose id has a length it doesn't accept), so only
+  direct messages arrived. Now they all do.
 - **Keys in a secret stay whole:** an SSH public key ("ssh-ed25519 AAAA… name@host") was shown
   as three "passwords" (its type, the key, its comment), each with its own copy button. It's
   now one part, **SSH key**, copied in one click. A public key alone is no longer sent as a

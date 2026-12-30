@@ -17,7 +17,8 @@ import { XMLParser } from "fast-xml-parser";
 
 // ---------------------------------------------------------------------------
 // AI News (Phase 35b; several sources since Phase 41): reads each source's
-// RSS or Atom feed at once and merges them into one clean list of articles.
+// RSS or Atom feed (or a WordPress site's posts, when it has no feed) at once
+// and merges them into one clean list of articles.
 // A source that's down, slow or answers garbage is left out; the rest still
 // make the list. Stateless: the list lives in this module (one copy per warm
 // Lambda container) for `NEWS_CACHE_SECONDS`, and the last good list is
@@ -367,6 +368,29 @@ function atomStory(entry: XmlNode, sourceName: string): FeedStory | null {
   };
 }
 
+/**
+ * A WordPress post (its REST API's JSON) as an article, or `null` without a
+ * title or an https link. The image is the one its SEO plugin shares.
+ */
+function wordpressStory(post: XmlNode, sourceName: string): FeedStory | null {
+  const rendered = (field: string) =>
+    plainText(textOf((post[field] as XmlNode | undefined)?.["rendered"]));
+  const title = rendered("title");
+  const link = httpsUrl(post["link"]);
+  if (!title || !link) return null;
+  const seo = post["yoast_head_json"] as XmlNode | undefined;
+  return {
+    title,
+    link,
+    snippet: clip(rendered("excerpt")),
+    // `date_gmt` has no zone: it's UTC, as `feedTime` reads it.
+    pubDate: isoDate(textOf(post["date_gmt"])),
+    imageUrl: httpsUrl(asList(seo?.["og_image"])[0]?.["url"]),
+    sourceName,
+    categories: [],
+  };
+}
+
 /** Words that make a story from a general tech feed an AI story. */
 const AI_TOPIC =
   /\b(?:A\.?I\.?|AGI|LLMs?|GPT[\w.-]*|ML|artificial intelligence|machine learning|deep learning|neural|generative|chatbots?|ChatGPT|OpenAI|Anthropic|Claude|Gemini|DeepMind|Copilot|Llama|Mistral|xAI|Grok|Perplexity|Nvidia|agentic|AI agents?)\b/;
@@ -398,6 +422,18 @@ export interface FeedRead {
   undated: number;
 }
 
+interface ReadOptions {
+  general?: boolean;
+  press?: boolean;
+  now?: number;
+}
+
+/** One item of a source, and how it's read. */
+interface FeedItem {
+  node: XmlNode;
+  read: (node: XmlNode, sourceName: string) => FeedStory | null;
+}
+
 /**
  * A feed's articles (RSS 2.0, RSS 1.0 or Atom), newest first, at most
  * `NEWS_MAX_ARTICLES`, each marked with `sourceName`. Only news: a story
@@ -406,20 +442,12 @@ export interface FeedRead {
  * not fatal; `general` keeps only the AI stories. Throws on a document that
  * isn't a feed at all (an error page, a login wall).
  */
-export function readFeed(
-  xml: string,
-  sourceName: string,
-  {
-    general = false,
-    press = false,
-    now = Date.now(),
-  }: { general?: boolean; press?: boolean; now?: number } = {},
-): FeedRead {
+export function readFeed(xml: string, sourceName: string, options: ReadOptions = {}): FeedRead {
   const doc = parser.parse(xml) as XmlNode;
   const rss = (doc["rss"] as XmlNode | undefined)?.["channel"] as XmlNode | undefined;
   const rdf = doc["rdf:RDF"] as XmlNode | undefined;
   const atom = doc["feed"] as XmlNode | undefined;
-  const items: { node: XmlNode; read: typeof rssStory }[] = rss
+  const items: FeedItem[] = rss
     ? asList(rss["item"]).map((node) => ({ node, read: rssStory }))
     : rdf
       ? asList(rdf["item"]).map((node) => ({ node, read: rssStory }))
@@ -427,16 +455,51 @@ export function readFeed(
         ? asList(atom["entry"]).map((node) => ({ node, read: atomStory }))
         : [];
   if (!rss && !rdf && !atom) throw new Error("not an RSS or Atom feed");
+  return readItems(items, sourceName, options);
+}
+
+/**
+ * A WordPress site's posts (`/wp-json/wp/v2/posts`) as `readFeed` gives a
+ * feed's. Throws on an answer that isn't a list of posts.
+ */
+export function readWordpressPosts(
+  json: string,
+  sourceName: string,
+  options: ReadOptions = {},
+): FeedRead {
+  const posts: unknown = JSON.parse(json);
+  if (!Array.isArray(posts)) throw new Error("not a list of WordPress posts");
+  const items = asList(posts).map((node) => ({ node, read: wordpressStory }));
+  return readItems(items, sourceName, options);
+}
+
+/**
+ * An item's story, or `null` when the list has no place for it: it can't be
+ * read (one odd item doesn't cost the feed), it isn't about AI in a `general`
+ * feed, or it's an outlet's business or politics.
+ */
+function wantedStory(
+  { node, read }: FeedItem,
+  sourceName: string,
+  { general, press }: ReadOptions,
+): FeedStory | null {
+  let story: FeedStory | null;
+  try {
+    story = read(node, sourceName);
+  } catch {
+    return null;
+  }
+  if (!story || (general && !isAboutAi(story))) return null;
+  return press && isBusinessOrPolitics(story) ? null : story;
+}
+
+/** What's kept of a source's items: the rules of `readFeed`, whatever the format. */
+function readItems(items: FeedItem[], sourceName: string, options: ReadOptions): FeedRead {
+  const { now = Date.now() } = options;
   const result: FeedRead = { articles: [], stale: 0, undated: 0 };
-  for (const { node, read } of items) {
-    let story: FeedStory | null;
-    try {
-      story = read(node, sourceName);
-    } catch {
-      continue; // one odd item doesn't cost the feed
-    }
-    if (!story || (general && !isAboutAi(story))) continue;
-    if (press && isBusinessOrPolitics(story)) continue;
+  for (const item of items) {
+    const story = wantedStory(item, sourceName, options);
+    if (!story) continue;
     const { title, link, snippet, pubDate, imageUrl } = story;
     if (!isRecent(pubDate, now)) {
       if (pubDate && Date.parse(pubDate) < now) result.stale++;
@@ -453,7 +516,7 @@ export function readFeed(
 export function parseFeed(
   xml: string,
   sourceName: string,
-  options: { general?: boolean; press?: boolean; now?: number } = {},
+  options: ReadOptions = {},
 ): NewsArticle[] {
   return readFeed(xml, sourceName, options).articles;
 }
@@ -500,22 +563,39 @@ export function mergeArticles(lists: NewsArticle[][]): NewsArticle[] {
   return merged;
 }
 
-/** Downloads the feed, refusing what's slow, huge or not XML. */
+/** Who the app says it is to the sources: its name and where to find it. */
+const USER_AGENT = "MindfulTechSlack/1.0 (+https://slack.mindfultech.ec)";
+/** The name alone, for the sites of `NAME_ONLY_HOSTS`. */
+const USER_AGENT_NAME_ONLY = "MindfulTechSlack/1.0";
+/** Sites whose firewall answers 403 to a user agent with an address in it. */
+const NAME_ONLY_HOSTS = new Set(["www.artificialintelligence-news.com"]);
+
+/** The user agent `url`'s site gets. */
+export function userAgentFor(url: string): string {
+  return NAME_ONLY_HOSTS.has(new URL(url).host) ? USER_AGENT_NAME_ONLY : USER_AGENT;
+}
+
+/** Downloads the feed, refusing what's slow, huge or not XML (not JSON, for `json`). */
 export async function fetchFeed(
   fetchImpl: typeof fetch = fetch,
   url = NEWS_FEEDS[0]!.urls[0]!.url,
+  json = false,
 ): Promise<string> {
   const response = await fetchImpl(url, {
     headers: {
-      accept: "application/rss+xml, application/xml;q=0.9, text/xml;q=0.8",
-      "user-agent": "MindfulTechSlack/1.0 (+https://slack.mindfultech.ec)",
+      accept: json
+        ? "application/json"
+        : "application/rss+xml, application/xml;q=0.9, text/xml;q=0.8",
+      "user-agent": userAgentFor(url),
     },
     signal: AbortSignal.timeout(FEED_TIMEOUT_MS),
     redirect: "follow",
   });
   if (!response.ok) throw new Error(`feed answered ${response.status}`);
   const type = response.headers.get("content-type") ?? "";
-  if (type && !/xml|rss|atom/i.test(type)) throw new Error(`feed isn't XML (${type})`);
+  if (type && !(json ? /json/i : /xml|rss|atom/i).test(type)) {
+    throw new Error(`feed isn't ${json ? "JSON" : "XML"} (${type})`);
+  }
   const length = Number(response.headers.get("content-length") ?? 0);
   if (length > MAX_FEED_BYTES) throw new Error("feed too large");
   const text = await response.text();
@@ -530,9 +610,10 @@ export async function readSource(
   now = Date.now(),
 ): Promise<FeedRead> {
   let failure: unknown = new Error(`${feed.name} has no feed address`);
-  for (const { url, general } of feed.urls) {
+  for (const { url, general, wordpress = false } of feed.urls) {
     try {
-      return readFeed(await fetchFeed(fetchImpl, url), feed.name, {
+      const read = wordpress ? readWordpressPosts : readFeed;
+      return read(await fetchFeed(fetchImpl, url, wordpress), feed.name, {
         general,
         press: feed.press,
         now,
@@ -660,7 +741,7 @@ async function pageHead(url: string, fetchImpl: typeof fetch): Promise<string | 
     const response = await fetchImpl(url, {
       headers: {
         accept: "text/html",
-        "user-agent": "MindfulTechSlack/1.0 (+https://slack.mindfultech.ec)",
+        "user-agent": userAgentFor(url),
       },
       signal: AbortSignal.timeout(COVER_TIMEOUT_MS),
       redirect: "follow",

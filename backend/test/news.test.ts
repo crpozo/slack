@@ -14,10 +14,14 @@ import {
   plainText,
   readAllSources,
   readFeed,
+  readSource,
+  readWordpressPosts,
   resetNewsCache,
   RETRY_AFTER_FAILURE_MS,
   RETRY_PARTIAL_MS,
   useNewsSources,
+  userAgentFor,
+  withCoverImages,
 } from "../src/lib/news";
 import { resetMocks } from "./helpers";
 
@@ -439,6 +443,94 @@ describe("each source's feed", () => {
     // Not a feed at all.
     expect(() => parseAnyFeed("", "X")).toThrow("not an RSS or Atom feed");
     expect(() => parseAnyFeed('{"json":true}', "X")).toThrow("not an RSS or Atom feed");
+  });
+});
+
+describe("a WordPress site without a feed (Artificial Intelligence News)", () => {
+  const AIN = NEWS_FEEDS.find((f) => f.name === "Artificial Intelligence News")!;
+  /** A post as `/wp-json/wp/v2/posts` lists it. */
+  const post = (fields: Record<string, unknown> = {}) => ({
+    date_gmt: "2026-10-27T06:00:00",
+    link: "https://www.artificialintelligence-news.com/news/agents/",
+    title: { rendered: "Bank&#8217;s agents &amp; what they do" },
+    excerpt: { rendered: "<p>The agents run in daily operations&hellip;</p>\n", protected: false },
+    yoast_head_json: {
+      og_image: [
+        {
+          width: 1905,
+          url: "https://www.artificialintelligence-news.com/a.jpg",
+          type: "image/jpeg",
+        },
+      ],
+    },
+    ...fields,
+  });
+  const answer = (body: string, type = "application/json; charset=UTF-8", status = 200) =>
+    vi.fn(
+      async (_url: string | URL | Request, _init?: RequestInit) =>
+        new Response(body, { status, headers: { "content-type": type } }),
+    );
+
+  it("reads its posts: decoded title, clean snippet, UTC date, shared image", async () => {
+    const fetchMock = answer(JSON.stringify([post()]));
+    const { articles } = await readSource(AIN, fetchMock);
+    expect(articles).toEqual([
+      {
+        title: "Bank’s agents & what they do",
+        link: "https://www.artificialintelligence-news.com/news/agents/",
+        snippet: "The agents run in daily operations…",
+        pubDate: "2026-10-27T06:00:00.000Z",
+        imageUrl: "https://www.artificialintelligence-news.com/a.jpg",
+        sourceName: "Artificial Intelligence News",
+      },
+    ]);
+    expect(fetchMock.mock.calls[0]![1]!.headers).toMatchObject({ accept: "application/json" });
+  });
+
+  it("follows a feed's rules: only the last 48 hours, no business or politics", async () => {
+    const posts = [
+      post({ title: { rendered: "Older" }, date_gmt: "2026-10-26T09:00:00" }),
+      post({ title: { rendered: "Newest" }, yoast_head_json: undefined }),
+      post({ title: { rendered: "Startup raises $200M for AI freight" } }),
+      post({ title: { rendered: "Last week" }, date_gmt: "2026-10-20T09:00:00" }),
+      post({ title: { rendered: "Undated" }, date_gmt: null }),
+      post({ title: undefined }),
+      post({ link: "http://insecure.example/x" }),
+      null,
+    ];
+    const read = await readSource(AIN, answer(JSON.stringify(posts)));
+    expect(read.articles.map((a) => a.title)).toEqual(["Newest", "Older"]);
+    expect(read.articles[0]!.imageUrl).toBeNull();
+    expect(read).toMatchObject({ stale: 1, undated: 1 });
+  });
+
+  it("gets the app's name alone, for the posts and the article pages; the others, its address too", async () => {
+    const posts = answer(JSON.stringify([post({ yoast_head_json: undefined })]));
+    const { articles } = await readSource(AIN, posts);
+    const page = answer("<head></head>", "text/html");
+    await withCoverImages(articles, page);
+    for (const fetchMock of [posts, page]) {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls[0]![1]!.headers).toMatchObject({
+        "user-agent": "MindfulTechSlack/1.0",
+      });
+    }
+    for (const { name, urls } of NEWS_FEEDS) {
+      if (name === AIN.name) continue;
+      for (const { url } of urls) expect(userAgentFor(url), url).toContain("(+https://");
+    }
+  });
+
+  it("refuses what isn't a list of posts", async () => {
+    expect(() => readWordpressPosts('{"code":"rest_disabled"}', "X")).toThrow(
+      "not a list of WordPress posts",
+    );
+    await expect(readSource(AIN, answer("<html></html>", "text/html"))).rejects.toThrow(
+      "feed isn't JSON (text/html)",
+    );
+    await expect(readSource(AIN, answer("Forbidden", "text/html", 403))).rejects.toThrow(
+      "feed answered 403",
+    );
   });
 });
 

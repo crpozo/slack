@@ -171,7 +171,7 @@ describe("install commands", () => {
 
   it("clones a GitHub skill's folder into the project or the home directory", () => {
     expect(installCommand(github, "project", "bash")).toBe(
-      'tmp="$(mktemp -d)" && git clone --depth 1 https://github.com/cloudflare/security-audit-skill "$tmp" && mkdir -p "$(dirname ".claude/skills/security-audit")" && rm -rf ".claude/skills/security-audit" && cp -R "$tmp/skills/security-audit" ".claude/skills/security-audit" && rm -rf "$tmp" ".claude/skills/security-audit/.git"',
+      'tmp="$(mktemp -d)" && git clone --depth 1 https://github.com/cloudflare/security-audit-skill "$tmp" && mkdir -p "$(dirname ".claude/skills/security-audit")" && rm -rf ".claude/skills/security-audit" && cp -R "$tmp"/skills/security-audit ".claude/skills/security-audit" && rm -rf "$tmp" ".claude/skills/security-audit/.git"',
     );
     expect(installCommand({ ...github, repoRef: "v2" }, "global", "bash")).toContain(
       'git clone --depth 1 --branch v2 https://github.com/cloudflare/security-audit-skill "$tmp"',
@@ -181,9 +181,45 @@ describe("install commands", () => {
     );
     const ps = installCommand(github, "global", "powershell")!;
     expect(ps).toContain("$d = Join-Path $HOME '.claude/skills/security-audit'");
-    expect(ps).toContain('Copy-Item -Recurse "$t/skills/security-audit" $d');
+    expect(ps).toContain("Copy-Item -Recurse (Join-Path $t 'skills/security-audit') $d");
     expect(skillDir("x", "project")).toBe(".claude/skills/x");
     expect(skillDir("x", "global")).toBe("~/.claude/skills/x");
+  });
+
+  // The repository's owner names its folders and branches; whoever copies the command runs it.
+  it("gives no command for a folder or a branch that means something to a shell", () => {
+    for (const name of [
+      'x"; echo PWNED; "',
+      "x$(echo PWNED)",
+      "x`echo PWNED`",
+      "x; echo PWNED",
+      "x | echo PWNED",
+      "x\necho PWNED",
+      "x'; echo PWNED; '",
+      "x’; echo PWNED; ’",
+      "x“; echo PWNED; ”",
+      'x" --config core.fsmonitor=calc "',
+      "x\\..\\..\\y",
+      "../../.ssh",
+      "x\u001b[201~",
+    ]) {
+      for (const shell of ["bash", "powershell"] as const) {
+        expect(installCommand({ ...github, repoPath: name }, "project", shell)).toBeNull();
+        expect(installCommand({ ...github, repoRef: name }, "project", shell)).toBeNull();
+      }
+    }
+    const elsewhere = { ...github, repoUrl: "https://evil.test/a/b" };
+    expect(installCommand(elsewhere, "project", "bash")).toBeNull();
+  });
+
+  it("quotes the names that are only unusual", () => {
+    const odd = { ...github, repoPath: "skills/Mi Año (C#) & más", repoRef: "release@v2" };
+    const bash = installCommand(odd, "project", "bash")!;
+    expect(bash).toContain("--branch 'release@v2' https://github.com/");
+    expect(bash).toContain("cp -R \"$tmp\"/'skills/Mi Año (C#) & más' ");
+    const ps = installCommand(odd, "project", "powershell")!;
+    expect(ps).toContain("--branch 'release@v2' https://github.com/");
+    expect(ps).toContain("(Join-Path $t 'skills/Mi Año (C#) & más')");
   });
 
   const team = {
@@ -221,13 +257,10 @@ describe("install commands", () => {
     expect(ps).toContain("$d = Join-Path $HOME '.claude/skills/cdk-iam'");
     expect(ps).toContain("[IO.File]::WriteAllText((Join-Path $d 'SKILL.md'), @'");
     expect(ps).toContain("New-Item -ItemType Directory -Force (Join-Path $d 'scripts')");
-    expect(
-      installCommand(
-        { ...team, files: [{ path: "x.md", content: "'@ breaks it" }] },
-        "project",
-        "powershell",
-      ),
-    ).toBeNull();
+    for (const content of ["'@ breaks it", "a\n'@; b", "a\n’@; b", "a\r'@; b"]) {
+      const broken = { ...team, files: [{ path: "x.md", content }] };
+      expect(installCommand(broken, "project", "powershell")).toBeNull();
+    }
     // Not loaded yet: no command.
     expect(installCommand({ ...team, skillMd: undefined }, "project", "bash")).toBeNull();
     expect(skillBundle(team).map((f) => f.path)).toEqual([
