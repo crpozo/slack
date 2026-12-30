@@ -20,6 +20,8 @@ import {
   RETRY_AFTER_FAILURE_MS,
   RETRY_PARTIAL_MS,
   useNewsSources,
+  userAgentFor,
+  withCoverImages,
 } from "../src/lib/news";
 import { resetMocks } from "./helpers";
 
@@ -500,6 +502,23 @@ describe("a WordPress site without a feed (Artificial Intelligence News)", () =>
     expect(read.articles.map((a) => a.title)).toEqual(["Newest", "Older"]);
     expect(read.articles[0]!.imageUrl).toBeNull();
     expect(read).toMatchObject({ stale: 1, undated: 1 });
+  });
+
+  it("gets the app's name alone, for the posts and the article pages; the others, its address too", async () => {
+    const posts = answer(JSON.stringify([post({ yoast_head_json: undefined })]));
+    const { articles } = await readSource(AIN, posts);
+    const page = answer("<head></head>", "text/html");
+    await withCoverImages(articles, page);
+    for (const fetchMock of [posts, page]) {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls[0]![1]!.headers).toMatchObject({
+        "user-agent": "MindfulTechSlack/1.0",
+      });
+    }
+    for (const { name, urls } of NEWS_FEEDS) {
+      if (name === AIN.name) continue;
+      for (const { url } of urls) expect(userAgentFor(url), url).toContain("(+https://");
+    }
   });
 
   it("refuses what isn't a list of posts", async () => {

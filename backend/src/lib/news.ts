@@ -552,6 +552,18 @@ export function mergeArticles(lists: NewsArticle[][]): NewsArticle[] {
   return merged;
 }
 
+/** Who the app says it is to the sources: its name and where to find it. */
+const USER_AGENT = "MindfulTechSlack/1.0 (+https://slack.mindfultech.ec)";
+/** The name alone, for the sites of `NAME_ONLY_HOSTS`. */
+const USER_AGENT_NAME_ONLY = "MindfulTechSlack/1.0";
+/** Sites whose firewall answers 403 to a user agent with an address in it. */
+const NAME_ONLY_HOSTS = new Set(["www.artificialintelligence-news.com"]);
+
+/** The user agent `url`'s site gets. */
+export function userAgentFor(url: string): string {
+  return NAME_ONLY_HOSTS.has(new URL(url).host) ? USER_AGENT_NAME_ONLY : USER_AGENT;
+}
+
 /** Downloads the feed, refusing what's slow, huge or not XML (not JSON, for `json`). */
 export async function fetchFeed(
   fetchImpl: typeof fetch = fetch,
@@ -563,7 +575,7 @@ export async function fetchFeed(
       accept: json
         ? "application/json"
         : "application/rss+xml, application/xml;q=0.9, text/xml;q=0.8",
-      "user-agent": "MindfulTechSlack/1.0 (+https://slack.mindfultech.ec)",
+      "user-agent": userAgentFor(url),
     },
     signal: AbortSignal.timeout(FEED_TIMEOUT_MS),
     redirect: "follow",
@@ -718,7 +730,7 @@ async function pageHead(url: string, fetchImpl: typeof fetch): Promise<string | 
     const response = await fetchImpl(url, {
       headers: {
         accept: "text/html",
-        "user-agent": "MindfulTechSlack/1.0 (+https://slack.mindfultech.ec)",
+        "user-agent": userAgentFor(url),
       },
       signal: AbortSignal.timeout(COVER_TIMEOUT_MS),
       redirect: "follow",
