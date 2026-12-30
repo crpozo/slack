@@ -329,8 +329,13 @@ impl TimeLog {
             let Ok(Ok(Some(path))) = chosen.await else {
                 return;
             };
-            // With this mark at its beginning, Excel reads the accents right.
-            let text = match std::fs::write(&path, format!("\u{feff}{csv}")) {
+            // With this mark at its beginning, Excel reads the accents right. The disk may be a
+            // slow one: the window doesn't wait for it.
+            let to = path.clone();
+            let written = cx
+                .background_executor()
+                .spawn(async move { std::fs::write(to, format!("\u{feff}{csv}")) });
+            let text = match written.await {
                 Ok(()) => {
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
                     format!("Guardado: {name}")
