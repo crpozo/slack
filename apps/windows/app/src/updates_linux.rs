@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::ensure;
 use futures::channel::oneshot;
+use futures::executor::block_on;
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use slack_core::session::data_dir;
@@ -81,20 +82,30 @@ impl Updates {
     /// Resolves with a version ready to be installed, if there is one.
     pub fn look(&mut self, background: Background) -> oneshot::Receiver<Option<Ready>> {
         self.looked = Some(Instant::now());
-        background.run(async {
-            look().await.unwrap_or_else(|err| {
-                log::info!("no update: {err:#}");
-                None
-            })
-        })
+        let (found, answer) = oneshot::channel();
+        // Its own thread: checking the package would hold up the connection's.
+        let started = std::thread::Builder::new()
+            .name("updates".into())
+            .spawn(move || {
+                let _ = found.send(look(&background).unwrap_or_else(|err| {
+                    log::info!("no update: {err:#}");
+                    None
+                }));
+            });
+        if let Err(err) = started {
+            log::warn!("couldn't look for updates: {}", err.kind());
+        }
+        answer
     }
 }
 
-async fn look() -> anyhow::Result<Option<Ready>> {
+fn look(background: &Background) -> anyhow::Result<Option<Ready>> {
     if !std::env::current_exe()?.starts_with(INSTALLED) {
         return Ok(None);
     }
-    let json = download::to_bytes(&format!("{FEED}/latest.json"), 64 * 1024).await?;
+    let list = format!("{FEED}/latest.json");
+    let json =
+        block_on(background.run(async move { download::to_bytes(&list, 64 * 1024).await }))??;
     let latest: Latest = serde_json::from_slice(&json)?;
     if !is_newer(&latest.version, env!("CARGO_PKG_VERSION")) {
         return Ok(None);
@@ -103,7 +114,8 @@ async fn look() -> anyhow::Result<Option<Ready>> {
     let package = data_dir()?.join(&latest.file);
     // It may be there from the last time the person said "later".
     if !is_whole(&package, &latest.sha256) {
-        download::to_file(&format!("{FEED}/{}", latest.file), &package).await?;
+        let (url, to) = (format!("{FEED}/{}", latest.file), package.clone());
+        block_on(background.run(async move { download::to_file(&url, &to).await }))??;
         if !is_whole(&package, &latest.sha256) {
             let _ = std::fs::remove_file(&package);
             anyhow::bail!("the package arrived broken");

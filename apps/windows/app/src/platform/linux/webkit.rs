@@ -1,7 +1,7 @@
 //! This side of the process with a page of the web (`web/`): it is told and it answers with a
 //! JSON on each line.
 
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::io::{BufRead, BufReader, Write as _};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Sender, channel};
@@ -79,7 +79,7 @@ impl Window {
 /// Until it ends.
 fn listen(mut process: Child, events: &UnboundedSender<CallEvent>) {
     let out = process.stdout.take().map(BufReader::new);
-    for line in out.into_iter().flat_map(|out| out.lines()) {
+    for line in out.into_iter().flat_map(BufRead::lines) {
         let Ok(line) = line else { break };
         let event = match serde_json::from_str(&line) {
             Ok(FromPage::Page(message)) => CallEvent::Page(message),
