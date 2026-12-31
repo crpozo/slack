@@ -44,15 +44,22 @@ describe("cache snapshot", () => {
       directory: {},
       messagesByChannel: {
         big: Array.from({ length: 70 }, (_, i) => msg(i)),
+        scrolled: Array.from({ length: 70 }, (_, i) => msg(i)),
         small: [msg(1), msg(2)],
+        paged: [msg(1), msg(2)],
+        unopened: [msg(1)],
         empty: [],
       },
-      cursors: { big: null, small: null },
+      cursors: { big: null, scrolled: "before-m0", small: null, paged: "before-m1" },
       reads: {},
     });
-    expect(Object.keys(snapshot.messagesByChannel).sort()).toEqual(["big", "small"]);
+    expect("empty" in snapshot.messagesByChannel).toBe(false);
     expect(snapshot.cursors.big).toBe("stale"); // there is more than we kept
     expect(snapshot.cursors.small).toBeNull(); // everything is cached
+    // Its cursor continues from m0, and m10 is the oldest kept: it would skip ten messages.
+    expect(snapshot.cursors.scrolled).toBe("stale");
+    expect(snapshot.cursors.paged).toBe("before-m1");
+    expect(snapshot.cursors.unopened).toBe("stale"); // never asked for: not the whole history
   });
 
   it("coalesces saves", () => {

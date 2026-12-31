@@ -73,6 +73,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 
 ### Fixed
 
+- **Old messages looked deleted in the browser:** after loading the page again, scrolling up
+  could skip up to hundreds of messages, or stop early at "This is the start of the
+  conversation", and jumping to one of them said "That message isn't there any more". Nothing was
+  ever deleted: the copy kept in the browser continued from the wrong place. The same happened
+  after being away for more than 50 messages. The native app didn't have it.
 - **A call the native app can't open is declined:** if its window failed after you accepted, the
   other person was left waiting until the call gave up.
 - **Channel notifications reach the iPhone again:** Apple refused every push of a private channel

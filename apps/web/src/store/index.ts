@@ -101,6 +101,13 @@ export interface ChatState {
    * offline cache, or kept across a reconnect): shown at once, refreshed on open.
    */
   stale: Record<string, true>;
+  /**
+   * Channels with messages from before the app was last away (closed, or
+   * disconnected), until their newest page is read again: the sort key of the
+   * last one known then. Messages may be missing right after it, even if newer
+   * ones have arrived since.
+   */
+  syncedTo: Record<string, string>;
   /** The offline cache was applied (or there was none): the shell can stop waiting. */
   hydrated: boolean;
   /** Thread replies by the parent's sort key, oldest first; absent until loaded. */
@@ -239,6 +246,7 @@ const initialState = {
   listAtBottom: true,
   toast: null,
   stale: {} as Record<string, true>,
+  syncedTo: {} as Record<string, string>,
   hydrated: false,
   threads: {} as Record<string, ChatMessage[]>,
   threadCursors: {} as Record<string, string | null>,
@@ -378,10 +386,25 @@ export const useChat = create<ChatState>()((set, get) => ({
   receiveHistory: (channelId, items, nextCursor) =>
     set((s) => {
       const request = s.historyRequests[channelId];
-      const existing = s.messagesByChannel[channelId] ?? [];
+      let existing = s.messagesByChannel[channelId] ?? [];
+      const syncedTo = { ...s.syncedTo };
+      // The newest page doesn't reach what we had: more than a page was written while
+      // away. Nobody knows what's between, so only the page stays, and scrolling up
+      // goes on from it; joining both would hide those messages for good.
+      const oldest = oldestSk(items);
+      const synced = syncedTo[channelId];
+      const gap =
+        request !== "older" &&
+        nextCursor !== null &&
+        oldest !== undefined &&
+        synced !== undefined &&
+        synced < oldest;
+      if (gap) existing = existing.filter((m) => m.status || m.sk >= oldest);
+      if (request !== "older") delete syncedTo[channelId];
       // A refresh of the newest page must not lose the cursor to older pages
       // (unless it's the cache's "there's more, but we don't know where" mark).
       const keepCursor =
+        !gap &&
         request === "initial" &&
         channelId in s.cursors &&
         s.cursors[channelId] !== "stale" &&
@@ -396,6 +419,7 @@ export const useChat = create<ChatState>()((set, get) => ({
         historyRequests: { ...s.historyRequests, [channelId]: undefined },
         directory: learnAuthors(s.directory, items),
         stale,
+        syncedTo,
       };
     }),
 
@@ -524,6 +548,7 @@ export const useChat = create<ChatState>()((set, get) => ({
         reads: omit(s.reads),
         typing: omit(s.typing),
         stale: omit(s.stale),
+        syncedTo: omit(s.syncedTo),
         threads: Object.fromEntries(
           Object.entries(s.threads).filter(([, list]) => list[0]?.channelId !== channelId),
         ),
@@ -604,10 +629,21 @@ export const useChat = create<ChatState>()((set, get) => ({
     set((s) => {
       // What we have is still worth showing; it's just not guaranteed current.
       const stale: Record<string, true> = { ...s.stale };
-      for (const id of Object.keys(s.messagesByChannel)) {
+      const syncedTo = { ...s.syncedTo };
+      for (const [id, messages] of Object.entries(s.messagesByChannel)) {
         if (id !== s.activeChannelId) stale[id] = true;
+        // (Not refreshed since the time before: what's missing starts back there.)
+        const last = syncedTo[id] ?? messages.filter((m) => !m.status).at(-1)?.sk;
+        if (last !== undefined) syncedTo[id] = last;
       }
-      return { stale, historyRequests: {}, threads: {}, threadCursors: {}, threadRequests: {} };
+      return {
+        stale,
+        syncedTo,
+        historyRequests: {},
+        threads: {},
+        threadCursors: {},
+        threadRequests: {},
+      };
     }),
 
   showToast: (message, tone) =>
@@ -624,11 +660,14 @@ export const useChat = create<ChatState>()((set, get) => ({
       const stale: Record<string, true> = { ...s.stale };
       const messagesByChannel = { ...s.messagesByChannel };
       const cursors = { ...s.cursors };
+      const syncedTo = { ...s.syncedTo };
       for (const [channelId, cached] of Object.entries(snapshot.messagesByChannel)) {
         if (channelId in messagesByChannel) continue; // the server already spoke
         messagesByChannel[channelId] = cached;
         cursors[channelId] = snapshot.cursors[channelId] ?? null;
         stale[channelId] = true;
+        const last = snapshot.syncedTo?.[channelId] ?? cached.at(-1)?.sk;
+        if (last !== undefined) syncedTo[channelId] = last;
       }
       return {
         hydrated: true,
@@ -641,6 +680,7 @@ export const useChat = create<ChatState>()((set, get) => ({
         messagesByChannel,
         cursors,
         stale,
+        syncedTo,
       };
     }),
 
@@ -780,6 +820,13 @@ export const useChat = create<ChatState>()((set, get) => ({
   setJumpTarget: (jumpTarget) => set({ jumpTarget }),
   setHighlight: (highlightSk) => set({ highlightSk }),
 }));
+
+/** The sort key of a page's oldest message (they compare as strings: `<epoch ms>#<ulid>`). */
+function oldestSk(page: Message[]): string | undefined {
+  let oldest: string | undefined;
+  for (const { sk } of page) if (oldest === undefined || sk < oldest) oldest = sk;
+  return oldest;
+}
 
 /**
  * Cached messages a fresh page says are gone: within the page's span (from
