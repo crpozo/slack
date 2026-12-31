@@ -75,6 +75,10 @@ export function MessageList({
   const loaded = useChat((s) => channelId in s.cursors);
   const cursor = useChat((s) => s.cursors[channelId]);
   const loadingOlder = useChat((s) => s.historyRequests[channelId] === "older");
+  /** What's here may be behind the server: its newest page is on its way. */
+  const refreshing = useChat(
+    (s) => !!s.stale[channelId] || s.historyRequests[channelId] === "initial",
+  );
   const myUserId = useChat((s) => s.me?.userId);
 
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -165,12 +169,18 @@ export function MessageList({
   // pages until it is (up to MAX_JUMP_MESSAGES back); then highlight it, or open
   // its thread for a reply. Each new page re-runs this.
   const jump = useChat((s) => (s.jumpTarget?.channelId === channelId ? s.jumpTarget : null));
+  /** The jump already shown on screen: what comes next doesn't scroll back to it. */
+  const landed = useRef<typeof jump>(null);
   useEffect(() => {
     if (!jump || !loaded) return;
     const s = useChat.getState();
     const index = messages.findIndex((m) => m.sk === jump.sk);
     if (index >= 0) {
-      s.setJumpTarget(null);
+      // The newest page, if it's on its way, can still replace what's here (more than
+      // a page was written while away): the jump isn't over until it has come.
+      if (!refreshing) s.setJumpTarget(null);
+      if (landed.current === jump) return;
+      landed.current = jump;
       // Hold still where we land (don't follow new messages back down).
       setAtBottom(false);
       virtualizer.scrollToIndex(index, { align: "center" });
@@ -182,7 +192,10 @@ export function MessageList({
       }, HIGHLIGHT_MS);
       return () => clearTimeout(timer);
     }
-    if (loadingOlder) return; // the next page is on its way
+    landed.current = null;
+    // The next page is on its way, or the newest one is: until it comes, nobody knows
+    // whether the message is gone, nor where its page starts.
+    if (loadingOlder || refreshing) return;
     if (cursor && cursor !== "stale" && messages.length < MAX_JUMP_MESSAGES) {
       chat.loadHistory(channelId, "older");
       return;
@@ -199,6 +212,7 @@ export function MessageList({
     messages,
     cursor,
     loadingOlder,
+    refreshing,
     channelId,
     setAtBottom,
     virtualizer,

@@ -8,8 +8,11 @@ import { createStore, del, get, set } from "idb-keyval";
 // Secrets and unsent messages are never written; sign-out wipes the user's row.
 // ---------------------------------------------------------------------------
 
-/** Bump when the shape changes: an old snapshot is then ignored, not migrated. */
-export const SNAPSHOT_VERSION = 1;
+/**
+ * Bump when the shape changes: an old snapshot is then ignored, not migrated.
+ * (2: the cursors of the first ones skipped messages, see `snapshotOf`.)
+ */
+export const SNAPSHOT_VERSION = 2;
 /** Newest messages kept per channel (one history page). */
 export const CACHED_MESSAGES_PER_CHANNEL = 50;
 /** Writes are coalesced: the store changes many times a second while messages flow. */
@@ -26,8 +29,13 @@ export interface Snapshot {
   directory: Record<string, string>;
   /** Per channel, oldest first, at most `CACHED_MESSAGES_PER_CHANNEL`. */
   messagesByChannel: Record<string, Message[]>;
-  /** The cursor to the page before what's cached (`null`: the whole history is there). */
+  /**
+   * The cursor to the page before what's cached (`null`: the whole history is
+   * there; "stale": there's more, and only a fresh first page tells from where).
+   */
   cursors: Record<string, string | null>;
+  /** Channels whose messages may have a gap: the last one before it (see the store's). */
+  syncedTo?: Record<string, string>;
   reads: Record<string, Record<string, ReadMark>>;
 }
 
@@ -104,18 +112,24 @@ export function snapshotOf(state: {
   directory: Record<string, string>;
   messagesByChannel: Record<string, Message[]>;
   cursors: Record<string, string | null>;
+  syncedTo?: Record<string, string>;
   reads: Record<string, Record<string, ReadMark>>;
 }): Snapshot {
   const messagesByChannel: Record<string, Message[]> = {};
   const cursors: Record<string, string | null> = {};
+  const syncedTo: Record<string, string> = {};
   for (const [channelId, list] of Object.entries(state.messagesByChannel)) {
     const kept = cacheableMessages(list);
     if (kept.length === 0) continue;
     messagesByChannel[channelId] = kept;
-    // If we trimmed, the cached page isn't the whole history: no cursor claims otherwise.
+    // The store's cursor continues from the oldest message loaded. If that one isn't
+    // kept (or its history was never asked for), using it would skip everything between
+    // it and the oldest one kept, as if those messages had been deleted.
     const trimmed = kept.length < list.filter((m) => !("status" in m && m.status)).length;
     const cursor = state.cursors[channelId];
-    cursors[channelId] = trimmed ? (cursor ?? null) || "stale" : (cursor ?? null);
+    cursors[channelId] = trimmed || cursor === undefined ? "stale" : cursor;
+    const synced = state.syncedTo?.[channelId];
+    if (synced !== undefined) syncedTo[channelId] = synced;
   }
   return {
     version: SNAPSHOT_VERSION,
@@ -127,6 +141,7 @@ export function snapshotOf(state: {
     directory: state.directory,
     messagesByChannel,
     cursors,
+    syncedTo,
     reads: state.reads,
   };
 }
