@@ -817,12 +817,10 @@ impl Shell {
     fn on_chat(&mut self, _: Entity<Chat>, event: &ChatEvent, cx: &mut Context<Self>) {
         match event {
             ChatEvent::Status => cx.notify(),
-            ChatEvent::ThreadOpened | ChatEvent::Sidebar => {
-                self.in_window(cx, |this, window, cx| this.sync_board(window, cx))
-            }
+            ChatEvent::ThreadOpened | ChatEvent::Sidebar => self.in_window(cx, Self::sync_board),
             ChatEvent::Opened => {
                 self.sync_calls(cx);
-                self.in_window(cx, |this, window, cx| this.sync_board(window, cx));
+                self.in_window(cx, Self::sync_board);
             }
             ChatEvent::Unread(count) => self.set_unread(*count),
             ChatEvent::Alert(alert) => self.alert(alert, cx),
