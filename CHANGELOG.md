@@ -29,7 +29,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
   has its RSS feeds turned off, so its posts are read from its public WordPress API instead. As the
   other outlets, it gets at most 3 places, without its business and politics stories.
 
-- **The native app, on Ubuntu too** (0.4.0): the same app of `apps/windows`, with all it does, as a
+- **The native app, on Ubuntu too** (0.4.1): the same app of `apps/windows`, with all it does, as a
   `.deb` for Ubuntu 24.04 and later. No processor used while nothing happens; notifications you can
   answer a call from, and the icon in the top bar. Calls open in the Chrome or Chromium of the
   computer; a video, a PDF and the player of Music, in a window of their own. Closing the window

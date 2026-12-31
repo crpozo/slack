@@ -28,13 +28,14 @@ libraries=$(cd "$shlibs" && dpkg-shlibdeps -O --ignore-missing-info "$root"/usr/
   sed -n 's/^shlibs:Depends=//p')
 rm -r "$shlibs"
 
+# Of GStreamer, `bad` has what WebKit needs for Opus and AV1, which are most of the web's videos.
 cat > "$root/DEBIAN/control" <<CONTROL
 Package: mindfultech-slack
 Version: $version
 Architecture: amd64
 Maintainer: MindfulTech <crpozo@users.noreply.github.com>
 Installed-Size: $(du -sk "$root/usr" | cut -f1)
-Depends: $libraries, libwayland-client0, libvulkan1, libegl1, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-libav, glib-networking, fonts-ubuntu, xdg-utils
+Depends: $libraries, libwayland-client0, libvulkan1, libegl1, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-libav, glib-networking, fonts-ubuntu, xdg-utils
 Recommends: google-chrome-stable | chromium | chromium-browser | microsoft-edge-stable | brave-browser, gnome-keyring | org.freedesktop.secrets, mesa-vulkan-drivers, fonts-noto-color-emoji, fonts-noto-core, xwayland, pkexec
 Section: net
 Priority: optional
